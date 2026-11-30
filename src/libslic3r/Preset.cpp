@@ -3387,6 +3387,10 @@ std::pair<Preset*, bool> PresetCollection::load_external_preset(
         it = this->find_preset_renamed(original_name);
         found = it != m_presets.end();
     }
+    // Tinman: an embedded preset is stored without its filament_id, and load_project_embedded_presets can only take
+    // a parent's, so a reopened project's copy of a parentless preset had none. The project names it for the slot.
+    if (found && it->is_project_embedded && it->filament_id.empty() && m_type == Preset::TYPE_FILAMENT)
+        it->filament_id = filament_id;
 
     t_config_option_keys keys;
     DynamicPrintConfig cfg = Preset::load_external_config(m_type, this->default_preset_for(combined_config).config, combined_config, different_settings_list,
@@ -3852,6 +3856,27 @@ bool PresetCollection::save_current_preset(const std::string &new_name, bool det
         }
         else
             preset.is_project_embedded = false;
+
+        // Tinman: a project's copy of a library preset has no compatible_printers, which a project file doesn't
+        // store (PresetBundle::full_fff_config), and once the project is reopened no filament_id unless the project
+        // named one for its slot (load_external_preset). Saved into the library, it takes both from the preset it
+        // replaces or was copied from, so it isn't offered for every printer and keeps its material id.
+        if (curr_preset.is_project_embedded && !save_to_project) {
+            const Preset *source = replaced ? &*replaced : nullptr;
+            if (source == nullptr) {
+                const std::string source_name = this->project_copy_source(curr_preset.name);
+                if (!source_name.empty())
+                    source = this->find_preset(source_name, false);
+            }
+            if (source != nullptr) {
+                auto *printers = preset.config.option<ConfigOptionStrings>("compatible_printers", true);
+                const auto *source_printers = source->config.option<ConfigOptionStrings>("compatible_printers");
+                if (printers->values.empty() && source_printers != nullptr)
+                    printers->values = source_printers->values;
+                if (preset.filament_id.empty())
+                    preset.filament_id = source->filament_id;
+            }
+        }
     }
     // The newly saved preset will be activated -> make it visible.
     preset.is_visible = true;
