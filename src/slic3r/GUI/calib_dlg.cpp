@@ -421,6 +421,9 @@ void PA_Calibration_Dlg::on_show(wxShowEvent& event) {
 
 // Temp calib dlg
 //
+// Tinman: these are radio-button indexes, so they must follow the labels of m_rbFilamentType. A leftover
+// tTPU_AMS entry with no button shifted every later button by one: PA-CF filled in TPU's 240-210 and
+// Custom filled in PET-CF's 320-280.
 enum FILAMENT_TYPE : int
 {
     tPLA = 0,
@@ -428,7 +431,6 @@ enum FILAMENT_TYPE : int
     tPETG,
     tPCTG,
     tTPU,
-    tTPU_AMS,
     tPA_CF,
     tPET_CF,
     tCustom
@@ -635,7 +637,6 @@ void Temp_Calibration_Dlg::on_filament_type_changed(wxCommandEvent& event) {
             end = 240;
             break;
         case tTPU:
-        case tTPU_AMS:
             start = 240;
             end = 210;
             break;
