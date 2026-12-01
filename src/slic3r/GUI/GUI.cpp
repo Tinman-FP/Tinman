@@ -578,6 +578,15 @@ boost::filesystem::path with_gcode_3mf_extension(boost::filesystem::path path)
 	return path += ".gcode.3mf";
 }
 
+boost::filesystem::path without_repeated_extension(boost::filesystem::path path, const std::string &extension)
+{
+	if (extension.empty())
+		return path;
+	while (boost::iequals(path.extension().string(), extension) && boost::iequals(path.stem().extension().string(), extension))
+		path.replace_extension();
+	return path;
+}
+
 void about()
 {
     AboutDialog dlg;

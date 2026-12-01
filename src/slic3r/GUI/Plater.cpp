@@ -20915,6 +20915,17 @@ void Plater::export_gcode(bool prefer_removable)
                     break;
                 }
             }
+            // Tinman: a name typed with ".gcode" can come back as "<name>.gcode.gcode". The dialog only asked about
+            // replacing the file it returned, not the corrected name.
+            const fs::path chosen_path = output_path;
+            output_path = without_repeated_extension(chosen_path, ext);
+            boost::system::error_code ec;
+            if (output_path != chosen_path && fs::exists(output_path, ec)) {
+                MessageDialog replace_dlg(this, wxString::Format(_L("The file %s already exists.\nDo you want to replace it\?"), from_path(output_path)),
+                                          _L("Confirm Save As"), wxYES_NO | wxICON_WARNING);
+                if (replace_dlg.ShowModal() != wxID_YES)
+                    output_path.clear();
+            }
         }
     }
 

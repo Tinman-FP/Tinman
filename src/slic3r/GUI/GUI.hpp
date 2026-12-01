@@ -84,6 +84,9 @@ wxString	file_url_from_path(const boost::filesystem::path &path);
 // extension (wx on Windows appends ".3mf", NSSavePanel on macOS can add a second ".3mf"), so trailing
 // ".gcode" and ".3mf" parts, in any case, are dropped before ".gcode.3mf" is added.
 boost::filesystem::path	with_gcode_3mf_extension(boost::filesystem::path path);
+// The path ending in extension (such as ".gcode") at most once, in any case: "part.gcode.gcode" becomes "part.gcode".
+// With the extension hidden, NSSavePanel on macOS adds it again to a name typed with it.
+boost::filesystem::path	without_repeated_extension(boost::filesystem::path path, const std::string &extension);
 
 // Display an About dialog
 extern void about();
