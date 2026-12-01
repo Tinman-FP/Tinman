@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -8,6 +10,8 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Semver.hpp"
+
+#include "test_utils.hpp"
 
 using namespace Slic3r;
 
@@ -126,4 +130,105 @@ TEST_CASE("Clearing a selected process or printer copy selects the preset it was
     REQUIRE(selected_embedded_copy(bundle.printers, Preset::TYPE_PRINTER, printer + "(job.3mf)") == printer + "(job.3mf)");
     bundle.reset_project_embedded_presets();
     CHECK(bundle.printers.get_selected_preset_name() == printer);
+}
+
+namespace {
+
+const std::vector<std::string> k2_printers{"Creality K2 Plus 0.6 nozzle - TinMan Codex", "Creality K2 Plus 0.6 nozzle - TinMan Codex - Copy"};
+
+// A parentless user filament limited to two printers, with its own material id, and a project copy of it as
+// opening a project makes one: the project file holds no printer list (PresetBundle::full_fff_config).
+std::string tuned_filament_and_project_copy(PresetBundle &bundle, const std::string &tuned)
+{
+    library_preset(bundle.filaments, tuned);
+    Preset &library = *bundle.filaments.find_preset(tuned, false);
+    library.config.option<ConfigOptionStrings>("compatible_printers", true)->values = k2_printers;
+    library.filament_id = "CODEXK2PCTG3DFUELR2MVS280";
+
+    DynamicPrintConfig config = library.config;
+    config.erase("compatible_printers");
+    config.set_key_value("fan_max_speed", new ConfigOptionFloats{90.});
+    const Preset *copy = bundle.filaments.load_external_preset("BRIDGE04.3mf", "BRIDGE04.3mf", tuned, config, {},
+                                                               PresetCollection::LoadAndSelect::Never, Semver(2, 5, 0)).first;
+    REQUIRE(copy != nullptr);
+    REQUIRE(copy->is_project_embedded);
+    REQUIRE(copy->config.option<ConfigOptionStrings>("compatible_printers")->values.empty());
+    REQUIRE(bundle.filaments.select_preset_by_name(copy->name, true));
+    return copy->name;
+}
+
+} // namespace
+
+TEST_CASE("A filament saved from a project's copy keeps its source's printers and material id", "[Preset][ProjectCopy]")
+{
+    const bool detach  = GENERATE(true, false);
+    const bool replace = GENERATE(false, true);
+    ScopedTemporaryDir temp_dir;
+    PresetBundle bundle;
+    bundle.filaments.update_user_presets_directory(temp_dir.path().string(), PRESET_FILAMENT_NAME);
+    const std::string tuned = "3D Fuels PCTG - K2 Plus 0.6 CM2 - CANDIDATE r11";
+    tuned_filament_and_project_copy(bundle, tuned);
+
+    // Save the copy under a new name, or back over the preset it was copied from.
+    const std::string name = replace ? tuned : "3D Fuels PCTG - K2 Plus 0.6 CM2 - CANDIDATE r12";
+    REQUIRE(bundle.filaments.save_current_preset(name, detach));
+    const Preset &saved = bundle.filaments.get_selected_preset();
+    CHECK(saved.name == name);
+    CHECK(saved.is_user());
+    // A parentless source can't be a project copy's parent, so the saved preset stands alone either way.
+    CHECK(saved.inherits().empty());
+    CHECK(saved.config.option<ConfigOptionStrings>("compatible_printers")->values == k2_printers);
+    CHECK(saved.filament_id == "CODEXK2PCTG3DFUELR2MVS280");
+    CHECK(saved.config.option<ConfigOptionFloats>("fan_max_speed")->values == std::vector<double>{90.});
+
+    DynamicPrintConfig reloaded;
+    std::map<std::string, std::string> metadata;
+    std::string reason;
+    REQUIRE_NOTHROW(reloaded.load_from_json(saved.file, ForwardCompatibilitySubstitutionRule::Disable, metadata, reason));
+    CHECK(reloaded.option<ConfigOptionStrings>("compatible_printers")->values == k2_printers);
+    CHECK(metadata[BBL_JSON_KEY_FILAMENT_ID] == "CODEXK2PCTG3DFUELR2MVS280");
+}
+
+TEST_CASE("A project's copy keeps a printer list set in the editor, and copies saved to the project keep none", "[Preset][ProjectCopy]")
+{
+    ScopedTemporaryDir temp_dir;
+    PresetBundle bundle;
+    bundle.filaments.update_user_presets_directory(temp_dir.path().string(), PRESET_FILAMENT_NAME);
+    const std::string copy = tuned_filament_and_project_copy(bundle, "PCTG r11");
+
+    SECTION("a list chosen in the editor") {
+        bundle.filaments.get_edited_preset().config.option<ConfigOptionStrings>("compatible_printers", true)->values = {"Creality K2 Plus 0.4 nozzle"};
+        REQUIRE(bundle.filaments.save_current_preset("PCTG r12", true));
+        CHECK(bundle.filaments.get_selected_preset().config.option<ConfigOptionStrings>("compatible_printers")->values ==
+              std::vector<std::string>{"Creality K2 Plus 0.4 nozzle"});
+    }
+    SECTION("a copy saved inside the project") {
+        REQUIRE(bundle.filaments.save_current_preset("PCTG r12 for this job", false, true));
+        const Preset &saved = bundle.filaments.get_selected_preset();
+        CHECK(saved.is_project_embedded);
+        CHECK(saved.config.option<ConfigOptionStrings>("compatible_printers")->values.empty());
+    }
+}
+
+TEST_CASE("A reopened project's copy takes the material id the project names for its slot", "[Preset][ProjectCopy]")
+{
+    PresetBundle bundle;
+    PresetCollection &filaments = bundle.filaments;
+    const std::string name = "Gone PCTG r11(BRIDGE04.3mf)";
+    // A saved project restores its copy without a material id, and its source is no longer in the library.
+    Preset embedded(Preset::TYPE_FILAMENT, name, false);
+    embedded.config = filaments.default_preset().config;
+    embedded.config.set_key_value("filament_settings_id", new ConfigOptionStrings{name});
+    embedded.is_project_embedded = true;
+    embedded.is_external         = true;
+    std::vector<Preset *>      inputs{&embedded};
+    PresetsConfigSubstitutions substitutions;
+    filaments.load_project_embedded_presets(inputs, Preset::get_type_string(Preset::TYPE_FILAMENT), substitutions, ForwardCompatibilitySubstitutionRule::Disable);
+    REQUIRE(filaments.find_preset(name, false)->filament_id.empty());
+
+    // The project's settings then name that copy and the slot's material id.
+    DynamicPrintConfig config = filaments.find_preset(name, false)->config;
+    filaments.load_external_preset("BRIDGE04.3mf", "BRIDGE04.3mf", name, config, {}, PresetCollection::LoadAndSelect::Never,
+                                   Semver(2, 5, 0), "CODEXK2PCTG3DFUELR2MVS280");
+    CHECK(filaments.find_preset(name, false)->filament_id == "CODEXK2PCTG3DFUELR2MVS280");
 }
