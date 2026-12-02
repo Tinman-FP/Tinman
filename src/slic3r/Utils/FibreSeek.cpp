@@ -360,6 +360,9 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     //    printer that took it. Watching sends nothing to the printer but status queries.
     percent                = pWatch;
     std::string last_state = "no state reported";
+    // The file is on the printer by now, and the Seeker 3 can take many minutes to heat and level
+    // before it reports printing, so the queue shows that instead of the upload size.
+    wxString shown_status;
     const auto  watching   = std::chrono::steady_clock::now();
     const auto  watch_over = [&] {
         const int limit = last_state == "preprinting" ? m_timeouts.preprint_watch : m_timeouts.start_watch;
@@ -383,7 +386,15 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         case FibreSeekSend::StartState::Failed:
             return fail(GUI::format_wxstr(_L("The printer stopped \"%1%\" right after the start (%2%). Check the printer."),
                                           from_u8(remote_name), from_u8(detail)));
-        case FibreSeekSend::StartState::Waiting: last_state = detail; break;
+        case FibreSeekSend::StartState::Waiting: {
+            last_state = detail;
+            const wxString status = last_state == "preprinting" ? _L("Uploaded; printer preparing") : _L("Uploaded; waiting for printer");
+            if (status != shown_status) {
+                shown_status = status;
+                info_fn(PrintHostJobQueue::StatusInfoTag, status);
+            }
+            break;
+        }
         }
     }
     if (last_state == "preprinting")

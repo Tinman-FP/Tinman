@@ -255,6 +255,8 @@ public:
 	void set_upload_job_notification_percentage(int id, const std::string& filename, const std::string& host, float percentage);
 	// Shows the job as waiting behind `ahead` unfinished uploads, until it reports progress.
 	void set_upload_job_notification_queued(int id, int ahead);
+	// Shows the host's status line in place of the uploaded size, until the job ends.
+	void set_upload_job_notification_status(int id, const std::string& status);
 	void upload_job_notification_show_canceled(int id, const std::string& filename, const std::string& host);
 	void upload_job_notification_show_error(int id, const std::string& filename, const std::string& host);
     void push_slicing_serious_warning_notification(const std::string &text, std::vector<ModelObject const *> objs);
@@ -805,6 +807,7 @@ private:
 		void				set_percentage(float percent) override;
 		// True when the shown state changed.
 		bool				set_queued(int ahead);
+		void				set_status(const std::string& status) { m_status = status; }
 		void				cancel() { m_uj_state = UploadJobState::PB_CANCELLED; m_has_cancel_button = false; }
 		void				error()  { m_uj_state = UploadJobState::PB_ERROR;     m_has_cancel_button = false; init(); }
 		bool				compare_job_id(const int other_id) const { return m_job_id == other_id; }
@@ -828,6 +831,8 @@ private:
 		UploadJobState		m_uj_state{ UploadJobState::PB_PROGRESS };
 		// Unfinished uploads ahead of a PB_QUEUED job.
 		int					m_queue_ahead{ 0 };
+		// The host's status line (utf8), shown in place of the uploaded size.
+		std::string			m_status;
 	};
 
 	class ProgressIndicatorNotification : public ProgressBarNotification

@@ -153,6 +153,9 @@ public:
     // warning included, is always reported and never replaced by "Canceled",
     // however many Cancels are pending or arrive later.
     static constexpr const wchar_t *DispatchedInfoTag = L"dispatched";
+    // Info tag for a host's own status line on a running job, such as "printer preparing" while
+    // it waits for a print to start. The queue and the notification show it until the job ends.
+    static constexpr const wchar_t *StatusInfoTag = L"status";
 
     // Where a queue without a dialog reports the job events (tests).
     struct Events
