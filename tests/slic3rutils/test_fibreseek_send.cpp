@@ -512,6 +512,7 @@ struct SendResult
     bool     ok = false;
     wxString error;
     bool     acknowledged_cancel = false; // the host told the queue "Canceled"
+    std::vector<wxString> statuses;           // the host's status lines, in order
 };
 
 // The percent the host shows between phases (FibreSeek.cpp): 92 verify, 95 start, 97 watch.
@@ -555,7 +556,11 @@ SendResult send(const MockPrinter &printer, const fs::path &file, PrintHostPostU
             if (cancel_when && cancel_when(progress))
                 cancel = true;
         },
-        [&](wxString error) { result.error = error; }, [](wxString, wxString) {});
+        [&](wxString error) { result.error = error; },
+        [&](wxString tag, wxString status) {
+            if (tag == PrintHostJobQueue::StatusInfoTag)
+                result.statuses.push_back(status);
+        });
     return result;
 }
 
@@ -730,6 +735,9 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
         const SendResult result = send(printer, job.path, PrintHostPostUploadAction::StartPrint);
         CHECK(result.ok);
         CHECK(printer.starts() == 1);
+        // Until the printer reports something, the queue only waits.
+        for (const wxString &status : result.statuses)
+            CHECK(status.Contains("waiting for printer"));
     }
     SECTION("a start held open while the printer preprints is confirmed once it prints")
     {
@@ -739,6 +747,9 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
         const SendResult result = send(printer, job.path, PrintHostPostUploadAction::StartPrint, nullptr, 1, 8);
         CHECK(result.ok);
         CHECK(printer.starts() == 1);
+        // The queue says the printer is preparing, once, instead of showing a stalled upload.
+        REQUIRE(result.statuses.size() == 1);
+        CHECK(result.statuses[0].Contains("printer preparing"));
     }
     SECTION("a printer still preprinting when the watch ends is reported as preparing, not retried")
     {

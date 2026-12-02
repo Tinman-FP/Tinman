@@ -1526,6 +1526,14 @@ void PrintHostQueueDialog::on_cancel(Event &evt)
 
 void PrintHostQueueDialog::on_info(Event& evt)
 {
+    // Tinman: a host's status line replaces "Uploading" while the job runs.
+    if (evt.tag == PrintHostJobQueue::StatusInfoTag) {
+        wxCHECK_RET(evt.job_id < (size_t)job_list->GetItemCount(), "Out of bounds access to job list");
+        if (get_state(evt.job_id) == ST_PROGRESS)
+            job_list->SetValue(wxVariant(evt.status), evt.job_id, COL_STATUS);
+        wxGetApp().notification_manager()->set_upload_job_notification_status(evt.job_id + 1, into_u8(evt.status));
+        return;
+    }
     /*
     wxCHECK_RET(evt.job_id < (size_t)job_list->GetItemCount(), "Out of bounds access to job list");
     
