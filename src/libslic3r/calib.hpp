@@ -87,7 +87,8 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
 // Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
 // guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
 // changes from layer to layer, and only the settings a test needs go on its objects.
-enum class TuningGuideTest : int { Benchy, FirstLayer, BondCheck, Cooling, Dimensional, Seams, TopSurface, VAL01 };
+// FullBedFirstLayer is not in the guide yet: the Snapmaker U1 chat made it to check a new bed (2026-12-01).
+enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, Dimensional, Seams, TopSurface, VAL01 };
 
 struct TuningGuidePart
 {
@@ -95,10 +96,22 @@ struct TuningGuidePart
     std::string        name;     // object name
     Vec2d              center;   // where the part's centre goes, in bed coordinates (mm)
     DynamicPrintConfig settings; // object settings the test needs
+    Vec3d              size{Vec3d::Zero()}; // when set, the model is resized to this (mm); the file gives only its shape
+};
+
+// What the full-bed first layer takes from the printer and the process.
+struct FullBedFirstLayerSetup
+{
+    double                    first_layer_height{0.2}; // the slab prints as one layer
+    double                    edge_clearance{1.};      // mm kept clear of each bed edge, more where a skirt goes round the slab
+    std::vector<BoundingBoxf> excluded;                // the bed's excluded areas (bed_exclude_area)
 };
 
 // The parts of a test, placed on a bed whose printable area spans bed (mm).
-std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed);
+std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed,
+                                                const FullBedFirstLayerSetup &full_bed = {});
+// Resizes the object loaded from a part's file to the part's size, when it has one.
+void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part);
 
 struct VfaCalibrationPlan {
     double layer_height;

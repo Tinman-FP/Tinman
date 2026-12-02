@@ -450,6 +450,11 @@ TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[C
         for (const TuningGuidePart &part : tuning_guide_parts(test, bed))
             CHECK(part.settings.empty());
     }
+    // The full-bed first layer reaches close to the edges, where a brim would run off the bed.
+    const std::vector<TuningGuidePart> full_bed = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed);
+    REQUIRE(full_bed.size() == 1);
+    CHECK(full_bed[0].settings.keys() == t_config_option_keys{"brim_type"});
+    CHECK(full_bed[0].settings.opt_enum<BrimType>("brim_type") == btNoBrim);
     // Their bridges and overhangs are what they grade: support stays off even when the profile turns it on.
     for (const TuningGuideTest test : {TuningGuideTest::Benchy, TuningGuideTest::Cooling, TuningGuideTest::VAL01}) {
         CAPTURE(int(test));
@@ -510,6 +515,64 @@ TEST_CASE("The first-layer check spreads its squares across the bed", "[Calib][T
     const std::vector<TuningGuidePart> tiny = tuning_guide_parts(TuningGuideTest::FirstLayer, BoundingBoxf(Vec2d(0., 0.), Vec2d(160., 200.)));
     REQUIRE(tiny.size() == 1);
     CHECK(tiny[0].center.isApprox(Vec2d(80., 100.)));
+}
+
+TEST_CASE("The full-bed first layer covers 95 % of the bed in one layer", "[Calib][TuningGuide][Regression]")
+{
+    // The Snapmaker U1's printable area, where the U1 chat first printed this test (2026-12-01).
+    const BoundingBoxf     bed(Vec2d(0.5, 1.), Vec2d(270.5, 271.));
+    FullBedFirstLayerSetup setup;
+    setup.first_layer_height = 0.25;
+    const auto placed = [&bed, &setup]() {
+        const std::vector<TuningGuidePart> parts = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed, setup);
+        REQUIRE(parts.size() == 1);
+        const TuningGuidePart &slab = parts.front();
+        CHECK(slab.file == "calib/tuning_guide/first_layer_square.stl");
+        CHECK(slab.size.z() == Catch::Approx(setup.first_layer_height)); // one layer
+        const Vec2d half = slab.size.head<2>() / 2.;
+        return BoundingBoxf(slab.center - half, slab.center + half);
+    };
+    const BoundingBoxf slab = placed();
+    CHECK(slab.size().x() * slab.size().y() == Catch::Approx(0.95 * 270. * 270.));
+    // 1 mm from the back and right edges; the spare room is at the front and left, clear of the U1's prime line at Y 3.
+    CHECK(slab.max.x() == Catch::Approx(269.5));
+    CHECK(slab.max.y() == Catch::Approx(270.));
+    CHECK(slab.min.x() > bed.min.x() + 5.);
+    CHECK(slab.min.y() > 3. + 3.);
+
+    SECTION("a skirt keeps its distance from every edge") {
+        setup.edge_clearance = 6.;
+        const BoundingBoxf skirted = placed();
+        CHECK(skirted.min.x() >= bed.min.x() + 6. - EPSILON);
+        CHECK(skirted.min.y() >= bed.min.y() + 6. - EPSILON);
+        CHECK(skirted.max.x() == Catch::Approx(bed.max.x() - 6.));
+        CHECK(skirted.max.y() == Catch::Approx(bed.max.y() - 6.));
+    }
+    SECTION("an excluded corner is cut off on the side that keeps more of the slab") {
+        // 18 x 28 mm at the front left, as on Bambu Lab printers.
+        setup.excluded = {BoundingBoxf(Vec2d(0.5, 1.), Vec2d(18.5, 29.))};
+        const BoundingBoxf cut = placed();
+        CHECK(cut.min.x() == Catch::Approx(18.5 + 1.)); // a narrower slab keeps more than a shorter one
+        CHECK(cut.min.y() == Catch::Approx(slab.min.y()));
+        CHECK(cut.max == slab.max);
+    }
+    SECTION("an excluded area elsewhere on the bed changes nothing") {
+        setup.excluded = {BoundingBoxf(Vec2d(0.5, 1.), Vec2d(3., 4.)), BoundingBoxf()};
+        CHECK(placed().min == slab.min);
+    }
+    SECTION("the loaded square takes the slab's size") {
+        const TuningGuidePart part  = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed, setup).front();
+        Model                 model = Model::read_from_file(std::string(PROFILES_DIR) + "/../" + part.file);
+        REQUIRE(model.objects.size() == 1);
+        ModelObject &object = *model.objects.front();
+        object.add_instance();
+        resize_tuning_guide_part(object, part);
+        const BoundingBoxf3 box = object.instance_bounding_box(0);
+        CHECK_THAT(box.size().x(), Catch::Matchers::WithinAbs(part.size.x(), 0.01));
+        CHECK_THAT(box.size().y(), Catch::Matchers::WithinAbs(part.size.y(), 0.01));
+        CHECK_THAT(box.size().z(), Catch::Matchers::WithinAbs(0.25, 0.001));
+        CHECK_THAT(box.min.z(), Catch::Matchers::WithinAbs(0., 0.001)); // on the bed
+    }
 }
 
 TEST_CASE("PA pattern role tags follow its printer, not the last slice", "[Calib][Regression]")

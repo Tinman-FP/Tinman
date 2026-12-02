@@ -19239,10 +19239,18 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
 
     const auto&        printer_config = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+    const auto&        print_config   = wxGetApp().preset_bundle->prints.get_edited_preset().config;
     const BoundingBoxf bed            = get_extents(printer_config.option<ConfigOptionPoints>("printable_area")->values);
     const Vec3d        origin         = p->partplate_list.get_curr_plate()->get_origin();
+    // The full-bed first layer is one first layer thick and keeps clear of the skirt and the excluded areas.
+    FullBedFirstLayerSetup full_bed;
+    full_bed.first_layer_height = print_config.opt_float("initial_layer_print_height");
+    if (const int loops = print_config.opt_int("skirt_loops"); loops > 0)
+        full_bed.edge_clearance += print_config.opt_float("skirt_distance") + loops * 1.5 * printer_config.opt_float("nozzle_diameter", 0);
+    if (const auto* excluded = printer_config.option<ConfigOptionPoints>("bed_exclude_area"); excluded && excluded->values.size() >= 3)
+        full_bed.excluded.push_back(get_extents(excluded->values));
     std::vector<size_t> added;
-    for (const TuningGuidePart& part : tuning_guide_parts(test, bed)) {
+    for (const TuningGuidePart& part : tuning_guide_parts(test, bed, full_bed)) {
         const size_t first_new = model().objects.size();
         if (!add_model(false, Slic3r::resources_dir() + "/" + part.file))
             break;
@@ -19250,6 +19258,7 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
             ModelObject* obj = model().objects[idx];
             obj->name = part.name;
             obj->config.apply(part.settings);
+            resize_tuning_guide_part(*obj, part);
             // Move the part so its centre lands where the test puts it, whatever place loading gave it.
             const Vec3d    bb_center = obj->instance_bounding_box(0).center();
             ModelInstance* instance  = obj->instances.front();

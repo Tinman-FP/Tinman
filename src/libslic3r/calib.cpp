@@ -11,6 +11,7 @@
 #include "GCode.hpp"
 #include "PrintConfig.hpp"
 #include <algorithm>
+#include <iterator>
 #include "Point.hpp"
 #include "libslic3r.h"
 #include <cmath>
@@ -86,7 +87,7 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
 
 // Tinman: the chats tuning filaments built these tests by hand, because the Calibration menu had none
 // of them (K2 Plus, Qidi Plus4, CORE One L and INDX reports, 2026-11-17 to 2026-11-25).
-std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed)
+std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed, const FullBedFirstLayerSetup &full_bed)
 {
     const std::string dir = "calib/tuning_guide/";
     const Vec2d       mid = bed.center();
@@ -118,6 +119,32 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
         }
         return parts;
     }
+    case TuningGuideTest::FullBedFirstLayer: {
+        // One layer over 95 % of the bed's area. Start G-code usually primes along the front or left edge, so
+        // the slab keeps only the clearance at the back and right and leaves the spare room at the front and left.
+        const Vec2d  clear = Vec2d::Constant(full_bed.edge_clearance);
+        const Vec2d  size  = (bed.size() * std::sqrt(0.95)).cwiseMin(bed.size() - 2. * clear);
+        BoundingBoxf slab(bed.max - clear - size, bed.max - clear);
+        // An excluded area is cut off on the side that keeps the most of the slab.
+        const auto kept = [](const BoundingBoxf &box) { return box.defined ? box.size().x() * box.size().y() : 0.; };
+        for (const BoundingBoxf &excluded : full_bed.excluded) {
+            const BoundingBoxf keep_out(excluded.min - clear, excluded.max + clear);
+            if (kept(excluded) <= 0. || keep_out.min.x() >= slab.max.x() || keep_out.max.x() <= slab.min.x() ||
+                keep_out.min.y() >= slab.max.y() || keep_out.max.y() <= slab.min.y())
+                continue;
+            BoundingBoxf cuts[] = {
+                {Vec2d(keep_out.max.x(), slab.min.y()), slab.max}, {slab.min, Vec2d(keep_out.min.x(), slab.max.y())},
+                {Vec2d(slab.min.x(), keep_out.max.y()), slab.max}, {slab.min, Vec2d(slab.max.x(), keep_out.min.y())}};
+            const BoundingBoxf &best = *std::max_element(std::begin(cuts), std::end(cuts),
+                                                         [&kept](const BoundingBoxf &a, const BoundingBoxf &b) { return kept(a) < kept(b); });
+            if (kept(best) > 0.)
+                slab = best;
+        }
+        TuningGuidePart full{dir + "first_layer_square.stl", "Full-bed first layer", slab.center(), {}};
+        full.size = Vec3d(slab.size().x(), slab.size().y(), full_bed.first_layer_height);
+        full.settings.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btNoBrim)); // a brim would run off the bed
+        return {full};
+    }
     case TuningGuideTest::BondCheck: return {part(dir + "bond_bars.stl", "Bond bars")};
     case TuningGuideTest::Cooling: return {unsupported(dir + "cooling_and_bridges.stl", "Cooling and bridges")};
     case TuningGuideTest::Dimensional: return {part(dir + "dims01_frames_and_holes.stl", "DIMS01 frames and holes")};
@@ -134,6 +161,20 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
     case TuningGuideTest::VAL01: return {unsupported(dir + "val01_v2.stl", "VAL01 v2")};
     }
     return {};
+}
+
+void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part)
+{
+    if (part.size == Vec3d::Zero())
+        return;
+    // As ModelObject::scale_mesh_after_creation, along each axis.
+    const Vec3d scale = part.size.cwiseQuotient(object.raw_mesh_bounding_box().size());
+    for (ModelVolume *volume : object.volumes) {
+        volume->scale_geometry_after_creation(scale.cast<float>());
+        volume->set_offset(scale.cwiseProduct(volume->get_offset()));
+    }
+    object.invalidate_bounding_box();
+    object.ensure_on_bed();
 }
 
 float calibration_value_for_ratio(float start, float end, float step, float ratio)
