@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <iterator>
 #include "Point.hpp"
+#include "TriangleMesh.hpp"
 #include "libslic3r.h"
 #include <cmath>
 #include <string>
@@ -167,10 +168,16 @@ void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part)
 {
     if (part.size == Vec3d::Zero())
         return;
-    // As ModelObject::scale_mesh_after_creation, along each axis.
+    // As ModelObject::scale_mesh_after_creation, along each axis, but each volume gets a new mesh and a new id, as in
+    // the simplify gizmo: the 3D scene keeps drawing a volume whose id it already knows.
     const Vec3d scale = part.size.cwiseQuotient(object.raw_mesh_bounding_box().size());
     for (ModelVolume *volume : object.volumes) {
-        volume->scale_geometry_after_creation(scale.cast<float>());
+        TriangleMesh mesh = volume->mesh();
+        mesh.scale(scale.cast<float>());
+        volume->set_mesh(std::move(mesh));
+        volume->calculate_convex_hull();
+        volume->invalidate_convex_hull_2d();
+        volume->set_new_unique_id();
         volume->set_offset(scale.cwiseProduct(volume->get_offset()));
     }
     object.invalidate_bounding_box();
