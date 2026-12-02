@@ -819,6 +819,36 @@ TEST_CASE("Slicing reads unsaved edits of any composite, listed or custom", "[Ti
     CHECK(bundle.full_config().opt_float("continuous_fiber_diameter") == Catch::Approx(0.29));
 }
 
+TEST_CASE("Another printer keeps its own fibre values after a Seeker 3 fibre choice", "[TinMan][Preset][FibreSeek][CfcCommit]")
+{
+    ResolverFixture fixture;
+    auto &bundle = fixture.bundle;
+    auto &carbon = fixture.add_composite("CFC PCTG + X-CCF");
+    carbon.config.set_key_value("fiber_diameter", new ConfigOptionFloats{0.31});
+    carbon.config.set_key_value("fiber_linear_density", new ConfigOptionFloats{88.});
+    std::string reason;
+    REQUIRE(commit_continuous_fiber_choice(bundle, fixture.identity, reason));
+    CHECK(bundle.full_config().opt_string("continuous_fiber_name") == fixture.identity.fiber_name);
+
+    // Switch to a printer without the fibre choice, with plastic only in its slots.
+    auto &machine = bundle.printers.get_edited_preset().config;
+    machine.set_key_value("printer_model", new ConfigOptionString("Plastic printer"));
+    machine.set_key_value("nozzle_diameter", new ConfigOptionFloats{0.4});
+    bundle.filament_presets = {"Polymer"};
+    bundle.update_multi_material_filament_presets();
+    REQUIRE_FALSE(selected_printer_supports_continuous_fiber(bundle));
+    const DynamicPrintConfig other = bundle.full_config();
+    for (const std::string &key : continuous_fiber_metadata_keys()) {
+        CAPTURE(key);
+        REQUIRE(machine.has(key));
+        CHECK(other.option(key)->serialize() == machine.option(key)->serialize());
+    }
+    // The project keeps the choice for when the Seeker 3 is selected again.
+    CHECK(bundle.project_config.opt_string("continuous_fiber_name") == fixture.identity.fiber_name);
+    make_seeker3(machine);
+    CHECK(bundle.full_config().opt_string("continuous_fiber_name") == fixture.identity.fiber_name);
+}
+
 TEST_CASE("Missing strand settings are named", "[TinMan][Preset][FibreSeek][CfcUnits]")
 {
     Preset composite(Preset::TYPE_FILAMENT, "CFC Composite", false);

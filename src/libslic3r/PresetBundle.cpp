@@ -5956,8 +5956,18 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
     if (trace) trace->applied_preset(filaments.default_preset().config, filaments.default_preset(), filaments);
 	out.apply(this->printers.get_edited_preset().config);
     if (trace) trace->applied_preset(printers.get_edited_preset().config, printers.get_edited_preset(), printers);
-    out.apply(this->project_config);
-    if (trace) trace->applied(project_config, {ConfigOriginKind::Project});
+    // The project's continuous_fiber_* options hold the fibre chosen on a Seeker 3. Another printer
+    // keeps its own values, so a fibre chosen earlier in the session doesn't end up in its G-code.
+    DynamicPrintConfig project_without_fibre;
+    const bool         fibre_printer = selected_printer_supports_continuous_fiber(*this);
+    if (!fibre_printer) {
+        project_without_fibre = this->project_config;
+        for (const std::string &key : continuous_fiber_metadata_keys())
+            project_without_fibre.erase(key);
+    }
+    const DynamicPrintConfig &project = fibre_printer ? this->project_config : project_without_fibre;
+    out.apply(project);
+    if (trace) trace->applied(project, {ConfigOriginKind::Project});
     const Preset &active_printer = this->printers.get_edited_preset();
 
     // Tinman: resolve persisted filament names before assembling the full configuration.
