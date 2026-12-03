@@ -19,6 +19,7 @@
 #include "libslic3r/calib.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ObjectID.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -566,12 +567,17 @@ TEST_CASE("The full-bed first layer covers 95 % of the bed in one layer", "[Cali
         REQUIRE(model.objects.size() == 1);
         ModelObject &object = *model.objects.front();
         object.add_instance();
+        const ModelVolume &volume    = *object.volumes.front();
+        const ObjectID     loaded_id = volume.id();
         resize_tuning_guide_part(object, part);
         const BoundingBoxf3 box = object.instance_bounding_box(0);
         CHECK_THAT(box.size().x(), Catch::Matchers::WithinAbs(part.size.x(), 0.01));
         CHECK_THAT(box.size().y(), Catch::Matchers::WithinAbs(part.size.y(), 0.01));
         CHECK_THAT(box.size().z(), Catch::Matchers::WithinAbs(0.25, 0.001));
         CHECK_THAT(box.min.z(), Catch::Matchers::WithinAbs(0., 0.001)); // on the bed
+        // The plate redraws a volume only when its id is new. Before, it kept showing the loaded 40 mm square.
+        CHECK(volume.id() != loaded_id);
+        CHECK_THAT(volume.get_convex_hull().bounding_box().size().x(), Catch::Matchers::WithinAbs(part.size.x(), 0.01));
     }
 }
 
