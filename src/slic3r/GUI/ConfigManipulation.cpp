@@ -346,6 +346,13 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
     if (is_msg_dlg_already_exist)
         return;
 
+    // Quitting resets the plate, which reloads the presets the user has just saved or left
+    // unsaved. Checking them then can only ask a question nobody needs, such as the spiral
+    // mode one after Calibration > Max flowrate, which turns spiral mode on in the process
+    // but sets the settings it needs on the test object only.
+    if (wxGetApp().is_closing())
+        return;
+
     bool is_object_config = (!is_global_config && !is_plate_config);
 
     // Belt printer: a raft and a draft shield are refused by Print::validate(), and
