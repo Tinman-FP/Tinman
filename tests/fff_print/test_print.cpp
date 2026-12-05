@@ -2593,6 +2593,65 @@ TEST_CASE("Filament shrinkage compensation follows the filaments the object prin
     CHECK(mismatch_warning == (wall_filament == 2));
 }
 
+TEST_CASE("Filament shrinkage compensation counts the support filaments only when support may print", "[Print][Regression]")
+{
+    // Filament 1 shrinks to 90 %, the support filament 2 not at all. Manual support prints only at enforcers and on
+    // the enforced first layers, a raft always prints, and auto support may find overhangs: only then filament 2 counts.
+    const auto [support_type, key, value, support_counts] = GENERATE(table<std::string, std::string, std::string, bool>({
+        { "normal(manual)", "raft_layers",            "0", false },
+        { "tree(manual)",   "raft_layers",            "0", false },
+        { "normal(manual)", "raft_layers",            "2", true  },
+        { "tree(manual)",   "enforce_support_layers", "2", true  },
+        { "normal(auto)",   "raft_layers",            "0", true  },
+    }));
+    CAPTURE(support_type, key, value);
+
+    Print print;
+    Model model;
+    init_print({ cube(20.) }, print, model, multifilament_config(2, {
+        { "filament_shrink", "90%,100%" },
+        { "enable_support", true },
+        { "support_type", support_type },
+        { "support_filament", 2 },
+        { "support_interface_filament", 2 },
+        { key, value },
+        { "xy_contour_compensation", 0. },
+    }));
+    CHECK(print.has_same_shrinkage_compensations() == ! support_counts);
+    CHECK_THAT(print.shrinkage_compensation().x(), Catch::Matchers::WithinAbs(support_counts ? 1. : 100. / 90., 1e-9));
+}
+
+TEST_CASE("A support enforcer makes the manual support filament count for the shrinkage compensation", "[Print][Regression]")
+{
+    const DynamicPrintConfig config = multifilament_config(2, {
+        { "filament_shrink", "90%,100%" },
+        { "enable_support", true },
+        { "support_type", "normal(manual)" },
+        { "support_filament", 2 },
+        { "support_interface_filament", 2 },
+        { "xy_contour_compensation", 0. },
+        { "layer_change_gcode", "G92 E0\n" }, // validate() relative-E reset
+    });
+    Print print;
+    Model model;
+    init_print({ cube(20.) }, print, model, config);
+    CHECK(print.has_same_shrinkage_compensations());
+
+    // Adding the enforcer later reaches the print through apply(), which also has to switch the compensation off.
+    model.objects.front()->add_volume(cube(5.), ModelVolumeType::SUPPORT_ENFORCER);
+    print.apply(model, config);
+    CHECK_FALSE(print.has_same_shrinkage_compensations());
+    CHECK(print.shrinkage_compensation() == Vec3d::Ones());
+
+    // The notice names the filaments it compared.
+    std::vector<StringObjectException> warnings;
+    CHECK(print.validate(&warnings).string.empty());
+    CHECK(std::any_of(warnings.begin(), warnings.end(), [](const StringObjectException &w) {
+        return w.string.find("Filament shrinkage will not be used") != std::string::npos &&
+               w.string.find("Filaments compared: 1 (XY 90%, Z 100%), 2 (XY 100%, Z 100%)") != std::string::npos;
+    }));
+}
+
 TEST_CASE("Applying the same model again keeps the filament shrinkage compensation", "[Print][Regression]")
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();

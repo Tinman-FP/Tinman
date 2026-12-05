@@ -1297,11 +1297,19 @@ static PrintObjectRegions* generate_print_object_regions(
     return out.release();
 }
 
+// Tinman: manual support prints only at support enforcers and on the enforced first layers, and a raft always prints.
+// Without any of them the support filaments print nothing, so they must not switch the shrinkage compensation off.
+static bool may_print_support_material(const PrintObjectConfig &config, const ModelObject &model_object)
+{
+    return PrintObject::has_raft(config) || config.enforce_support_layers > 0 ||
+           (config.enable_support && (is_auto(config.support_type.value) || model_object.has_support_enforcers()));
+}
+
 // Orca: The shrinkage compensation is baked into the PrintObject transformations, so it has to be known before apply()
 // creates them. Derive it from the filaments the new model prints with instead of from the existing PrintObjects and
 // their regions, which do not exist yet on the first apply(). Every feature filament of every part, height range and
 // modifier counts, whether the feature ends up printing or not, so filaments that disagree switch the compensation
-// off rather than letting a wrong compensation through.
+// off rather than letting a wrong compensation through. Support filaments count whenever support may print.
 void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int> &variant_index)
 {
     const auto set_compensation = [this](unsigned int extruder) {
@@ -1318,6 +1326,7 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
     bool uniform = true;
     for (unsigned int extruder = 1; extruder < num_extruders && uniform; ++ extruder)
         uniform = same_shrinkage(0, extruder);
+    m_shrinkage_filaments.clear();
     if (uniform) {
         m_same_shrinkage_compensations = true;
         set_compensation(0);
@@ -1351,7 +1360,7 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
         }
         append_model_object_extruders(*model_object, extruders);
         const PrintObjectConfig object_config = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, variant_index);
-        if (PrintObject::has_support_material(object_config))
+        if (may_print_support_material(object_config, *model_object))
             append_support_extruders(object_config, (unsigned int)num_extruders, extruders);
     }
     this->append_tool_change_extruders(extruders);
@@ -1369,6 +1378,8 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
     m_shrinkage_compensation = Vec3d::Ones();
     if (m_same_shrinkage_compensations)
         set_compensation(extruders.front());
+    else
+        m_shrinkage_filaments = std::move(extruders);
 }
 
 Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_config, bool extruder_applied)

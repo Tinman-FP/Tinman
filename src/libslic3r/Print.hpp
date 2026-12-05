@@ -1541,6 +1541,8 @@ private:
     PrintRegionPtrs                         m_print_regions;
     bool                                    m_same_shrinkage_compensations { false };
     Vec3d                                   m_shrinkage_compensation { Vec3d::Ones() };
+    // 0-based filaments compared when their shrinkage disagreed, for the validate() warning; empty while they agree.
+    std::vector<unsigned int>               m_shrinkage_filaments;
     
     //SoftFever
     bool m_isBBLPrinter = false;
