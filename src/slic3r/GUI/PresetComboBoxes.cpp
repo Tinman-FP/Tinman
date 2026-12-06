@@ -419,6 +419,10 @@ std::optional<FilamentSelectionColor> PresetComboBox::pending_filament_color() c
     std::string ctype;
     std::vector<std::string> colors;
     if (idx < 0) {
+        // Tinman: with "Keep slot colors when changing filament" on, a preset picked from the list leaves the
+        // slot's color as it is. A printer slot (AMS or CFS) picked from the list still brings its own color.
+        if (wxGetApp().app_config->get_bool("keep_filament_slot_colour"))
+            return std::nullopt;
         // ORCA: The combo displays the preset alias while
         // the stored preset name usually carries a printer suffix. Resolving with the raw display
         // value via find_preset() fails for such presets, so this returned early and the
