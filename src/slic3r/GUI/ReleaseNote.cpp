@@ -544,10 +544,15 @@ void UpdateVersionDialog::update_version_info(wxString release_note, wxString ve
     // else {
     //m_simplebook_release_note->SetMaxSize(wxSize(FromDIP(560), FromDIP(430)));
     m_simplebook_release_note->SetSelection(1);
-    if (is_running_in_msix())
-        m_text_up_info->SetLabel(wxString::Format(_L("New version available: %s. Please download the latest Tinman release from GitHub."), version));
-    else
+    if (is_running_in_msix()) {
+        // Tinman: Store installs update through the Microsoft Store. Reuse upstream's translated
+        // msgid and rebrand the result, as WebGuideDialog does, so every language keeps it.
+        wxString store_update = _L("New version available: %s. Please update OrcaSlicer from the Microsoft Store.");
+        store_update.Replace("OrcaSlicer", "Tinman");
+        m_text_up_info->SetLabel(wxString::Format(store_update, version));
+    } else {
         m_text_up_info->SetLabel(wxString::Format(_L("Click to download new version in default browser: %s"), version));
+    }
     auto data_buf_in = release_note.utf8_str();
     auto bg_color = StateColor::darkModeColorFor(wxColour("#FFFFFF")).GetAsString();
     auto fg_color = StateColor::darkModeColorFor(wxColour("#262E30")).GetAsString();
