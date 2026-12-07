@@ -13,6 +13,7 @@
 #include "PrintConfig.hpp"
 #include "BoundingBox.hpp"
 #include "CustomGCode.hpp"
+#include "ExPolygon.hpp"
 
 namespace Slic3r {
 
@@ -86,6 +87,25 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
 // A calibration speed for lines of mm3_per_mm, lowered to the whole mm/s that keeps them within max_volumetric_speed
 // when it would exceed it. A zero max volumetric speed sets no limit, as for the slicer's own extrusions.
 double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double max_volumetric_speed);
+
+// Tinman: calibration labels are drawn for a 0.4 mm nozzle. From a 0.6 mm nozzle their gaps are narrower than the lines,
+// which fill them in (Creality K2 Plus 0.6 reports, 2026-12-06 and -07). From this nozzle diameter the PA pattern's
+// numbers and the flow-ratio coupons' labels are drawn for the nozzle; below it they stay exactly as they were.
+static constexpr double calib_label_resize_nozzle_diameter = 0.6;
+
+// The flow-ratio coupons (resources/calib/filament_flow) carry their value engraved one layer deep in the top of a tab,
+// in strokes about 0.6 mm wide. This is the value a coupon named flowrate_<value> carries, written as engraved:
+// "flowrate_m0.025" -> "-.025". Empty for any other name.
+std::string flow_coupon_label(const std::string &object_name);
+// The stroke width, in the coupon's own millimetres, of a label for nozzle_diameter on a coupon scaled by coupon_scale
+// in XY: 1.5 nozzle diameters, as the engraved labels have for a 0.4 mm nozzle. 0 below calib_label_resize_nozzle_diameter.
+double flow_coupon_label_stroke(double nozzle_diameter, double coupon_scale);
+// text in seven-segment digits whose strokes, and the gaps between them, are stroke mm wide, centred on the origin.
+// Digits, '-' and '.' only: empty for any other character.
+ExPolygons segment_digits(const std::string &text, double stroke);
+// Engraves the label of a flow-ratio coupon again, in segment digits with strokes stroke mm wide, or as wide as fits
+// on its tab, where the old label was and as deep. Returns the stroke used, or 0 if the coupon stays as it was.
+double engrave_flow_coupon_label(ModelObject &coupon, double stroke);
 
 // Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
 // guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
@@ -282,7 +302,9 @@ protected:
     double speed_adjust(int speed) const { return speed * 60; };
 
     std::string convert_number_to_string(double num, unsigned precision = 0) const;
-    double      number_spacing() const { return m_digit_segment_len + m_digit_gap_len; };
+    double      digit_segment_len() const { return m_digit_segment_len * m_glyph_scale; }
+    double      digit_gap_len() const { return m_digit_gap_len * m_glyph_scale; }
+    double      number_spacing() const { return digit_segment_len() + digit_gap_len(); };
     std::string draw_digit(double                              startx,
                            double                              starty,
                            char                                c,
@@ -318,6 +340,7 @@ protected:
     DrawDigitMode                m_draw_digit_mode{DrawDigitMode::Left_To_Right};
     const double                 m_digit_segment_len{2};
     const double                 m_digit_gap_len{1};
+    double                       m_glyph_scale{1.}; // Tinman: CalibPressureAdvancePattern draws larger digits for wide lines
     const std::string::size_type m_max_number_len{5};
     std::string::size_type       m_number_len{m_max_number_len}; /* Current length of number labels */
 };
@@ -389,6 +412,9 @@ public:
     double print_size_y() const { return object_size_y(); };
     double max_layer_z() const { return height_first_layer() + ((m_num_layers - 1) * height_layer()); };
     double flow_val() const;
+    // Tinman: how much larger than drawn for a 0.4 mm nozzle the numbers are: 1 below a 0.6 mm nozzle; from there,
+    // with the line width, as far as the gap between neighbouring numbers allows.
+    double glyph_scale() const;
 
     CustomGCode::Info generate_custom_gcodes(const DynamicPrintConfig &config, bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
 
@@ -460,6 +486,7 @@ private:
 
     const double m_glyph_padding_horizontal{1};
     const double m_glyph_padding_vertical{1};
+    const double m_glyph_line_width{0.45}; // the digits' segments and gaps suit lines this wide: 112.5 % of a 0.4 mm nozzle
 };
 
 } // namespace Slic3r

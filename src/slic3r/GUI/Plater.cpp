@@ -18582,6 +18582,12 @@ void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, i
     double layer_height = nozzle_diameter / 2.0; // prefer 0.2 layer height for 0.4 nozzle
     first_layer_height = std::max(first_layer_height, layer_height);
 
+    // Tinman: the labels engraved in the coupons' tabs are drawn for a 0.4 mm nozzle and print shut from 0.6 mm (K2 Plus
+    // report, 2026-12-07). Engrave them again for the nozzle, in the coupons' own millimetres, which the scaling below enlarges.
+    if (const double stroke = flow_coupon_label_stroke(nozzle_diameter, xyScale > 1.2 ? xyScale : 1.); stroke > 0.)
+        for (ModelObject *object : objects)
+            engrave_flow_coupon_label(*object, stroke);
+
     const auto canvas    = wxGetApp().plater()->canvas3D();
     auto&      selection = canvas->get_selection();
     selection.setup_cache();
