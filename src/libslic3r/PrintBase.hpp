@@ -101,6 +101,9 @@ public:
         // Otherwise message_id identifies the message. For example, if the message contains a varying number, then
         // it cannot itself identify the message type.
         int 			message_id;
+        // Top Z of the layer the warning is about, or negative if it is about no particular layer.
+        // The UI offers to show that layer in Preview.
+        double          print_z { -1. };
     };
 
     struct StateWithWarnings : public StateWithTimeStamp
@@ -305,7 +308,7 @@ public:
     // Return value:
     // 		Current milestone (StepType).
     // 		bool indicates whether the UI has to be updated or not.
-    std::pair<StepType, bool> active_step_add_warning(PrintStateBase::WarningLevel warning_level, const std::string &message, int message_id, std::mutex &mtx)
+    std::pair<StepType, bool> active_step_add_warning(PrintStateBase::WarningLevel warning_level, const std::string &message, int message_id, std::mutex &mtx, double print_z = -1.)
     {
         std::scoped_lock<std::mutex> lock(mtx);
         assert(m_step_active != -1);
@@ -318,11 +321,12 @@ public:
             std::find_if(state.warnings.begin(), state.warnings.end(), [message_id](const auto& w) { return w.message_id == message_id; });
         if (it == state.warnings.end())
             // No, create a new warning and update UI.
-            state.warnings.emplace_back(PrintStateBase::Warning{ warning_level, true, message, message_id });
-        else if (it->message != message || it->level != warning_level) {
+            state.warnings.emplace_back(PrintStateBase::Warning{ warning_level, true, message, message_id, print_z });
+        else if (it->message != message || it->level != warning_level || it->print_z != print_z) {
             // Yes, however it needs an update.
             it->message = message;
             it->level 	= warning_level;
+            it->print_z = print_z;
             it->current = true;
         } else if (it->current)
             // Yes, and it is current. Don't update UI.
@@ -678,9 +682,10 @@ protected:
 
     // Add a slicing warning to the active PrintObject step and send a status notification.
     // This method could be called multiple times between this->set_started() and this->set_done().
+    // print_z: top Z of the layer the warning is about, if any (see PrintStateBase::Warning::print_z).
     void            active_step_add_warning(PrintStateBase::WarningLevel warning_level, const std::string &message,
-                        PrintStateBase::SlicingNotificationType message_id = PrintStateBase::SlicingDefaultNotification) {
-    	std::pair<PrintObjectStepEnum, bool> active_step = m_state.active_step_add_warning(warning_level, message,(int) message_id, PrintObjectBase::state_mutex(m_print));
+                        PrintStateBase::SlicingNotificationType message_id = PrintStateBase::SlicingDefaultNotification, double print_z = -1.) {
+    	std::pair<PrintObjectStepEnum, bool> active_step = m_state.active_step_add_warning(warning_level, message,(int) message_id, PrintObjectBase::state_mutex(m_print), print_z);
     	if (active_step.second)
     		this->status_update_warnings(m_print, static_cast<int>(active_step.first), warning_level, message, message_id);
     }

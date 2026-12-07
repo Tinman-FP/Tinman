@@ -92,6 +92,15 @@ enum SupportNecessaryType {
     LargeOverhang,
 };
 
+// Where PrintObject::is_support_necessary() found its reason: the object's lowest layer with a floating region, or
+// with a cantilever past the limit, and the centre of that region on the plate (first instance).
+struct SupportNecessityLocation {
+    // Layer::id(), which counts raft layers as the Preview's layer numbers do; -1 when unknown.
+    int    layer_id { -1 };
+    double print_z { 0. };
+    Vec2d  position { Vec2d::Zero() };
+};
+
 namespace FillAdaptive {
     struct Octree;
     struct OctreeDeleter;
@@ -666,7 +675,7 @@ private:
     AdaptiveInfillFields prepare_adaptive_infill_fields() const;
 
     // BBS
-    SupportNecessaryType is_support_necessary();
+    SupportNecessaryType is_support_necessary(SupportNecessityLocation *where = nullptr);
 
     // XYZ in scaled coordinates
     Vec3crd									m_size;

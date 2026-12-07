@@ -483,6 +483,10 @@ public:
     void enable_moves_slider(bool enable) const;
     void update_moves_slider(bool set_to_max = false);
     void update_layers_slider_mode();
+    // Move the layers slider to layer `index` (keeping single-layer mode) and show all of its moves.
+    void show_layer(int index);
+    // As show_layer(), for the layer whose Z is nearest to z.
+    void show_layer_at_z(double z);
 
     const libvgcode::Interval& get_gcode_view_full_range() const { return m_viewer.get_view_full_range(); }
     const libvgcode::Interval& get_gcode_view_enabled_range() const { return m_viewer.get_view_enabled_range(); }

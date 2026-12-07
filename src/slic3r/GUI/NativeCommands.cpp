@@ -95,20 +95,11 @@ void go_to_layer(Plater* plater, const std::string& param)
         return;
     GCodeViewer& viewer = canvas->get_gcode_viewer();
     IMSlider* layers    = viewer.get_layers_slider();
-    IMSlider* moves     = viewer.get_moves_slider();
     if (!layers || layers->GetMaxValue() <= 0)
         return;
 
     const double max = double(layers->GetMaxValue());
-    const int target = int(std::lround(pct / 100.0 * max));
-    layers->SetHigherValue(target);
-    if (layers->is_one_layer())
-        layers->SetLowerValue(target);
-    layers->set_as_dirty();
-    if (moves) {
-        moves->SetHigherValue(moves->GetMaxValue());
-        moves->set_as_dirty();
-    }
+    viewer.show_layer(int(std::lround(pct / 100.0 * max)));
 }
 
 // Select a named camera view. Plater::select_view dispatches to the current panel.
