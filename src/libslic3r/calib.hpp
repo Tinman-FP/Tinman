@@ -86,7 +86,8 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
 
 // Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
 // guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
-// changes from layer to layer, and only the settings a test needs go on its objects.
+// changes from layer to layer, and only the settings a test needs go on its objects. Like every
+// calibration object, though, they print without support.
 // FullBedFirstLayer is not in the guide yet: the Snapmaker U1 chat made it to check a new bed (2026-12-01).
 enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, Dimensional, Seams, TopSurface, VAL01 };
 
