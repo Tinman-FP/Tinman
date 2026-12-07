@@ -712,7 +712,64 @@ std::vector<BoundingBoxf> pa_pattern_numbers(const std::string &gcode)
     return numbers;
 }
 
+// A PA pattern's settings: first-layer lines of 140 % and first layers as high as the others, as the pattern sets up.
+DynamicPrintConfig pa_pattern_config(double nozzle, double line_width_percent, double layer_height, int walls)
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats({nozzle}));
+    config.set_key_value("line_width", new ConfigOptionFloatOrPercent(line_width_percent, true));
+    config.set_key_value("initial_layer_line_width", new ConfigOptionFloatOrPercent(140., true));
+    config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("wall_loops", new ConfigOptionInt(walls));
+    config.set_key_value("use_relative_e_distances", new ConfigOptionBool(true));
+    config.set_key_value("gcode_comments", new ConfigOptionBool(true)); // the glyphs' comments mark where they start
+    return config;
+}
+
+Calib_Params pa_pattern_params()
+{
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.06;
+    params.step  = 0.005; // 13 patterns
+    return params;
+}
+
+Model flow_coupons(const std::string &file)
+{
+    return Model::read_from_file(std::string(PROFILES_DIR) + "/../calib/filament_flow/" + file, nullptr, nullptr, LoadStrategy::LoadModel);
+}
+
+ModelObject *find_object(Model &model, const std::string &name)
+{
+    const auto it = std::find_if(model.objects.begin(), model.objects.end(), [&name](const ModelObject *o) { return o->name == name; });
+    return it == model.objects.end() ? nullptr : *it;
+}
+
 } // namespace
+
+TEST_CASE("PA pattern sizes below a 0.6 mm nozzle stay as they were", "[Calib][Regression]")
+{
+    // The pattern's size on main (129b0df9f3), before its numbers could grow, at the K2 report's speed and acceleration.
+    struct Case { double nozzle, line_width, layer_height; int walls; double size_x, size_y; };
+    const Case cases[] = {{0.4, 112.5, 0.2, 3, 69.72673757, 55.98640687}, {0.4, 105., 0.2, 5, 84.19701892, 55.98640687},
+                          {0.4, 125., 0.2, 1, 53.29028307, 55.98640687}, {0.5, 112.5, 0.25, 3, 75.60512111, 56.12640687}};
+    for (const Case &test : cases) {
+        CAPTURE(test.nozzle, test.line_width, test.walls);
+        DynamicPrintConfig config = pa_pattern_config(test.nozzle, test.line_width, test.layer_height, test.walls);
+        config.set_deserialize_strict({{"outer_wall_speed", "82"}, {"outer_wall_acceleration", "3600"}});
+        Model model;
+        model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+        const Calib_Params params = pa_pattern_params();
+        PaPatternProbe     pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d::Zero());
+        CHECK(pattern.glyph_scale() == 1.);
+        CHECK(pattern.number_spacing() == 3.);
+        CHECK_THAT(pattern.print_size_x(), Catch::Matchers::WithinAbs(test.size_x, 1e-6));
+        CHECK_THAT(pattern.print_size_y(), Catch::Matchers::WithinAbs(test.size_y, 1e-6));
+    }
+}
 
 TEST_CASE("PA pattern numbers grow with the lines from a 0.6 mm nozzle and stay on their tab", "[Calib][Regression]")
 {
@@ -722,22 +779,10 @@ TEST_CASE("PA pattern numbers grow with the lines from a 0.6 mm nozzle and stay 
     const Case cases[] = {{0.4, 3, 1.}, {0.5, 3, 1.}, {0.6, 3, 1.5}, {0.8, 3, 1.9011}, {0.6, 1, 1.}};
     for (const Case &test : cases) {
         CAPTURE(test.nozzle, test.walls);
-        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-        config.set_key_value("nozzle_diameter", new ConfigOptionFloats({test.nozzle}));
-        config.set_key_value("line_width", new ConfigOptionFloatOrPercent(112.5, true));
-        config.set_key_value("initial_layer_line_width", new ConfigOptionFloatOrPercent(140., true));
-        config.set_key_value("layer_height", new ConfigOptionFloat(test.nozzle / 2));
-        config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(test.nozzle / 2));
-        config.set_key_value("wall_loops", new ConfigOptionInt(test.walls));
-        config.set_key_value("use_relative_e_distances", new ConfigOptionBool(true));
-        config.set_key_value("gcode_comments", new ConfigOptionBool(true)); // the glyphs' comments mark where they start
-        Model model;
+        const DynamicPrintConfig config = pa_pattern_config(test.nozzle, 112.5, test.nozzle / 2, test.walls);
+        Model                    model;
         model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
-        Calib_Params params;
-        params.mode  = CalibMode::Calib_PA_Pattern;
-        params.start = 0.;
-        params.end   = 0.06;
-        params.step  = 0.005;
+        const Calib_Params params = pa_pattern_params();
 
         PaPatternProbe          pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d::Zero());
         const CustomGCode::Info info = pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *model.objects.front(),
@@ -752,15 +797,19 @@ TEST_CASE("PA pattern numbers grow with the lines from a 0.6 mm nozzle and stay 
         for (const CustomGCode::Item &item : info.gcodes)
             gcode += item.extra;
         const std::vector<BoundingBoxf> numbers = pa_pattern_numbers(gcode);
-        REQUIRE(numbers.size() >= 3); // every other pattern's PA, the flow and the acceleration
-        const double width = pattern.line_width();
-        const double tab_x = pattern.get_start_offset().x() + pattern.print_size_x();
+        REQUIRE(numbers.size() == 9); // the PA of every other one of the 13 patterns, the flow and the acceleration
+        const double width     = pattern.line_width();
+        const double tab_start = pattern.get_start_offset().x();
+        const double tab_end   = tab_start + pattern.print_size_x();
         for (size_t i = 0; i < numbers.size(); ++i) {
             CAPTURE(i);
             // The digits fill a box twice their segment long, across the pattern.
             CHECK_THAT(numbers[i].size().x(), Catch::Matchers::WithinAbs(4. * pattern.glyph_scale(), 0.01));
             // The last number, the acceleration, ran off the end of its tab from a 0.6 mm nozzle (OrcaSlicer #14456).
-            CHECK(numbers[i].max.x() + width / 2 <= tab_x + EPSILON);
+            CHECK(numbers[i].max.x() + width / 2 <= tab_end + EPSILON);
+            // With one wall the first number has always started about half a line before the tab, the same at 0.4 mm.
+            if (test.walls > 1)
+                CHECK(numbers[i].min.x() - width / 2 >= tab_start - EPSILON);
             // Neighbouring numbers stay a digit's gap apart, as the digits of a number do (G-code keeps 3 decimals).
             if (i > 0 && test.scale > 1.)
                 CHECK(numbers[i].min.x() - numbers[i - 1].max.x() - width >= pattern.glyph_scale() - 0.002);
@@ -804,16 +853,15 @@ TEST_CASE("Flow coupon labels are engraved again in segment digits from a 0.6 mm
 
     SECTION("each coupon's label is engraved again as deep, and the rest of the coupon stays")
     {
-        const std::string dir = std::string(PROFILES_DIR) + "/../calib/filament_flow/";
         for (const char *file : {"Orca-LinearFlow.3mf", "Orca-LinearFlow_fine.3mf", "flowrate-test-pass1.3mf", "flowrate-test-pass2.3mf"}) {
-            Model model = Model::read_from_file(dir + file, nullptr, nullptr, LoadStrategy::LoadModel);
+            Model model = flow_coupons(file);
             REQUIRE(!model.objects.empty());
             for (ModelObject *coupon : model.objects) {
                 CAPTURE(file, coupon->name);
                 const indexed_triangle_set before    = coupon->volumes.front()->mesh().its;
                 const ObjectID             loaded_id = coupon->volumes.front()->id();
                 // Every label fits its tab at the strokes of a 0.6 mm nozzle, the longest ("-.025") too.
-                CHECK(engrave_flow_coupon_label(*coupon, 0.9) == 0.9);
+                CHECK(engrave_flow_coupon_label(*coupon, 0.9, 0.72) == 0.9);
                 const indexed_triangle_set &after = coupon->volumes.front()->mesh().its;
                 CHECK(coupon->volumes.front()->id() != loaded_id); // the 3D scene draws the new mesh
                 CHECK(its_num_open_edges(after) == 0);
@@ -838,12 +886,37 @@ TEST_CASE("Flow coupon labels are engraved again in segment digits from a 0.6 mm
         }
     }
 
+    SECTION("a label too long for its tab gets narrower strokes, but none narrower than the lines")
+    {
+        Model        model  = flow_coupons("Orca-LinearFlow_fine.3mf");
+        ModelObject *coupon = find_object(model, "flowrate_m0.025"); // the longest label: 18 strokes and a stroke each side
+        REQUIRE(coupon != nullptr);
+        const ObjectID loaded_id = coupon->volumes.front()->id();
+        CHECK(engrave_flow_coupon_label(*coupon, 1.5, 1.4) == 0.); // fits in neither
+        CHECK(coupon->volumes.front()->id() == loaded_id);
+        const double stroke = engrave_flow_coupon_label(*coupon, 1.2, 0.9);
+        CHECK(stroke >= 0.9);
+        CHECK(stroke < 1.2);
+        CHECK(coupon->volumes.front()->id() != loaded_id);
+    }
+
+    SECTION("a painted coupon stays as it is: its painting belongs to the faces it has")
+    {
+        Model        model  = flow_coupons("Orca-LinearFlow.3mf");
+        ModelObject *coupon = model.objects.front();
+        coupon->volumes.front()->seam_facets.set_triangle_from_string(0, "4");
+        REQUIRE(coupon->volumes.front()->is_any_painted());
+        const ObjectID loaded_id = coupon->volumes.front()->id();
+        CHECK(engrave_flow_coupon_label(*coupon, 0.9, 0.72) == 0.);
+        CHECK(coupon->volumes.front()->id() == loaded_id);
+    }
+
     SECTION("a model of any other shape stays as it is")
     {
         Model          model;
         ModelObject   *cube      = model.add_object("flowrate_0", "", make_cube(20, 20, 20));
         const ObjectID loaded_id = cube->volumes.front()->id();
-        CHECK(engrave_flow_coupon_label(*cube, 0.9) == 0.);
+        CHECK(engrave_flow_coupon_label(*cube, 0.9, 0.72) == 0.);
         CHECK(cube->volumes.front()->id() == loaded_id);
     }
 }

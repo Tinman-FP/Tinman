@@ -32,8 +32,10 @@
 #include "clonable_ptr.hpp"
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <boost/log/trivial.hpp>
 
 namespace Slic3r {
 
@@ -261,18 +263,28 @@ ExPolygons segment_digits(const std::string &text, double stroke)
 
 namespace {
 
-// A flow coupon's label is engraved one layer deep in the top of its tab: the faces touching the engraving's floor and
-// the tab's top round them make a patch whose only edge is the outline of the tab's top. This makes that patch again
-// round label, centred where the old label was. False, with its unchanged, for a mesh of any other shape or a label
-// that would come closer than margin mm to the edge of the tab's top.
-bool replace_engraved_label(indexed_triangle_set &its, const ExPolygons &label, double margin)
+// A flow coupon's tab, whose top carries a label engraved one level deep: the faces touching the engraving's floor and
+// the tab's top round them make a patch whose only edge is the outline of the tab's top.
+struct EngravedTab
 {
-    constexpr float      eps = 1e-4f;
-    indexed_triangle_set out = its;
-    its_merge_vertices(out);
-    if (out.indices.empty() || label.empty())
-        return false;
-    const std::vector<stl_vertex> &v       = out.vertices;
+    indexed_triangle_set mesh;        // the coupon without that patch
+    float                floor_z{0.}; // the engraving's floor
+    float                top_z{0.};   // the tab's top
+    std::vector<int>     outline_ids; // the vertices of the patch's edge, counter-clockwise looking down
+    Polygon              outline;
+    Point                label_centre; // the old label's
+};
+
+// The tab of a mesh shaped like a flow coupon, or nothing for any other mesh.
+std::optional<EngravedTab> find_engraved_tab(const indexed_triangle_set &its)
+{
+    constexpr float eps = 1e-4f;
+    EngravedTab     tab;
+    tab.mesh = its;
+    its_merge_vertices(tab.mesh);
+    if (tab.mesh.indices.empty())
+        return std::nullopt;
+    const std::vector<stl_vertex> &v       = tab.mesh.vertices;
     auto                           flat_up = [&v](const stl_triangle_vertex_indices &f) {
         return std::abs(v[f(1)].z() - v[f(0)].z()) < eps && std::abs(v[f(2)].z() - v[f(0)].z()) < eps &&
                (v[f(1)] - v[f(0)]).cross(v[f(2)] - v[f(0)]).z() > 0.f;
@@ -284,37 +296,39 @@ bool replace_engraved_label(indexed_triangle_set &its, const ExPolygons &label, 
     for (const stl_vertex &p : v)
         z_min = std::min(z_min, p.z());
     std::vector<float> up;
-    for (const stl_triangle_vertex_indices &f : out.indices)
+    for (const stl_triangle_vertex_indices &f : tab.mesh.indices)
         if (flat_up(f) && v[f(0)].z() > z_min + eps)
             up.push_back(v[f(0)].z());
     std::sort(up.begin(), up.end());
     up.erase(std::unique(up.begin(), up.end(), [](float a, float b) { return b - a < eps; }), up.end());
     if (up.size() < 2)
-        return false;
-    const float floor_z = up[0], top_z = up[1];
+        return std::nullopt;
+    tab.floor_z = up[0];
+    tab.top_z   = up[1];
 
     std::vector<stl_triangle_vertex_indices> kept, patch;
     BoundingBoxf                             old_label;
-    for (const stl_triangle_vertex_indices &f : out.indices) {
+    for (const stl_triangle_vertex_indices &f : tab.mesh.indices) {
         bool on_floor = false, in_engraving = true;
         for (int k = 0; k < 3; ++k) {
-            on_floor     = on_floor || at(f(k), floor_z);
-            in_engraving = in_engraving && (at(f(k), floor_z) || at(f(k), top_z));
+            on_floor     = on_floor || at(f(k), tab.floor_z);
+            in_engraving = in_engraving && (at(f(k), tab.floor_z) || at(f(k), tab.top_z));
         }
         if (on_floor) {
             if (!in_engraving)
-                return false; // deeper than one level
+                return std::nullopt; // deeper than one level
             for (int k = 0; k < 3; ++k)
-                if (at(f(k), floor_z))
+                if (at(f(k), tab.floor_z))
                     old_label.merge(Vec2d(v[f(k)].x(), v[f(k)].y()));
             patch.push_back(f);
-        } else if (flat_up(f) && at(f(0), top_z))
+        } else if (flat_up(f) && at(f(0), tab.top_z))
             patch.push_back(f);
         else
             kept.push_back(f);
     }
     if (!old_label.defined)
-        return false;
+        return std::nullopt;
+    tab.label_centre = Point::new_scale(old_label.center());
 
     // The patch's edges no other face of it shares: a single loop round the tab's top, looking up.
     std::set<std::pair<int, int>> edges;
@@ -324,34 +338,35 @@ bool replace_engraved_label(indexed_triangle_set &its, const ExPolygons &label, 
     std::map<int, int> next;
     for (const auto &[a, b] : edges)
         if (edges.count({b, a}) == 0 && !next.emplace(a, b).second)
-            return false;
+            return std::nullopt;
     if (next.size() < 3)
-        return false;
-    std::vector<int> loop{next.begin()->first};
-    for (auto it = next.find(loop.back()); it->second != loop.front(); it = next.find(loop.back())) {
-        loop.push_back(it->second);
-        if (loop.size() > next.size() || next.count(loop.back()) == 0)
-            return false;
+        return std::nullopt;
+    tab.outline_ids = {next.begin()->first};
+    for (auto it = next.find(tab.outline_ids.back()); it->second != tab.outline_ids.front(); it = next.find(tab.outline_ids.back())) {
+        tab.outline_ids.push_back(it->second);
+        if (tab.outline_ids.size() > next.size() || next.count(tab.outline_ids.back()) == 0)
+            return std::nullopt;
     }
-    if (loop.size() != next.size())
-        return false;
-    Polygon outline;
-    for (const int i : loop) {
-        if (!at(i, top_z))
-            return false;
-        outline.points.push_back(Point::new_scale(v[i].x(), v[i].y()));
+    if (tab.outline_ids.size() != next.size())
+        return std::nullopt;
+    for (const int i : tab.outline_ids) {
+        if (!at(i, tab.top_z))
+            return std::nullopt;
+        tab.outline.points.push_back(Point::new_scale(v[i].x(), v[i].y()));
     }
-    if (!outline.is_counter_clockwise())
-        return false;
+    if (!tab.outline.is_counter_clockwise())
+        return std::nullopt;
+    tab.mesh.indices = std::move(kept);
+    return tab;
+}
 
-    ExPolygons placed = label;
-    translate(placed, Point::new_scale(old_label.center()));
-    if (!diff_ex(placed, shrink(Polygons{outline}, float(scale_(margin)))).empty())
-        return false;
-
-    // The patch again: the tab's top round the label, the label's floor a level down, and the walls between them.
-    out.indices = std::move(kept);
-    auto add_ring = [&out](const Polygon &ring, float z) {
+// The coupon with label engraved in its tab instead: the tab's top round the label, the label's floor a level down, and
+// the walls between them. Nothing if that leaves the mesh open, or if the triangulation doesn't keep the outlines' points
+// and edges: where constrained edges cross, CGAL adds a point and gives it no index.
+std::optional<indexed_triangle_set> engrave(const EngravedTab &tab, const ExPolygons &label)
+{
+    indexed_triangle_set out      = tab.mesh;
+    auto                 add_ring = [&out](const Polygon &ring, float z) {
         std::vector<int> ids;
         for (const Point &p : ring.points) {
             ids.push_back(int(out.vertices.size()));
@@ -361,24 +376,40 @@ bool replace_engraved_label(indexed_triangle_set &its, const ExPolygons &label, 
     };
     // Faces looking up over area; ids are the vertices of its points in to_points() order.
     auto add_area = [&out](const ExPolygon &area, const std::vector<int> &ids) {
-        const Points points = to_points(area);
+        const Points                  points = to_points(area);
+        std::set<std::pair<int, int>> edges;
         for (const Vec3i32 &t : Triangulation::triangulate(area)) {
+            for (int k = 0; k < 3; ++k)
+                if (t(k) < 0 || size_t(t(k)) >= points.size())
+                    return false;
             const Vec2d a = points[t(0)].cast<double>(), b = points[t(1)].cast<double>(), c = points[t(2)].cast<double>();
-            const bool  ccw = cross2(Vec2d(b - a), Vec2d(c - a)) > 0.;
-            out.indices.emplace_back(ids[t(0)], ids[ccw ? t(1) : t(2)], ids[ccw ? t(2) : t(1)]);
+            const Vec3i32 f = cross2(Vec2d(b - a), Vec2d(c - a)) > 0. ? t : Vec3i32(t(0), t(2), t(1));
+            for (int k = 0; k < 3; ++k)
+                edges.emplace(f(k), f((k + 1) % 3));
+            out.indices.emplace_back(ids[f(0)], ids[f(1)], ids[f(2)]);
         }
+        // Each outline's edges, with the area on their left, are edges of its faces.
+        int first = 0;
+        for (size_t r = 0; r <= area.holes.size(); ++r) {
+            const Polygon &ring = r == 0 ? area.contour : area.holes[r - 1];
+            for (size_t i = 0; i < ring.size(); ++i)
+                if (edges.count({first + int(i), first + int((i + 1) % ring.size())}) == 0)
+                    return false;
+            first += int(ring.size());
+        }
+        return true;
     };
     auto reversed = [](std::vector<int> ids) {
         std::reverse(ids.begin(), ids.end());
         return ids;
     };
-    ExPolygon        top(outline);
-    std::vector<int> top_ids(loop);
-    for (const ExPolygon &glyph : placed) {
+    ExPolygon        top(tab.outline);
+    std::vector<int> top_ids(tab.outline_ids);
+    for (const ExPolygon &glyph : label) {
         std::vector<int> floor_ids;
         for (size_t r = 0; r <= glyph.holes.size(); ++r) {
             const Polygon         &ring  = r == 0 ? glyph.contour : glyph.holes[r - 1];
-            const std::vector<int> upper = add_ring(ring, top_z), lower = add_ring(ring, floor_z);
+            const std::vector<int> upper = add_ring(ring, tab.top_z), lower = add_ring(ring, tab.floor_z);
             floor_ids.insert(floor_ids.end(), lower.begin(), lower.end());
             // Walls facing into the engraving, which lies to the left of a contour and of a hole alike.
             for (size_t i = 0; i < ring.size(); ++i) {
@@ -393,42 +424,61 @@ bool replace_engraved_label(indexed_triangle_set &its, const ExPolygons &label, 
                 top.holes.push_back(reversed_ring);
                 const std::vector<int> ids = reversed(upper);
                 top_ids.insert(top_ids.end(), ids.begin(), ids.end());
-            } else
-                add_area(ExPolygon(reversed_ring), reversed(upper));
+            } else if (!add_area(ExPolygon(reversed_ring), reversed(upper)))
+                return std::nullopt;
         }
-        add_area(glyph, floor_ids);
+        if (!add_area(glyph, floor_ids))
+            return std::nullopt;
     }
-    add_area(top, top_ids);
+    if (!add_area(top, top_ids))
+        return std::nullopt;
 
     its_compactify_vertices(out);
     if (its_num_open_edges(out) != 0)
-        return false;
-    its = std::move(out);
-    return true;
+        return std::nullopt;
+    return out;
 }
 
 } // namespace
 
-double engrave_flow_coupon_label(ModelObject &coupon, double stroke)
+double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_stroke)
 {
     const std::string text = flow_coupon_label(coupon.name);
-    if (stroke <= 0. || text.empty() || coupon.volumes.size() != 1)
+    if (stroke <= 0. || coupon.volumes.size() != 1 || segment_digits(text, stroke).empty())
         return 0.;
     ModelVolume &volume = *coupon.volumes.front();
-    // A label too long for its tab gets narrower strokes, down to half the width asked for.
-    for (int step = 0; step <= 10; ++step) {
-        const double         width = stroke * (1. - step / 20.);
-        indexed_triangle_set its   = volume.mesh().its;
-        if (!replace_engraved_label(its, segment_digits(text, width), width))
-            continue;
-        // As in resize_tuning_guide_part: a new id, or the 3D scene keeps drawing the old mesh.
-        volume.set_mesh(TriangleMesh(std::move(its)));
-        volume.calculate_convex_hull();
-        volume.invalidate_convex_hull_2d();
-        volume.set_new_unique_id();
-        coupon.invalidate_bounding_box();
-        return width;
+    // New faces would leave the volume's painting on other triangles.
+    if (volume.is_any_painted()) {
+        BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << " is painted, so its label stays as engraved";
+        return 0.;
     }
+    const std::optional<EngravedTab> tab = find_engraved_tab(volume.mesh().its);
+    if (!tab)
+        return 0.;
+    // A label too long for its tab gets narrower strokes, down to min_stroke, and keeps a stroke from the tab's edge.
+    min_stroke = min_stroke > 0. ? std::min(min_stroke, stroke) : stroke;
+    for (double width = stroke;; width = std::max(min_stroke, width - stroke / 20.)) {
+        ExPolygons label = segment_digits(text, width);
+        translate(label, tab->label_centre);
+        if (diff_ex(label, shrink(Polygons{tab->outline}, float(scale_(width)))).empty()) {
+            std::optional<indexed_triangle_set> its = engrave(*tab, label);
+            if (!its) {
+                BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << ": its label could not be engraved again, so it stays as it was";
+                return 0.;
+            }
+            // As in resize_tuning_guide_part: a new id, or the 3D scene keeps drawing the old mesh.
+            volume.set_mesh(TriangleMesh(std::move(*its)));
+            volume.calculate_convex_hull();
+            volume.invalidate_convex_hull_2d();
+            volume.set_new_unique_id();
+            coupon.invalidate_bounding_box();
+            return width;
+        }
+        if (width <= min_stroke)
+            break;
+    }
+    BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << ": label " << text << " doesn't fit its tab in strokes "
+                               << min_stroke << " mm wide, so it stays as engraved";
     return 0.;
 }
 

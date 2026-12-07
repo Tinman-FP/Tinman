@@ -103,9 +103,10 @@ double flow_coupon_label_stroke(double nozzle_diameter, double coupon_scale);
 // text in seven-segment digits whose strokes, and the gaps between them, are stroke mm wide, centred on the origin.
 // Digits, '-' and '.' only: empty for any other character.
 ExPolygons segment_digits(const std::string &text, double stroke);
-// Engraves the label of a flow-ratio coupon again, in segment digits with strokes stroke mm wide, or as wide as fits
-// on its tab, where the old label was and as deep. Returns the stroke used, or 0 if the coupon stays as it was.
-double engrave_flow_coupon_label(ModelObject &coupon, double stroke);
+// Engraves the label of a flow-ratio coupon again, in segment digits with strokes stroke mm wide, where the old label
+// was and as deep. A label too long for its tab gets narrower strokes, down to min_stroke. Returns the stroke used, or 0
+// if the coupon stays as it was: another shape, painted, or a label that doesn't fit (logged as a warning).
+double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_stroke);
 
 // Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
 // guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
