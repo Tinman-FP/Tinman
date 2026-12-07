@@ -1089,6 +1089,8 @@ void MultiMachineManagerPage::refresh_user_device(bool clear)
     if (m_sort.rule != SortItem::SortRule::SR_None) {
         std::sort(m_state_objs.begin(), m_state_objs.end(), m_sort.get_machine_call_back());
     }
+    // Offline printers stay listed, after the ones that answer, in the same order otherwise.
+    std::stable_partition(m_state_objs.begin(), m_state_objs.end(), [](const ObjState& state) { return !state.offline; });
 
     double result = static_cast<double>(m_total_count) / m_count_page_item;
     m_total_page = std::ceil(result);
@@ -1141,8 +1143,12 @@ void MultiMachineManagerPage::sync_state(const MultiDeviceEntry& entry, MachineO
     state_obj.state_dev_name = entry.name;
     state_obj.state_device   = multi_device_state_from_machine(machine);
     CachedLiveStatus cached;
-    if (!is_bambu_multi_device_machine(machine) && cached_live_status_for(entry.id, cached))
+    if (is_bambu_multi_device_machine(machine))
+        state_obj.offline = !machine->is_online();
+    else if (cached_live_status_for(entry.id, cached)) {
         state_obj.state_device = cached.state_device;
+        state_obj.offline      = cached.state_device == 9; // the "Offline" state the row shows
+    }
     m_state_objs.push_back(state_obj);
 }
 
