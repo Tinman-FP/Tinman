@@ -64,6 +64,8 @@ enum class Behavior {
     ReportsCfsSlowly,      // Sends a status reporting a CFS connected, then the CFS slots 1.5 s later
     StreamsCfs,            // Sends a status reporting a CFS connected every 50 ms and never sends the CFS slots
     StreamsCfsThenSlots,   // Sends 25 statuses reporting a CFS connected 50 ms apart, then the CFS slots
+    ConfirmsNoMapping,     // As Answers, but the K2 file index confirms no CFS mapping (a mapped slot is empty)
+    ReadsNoMetadata,       // As Answers, but the K2 file index has no filament metadata
 };
 
 struct Message
@@ -200,9 +202,11 @@ private:
             else if (payload.find("reqGcodeFile") != std::string::npos) {
                 // Tinman: a K2-platform printer confirms the uploaded file's CFS metadata between
                 // colorMatch and multiColorPrint (CrealityPrint::validate_cfs_file_info_response).
-                ws.write(net::buffer(std::string(R"({"retGcodeFileInfo2":[{"name":"test.gcode","validation_completed":true,)"
-                                                 R"("material":"PLA","materialColors":"#FF0000","materialIds":"1",)"
-                                                 R"("printer_model":"F008","match":"T1A=T1A"}]})")), ec);
+                const std::string material = m_behavior == Behavior::ReadsNoMetadata ? "" : "PLA";
+                const std::string match    = m_behavior == Behavior::ConfirmsNoMapping ? "" : "T1A=T1A";
+                ws.write(net::buffer(R"({"retGcodeFileInfo2":[{"name":"test.gcode","validation_completed":true,"material":")" + material +
+                                     R"(","materialColors":"#FF0000","materialIds":"1","printer_model":"F008","match":")" + match + R"("}]})"),
+                         ec);
             }
         }
     }
@@ -535,6 +539,26 @@ TEST_CASE("Starting a print sends each command with the G-code path in a text fr
         REQUIRE(params.contains(commands[i]));
         CHECK(params.at(commands[i]).dump().find(gcode) != std::string::npos);
     }
+}
+
+TEST_CASE("A K2 that refuses the CFS start gets a hint that matches the cause", "[CrealityPrint]")
+{
+    // An unconfirmed mapping comes from the printer's CFS slots, so reslicing would not fix it.
+    const auto [behavior, hint] = GENERATE(table<Behavior, std::string>({
+        {Behavior::ConfirmsNoMapping, "Check that each mapped CFS slot is loaded with the material the job uses"},
+        {Behavior::ReadsNoMetadata, "Reslice with the current Tinman build"},
+    }));
+    CAPTURE(static_cast<int>(behavior));
+
+    FakeCrealityPrinter printer(behavior, "F008");
+    const auto host = make_host(printer, 5s);
+    wxString error;
+
+    CHECK_FALSE(upload_and_print(*host, error, {{"enableSelfTest", "0"}, {"colorMatch_0", "T1A\tPLA\t#FF0000\t1\t0"}}));
+    CHECK(error.Contains(wxString::FromUTF8(hint)));
+    CHECK(error.Contains("not started"));
+    for (const Message& message : printer.messages())
+        CHECK(message.payload.find("multiColorPrint") == std::string::npos);
 }
 
 namespace {
