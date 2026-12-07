@@ -2,6 +2,7 @@
 #define slic3r_MultiMachineMangerPage_hpp_
 
 #include "GUI_Utils.hpp"
+#include "MultiDeviceFleet.hpp"
 #include "MultiMachine.hpp"
 #include "wxExtensions.hpp"
 #include "Widgets/Button.hpp"
@@ -34,8 +35,11 @@ class MultiMachineItem : public DeviceItem
 {
 
 public:
-    MultiMachineItem(wxWindow* parent, MachineObject* obj);
+    // obj is the linked DeviceManager machine, or nullptr for a printer known only from its profile.
+    MultiMachineItem(wxWindow* parent, MachineObject* obj, MultiDeviceEntry entry);
     ~MultiMachineItem() {};
+
+    const MultiDeviceEntry& entry() const { return m_entry; }
 
     void OnEnterWindow(wxMouseEvent& evt);
     void OnLeaveWindow(wxMouseEvent& evt);
@@ -55,6 +59,9 @@ public:
     ScalableBitmap m_bitmap_check_off;
     ScalableBitmap m_bitmap_check_on;
     wxString get_left_time(int mc_left_time);
+
+private:
+    MultiDeviceEntry m_entry;
 };
     
 class MultiMachineManagerPage : public wxPanel
@@ -66,7 +73,7 @@ public:
     void update_page();
     void refresh_user_device(bool clear = false);
     
-    void sync_state(MachineObject* obj_);
+    void sync_state(const MultiDeviceEntry& entry, MachineObject* machine);
     bool Show(bool show);
 
     std::vector<ObjState> extractRange(const std::vector<ObjState>& source, int start, int end);
@@ -92,10 +99,11 @@ private:
         std::chrono::steady_clock::time_point updated_at;
     };
 
-    void apply_cached_live_status(DeviceItem* item);
-    bool cached_live_status_for(const std::string& dev_id, CachedLiveStatus& out) const;
-    bool cached_live_status_is_fresh(const std::string& dev_id) const;
-    void request_status_refresh(const std::vector<MachineObject*>& machines);
+    void apply_cached_live_status(MultiMachineItem* item);
+    bool cached_live_status_for(const std::string& id, CachedLiveStatus& out) const;
+    bool cached_live_status_is_fresh(const std::string& id) const;
+    // Queries the status of the shown printers that DeviceManager does not report on (not Bambu).
+    void request_status_refresh();
     void stop_status_worker();
 
     std::vector<ObjState>          m_state_objs;
