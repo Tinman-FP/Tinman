@@ -789,8 +789,6 @@ set(SLIC3R_GUI_SOURCES
     Utils/HexFile.hpp
     Utils/Http.cpp
     Utils/Http.hpp
-    Utils/InstanceID.cpp
-    Utils/InstanceID.hpp
     Utils/json_diff.cpp
     Utils/json_diff.hpp
     Utils/minilzo_extension.cpp
@@ -848,6 +846,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/SimplyPrint.hpp
     Utils/TCPConsole.cpp
     Utils/TCPConsole.hpp
+    Utils/TinmanUpdateCheck.cpp
+    Utils/TinmanUpdateCheck.hpp
     Utils/UltiMaker.cpp
     Utils/UltiMaker.hpp
     Utils/UndoRedo.cpp

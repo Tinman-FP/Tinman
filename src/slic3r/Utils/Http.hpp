@@ -113,6 +113,9 @@ public:
 	Http& header(std::string name, const std::string &value);
 	// Clears all custom headers and restores default implicit headers.
 	Http& headers_reset();
+	// Like headers_reset(), but leaves out the global extra headers too, for requests that
+	// must not carry them.
+	Http& headers_clear();
 	// Removes a header field.
 	Http& remove_header(std::string name);
 	// Authorization by HTTP digest, based on RFC2617.
