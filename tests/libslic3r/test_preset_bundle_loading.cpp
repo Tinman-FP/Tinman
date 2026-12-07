@@ -1550,6 +1550,86 @@ TEST_CASE("Installed slot filaments keep their slots when selections reload", "[
     CHECK(restarted.filament_presets == slots);
 }
 
+namespace {
+
+// An open project as the Add/Remove filament page finds it. Only system Filament A is listed. The project's
+// printer copy is selected with an unsaved edit, the process has an unsaved edit, and the slots hold a
+// project copy of A, A itself, and system Filament B, which the project brought in without listing it.
+struct OpenProject
+{
+    VendorProfile vendor{"TestVendor"};
+    PresetBundle  bundle;
+    AppConfig     app_config;
+
+    OpenProject()
+    {
+        for (const char *name : {"Filament A", "Filament B", "Filament C"}) {
+            Preset &filament   = add_inmemory_preset(bundle.filaments, name);
+            filament.is_system = true;
+            filament.vendor    = &vendor;
+        }
+        bundle.filaments.find_preset("Filament C", false, true)->is_visible = false;
+        app_config.set(AppConfig::SECTION_FILAMENTS, "Filament A", "true");
+
+        Preset printer(Preset::TYPE_PRINTER, "Test Printer(job.3mf)", false);
+        printer.config              = bundle.printers.default_preset().config;
+        printer.is_project_embedded = true;
+        Preset filament(Preset::TYPE_FILAMENT, "Filament A(job.3mf)", false);
+        filament.config              = bundle.filaments.default_preset().config;
+        filament.is_project_embedded = true;
+        bundle.load_project_embedded_presets({&printer, &filament}, ForwardCompatibilitySubstitutionRule::Disable);
+        REQUIRE(bundle.printers.select_preset_by_name(printer.name, true));
+        bundle.printers.get_edited_preset().config.option<ConfigOptionString>("printer_notes", true)->value = "unsaved";
+        bundle.prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height", true)->value = 0.28;
+        REQUIRE(bundle.filaments.select_preset_by_name("Filament A", true));
+        bundle.filament_presets = {filament.name, "Filament A", "Filament B"};
+    }
+
+    bool visible(const std::string &name)
+    {
+        const Preset *filament = bundle.filaments.find_preset(name, false, true);
+        REQUIRE(filament != nullptr);
+        return filament->is_visible;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Listing another filament keeps the open project's presets, slots and edits", "[Preset][Bundle]")
+{
+    OpenProject   project;
+    PresetBundle &bundle = project.bundle;
+    bundle.apply_filament_config({{"Filament A", "true"}, {"Filament C", "true"}}, project.app_config);
+
+    CHECK(bundle.printers.get_selected_preset_name() == "Test Printer(job.3mf)");
+    CHECK(bundle.printers.get_edited_preset().config.opt_string("printer_notes") == "unsaved");
+    CHECK_THAT(bundle.prints.get_edited_preset().config.opt_float("layer_height"), Catch::Matchers::WithinAbs(0.28, 1e-6));
+    CHECK(bundle.filament_presets == std::vector<std::string>{"Filament A(job.3mf)", "Filament A", "Filament B"});
+    CHECK(bundle.filaments.get_selected_preset_name() == "Filament A");
+    CHECK(project.app_config.get(AppConfig::SECTION_FILAMENTS, "Filament C") == "true");
+    CHECK(project.visible("Filament C"));
+    CHECK(project.visible("Filament B"));
+}
+
+TEST_CASE("Taking a filament off the list moves only the slots that hold it", "[Preset][Bundle]")
+{
+    OpenProject   project;
+    PresetBundle &bundle = project.bundle;
+    bundle.apply_filament_config({{"Filament C", "true"}}, project.app_config);
+
+    CHECK(bundle.printers.get_selected_preset_name() == "Test Printer(job.3mf)");
+    CHECK(bundle.printers.get_edited_preset().config.opt_string("printer_notes") == "unsaved");
+    REQUIRE(bundle.filament_presets.size() == 3);
+    CHECK(bundle.filament_presets[0] == "Filament A(job.3mf)");
+    CHECK(bundle.filament_presets[1] != "Filament A");
+    CHECK(bundle.filament_presets[2] == "Filament B");
+    // The filament editor leaves A for the first slot's filament.
+    CHECK(bundle.filaments.get_selected_preset_name() == "Filament A(job.3mf)");
+    CHECK_FALSE(project.visible("Filament A"));
+    CHECK(project.visible(bundle.filament_presets[1]));
+    CHECK(project.visible("Filament B"));
+}
+
 TEST_CASE("A directory of user presets loads with each one resolved against its parent", "[Preset][Bundle]")
 {
     ScopedTemporaryDir   temp_dir;

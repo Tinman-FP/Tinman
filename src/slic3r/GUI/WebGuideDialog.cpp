@@ -1023,6 +1023,14 @@ bool GuideFrame::apply_config(AppConfig *app_config, PresetBundle *preset_bundle
     const auto enabled_filaments = m_appconfig_new.has_section(AppConfig::SECTION_FILAMENTS) ? m_appconfig_new.get_section(AppConfig::SECTION_FILAMENTS) : std::map<std::string, std::string>();
     const auto old_enabled_filaments = app_config->has_section(AppConfig::SECTION_FILAMENTS) ? app_config->get_section(AppConfig::SECTION_FILAMENTS) : std::map<std::string, std::string>();
 
+    // Tinman: Add/Remove filament offers no printers, so it only changes which filaments are listed. That
+    // list is global, but reloading every preset from disk for it would also reset the open project: its
+    // embedded presets, its filament slots and unsaved edits. Apply it to the presets already loaded.
+    if (m_page == BBL_FILAMENT_ONLY) {
+        preset_bundle->apply_filament_config(enabled_filaments, *app_config);
+        return true;
+    }
+
     bool check_unsaved_preset_changes = false;
     std::vector<std::string> install_bundles;
     std::vector<std::string> remove_bundles;
