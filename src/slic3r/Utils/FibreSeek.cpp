@@ -335,6 +335,7 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     cancelled.set_dispatched();
     // Tell the queue first: from here on no Cancel may replace this job's outcome.
     info_fn(PrintHostJobQueue::DispatchedInfoTag, wxString());
+    const auto start_requested = std::chrono::steady_clock::now();
     {
         nlohmann::json request = {{"filename", remote_name}};
         auto           http    = Http::post(make_url("printer/print/start"));
@@ -388,7 +389,15 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
                                           from_u8(remote_name), from_u8(detail)));
         case FibreSeekSend::StartState::Waiting: {
             last_state = detail;
-            const wxString status = last_state == "preprinting" ? _L("Uploaded; printer preparing") : _L("Uploaded; waiting for printer");
+            wxString status = _L("Uploaded; waiting for printer");
+            if (last_state == "preprinting") {
+                // Whole minutes since the start request, so a long preprint shows progress rather than a stall.
+                // The status changes, and so is sent, at most once a minute.
+                const auto minutes = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_requested)
+                                         .count() / m_timeouts.status_minute;
+                status = minutes < 1 ? _L("Uploaded; printer preparing") :
+                                       GUI::format_wxstr(_L("Uploaded; printer preparing (%1% min)"), int(minutes));
+            }
             if (status != shown_status) {
                 shown_status = status;
                 info_fn(PrintHostJobQueue::StatusInfoTag, status);
