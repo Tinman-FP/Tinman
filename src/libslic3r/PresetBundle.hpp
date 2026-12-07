@@ -364,6 +364,12 @@ public:
         const std::string& preferred_printer_variant = std::string(),
         const std::string& preferred_filament = std::string());
 
+    // Lists new_filaments, the system filaments picked on the Add/Remove filament page, in app_config and
+    // applies the list to the presets already loaded. Nothing is read from disk again, so the open project's
+    // embedded presets, its filament slots and unsaved edits stay. Only a slot holding a filament taken off
+    // the list falls back, as load_selections() does; a filament in use that was never listed stays.
+    void apply_filament_config(const std::map<std::string, std::string>& new_filaments, AppConfig& app_config);
+
     //BBS: add API to get previous machine
     int validate_presets(const std::string &file_name, DynamicPrintConfig& config, std::set<std::string>& different_gcodes);
 
@@ -997,6 +1003,11 @@ private:
     // apply defaults based on enabled printers when no filaments/materials are installed.
     void                        load_installed_filaments(AppConfig &config);
     void                        load_installed_sla_materials(AppConfig &config);
+    // The filaments section for picked_filaments with the printers of vendors_in_use installed: a vendor's
+    // own filament stands in for an "@System" one of the same name.
+    std::map<std::string, std::string> supplement_system_filaments(
+        const std::map<std::string, std::map<std::string, std::set<std::string>>>& vendors_in_use,
+        const std::map<std::string, std::string>& picked_filaments) const;
 
     // Load print, filament & printer presets from a config. If it is an external config, then the name is extracted from the external path.
     // and the external config is just referenced, not stored into user profile directory.
