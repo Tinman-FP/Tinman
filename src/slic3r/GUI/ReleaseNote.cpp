@@ -298,8 +298,15 @@ void UpdatePluginDialog::update_info(std::string json_path)
 }
 
 UpdateVersionDialog::UpdateVersionDialog(wxWindow *parent)
-    : DPIDialog(parent, wxID_ANY, _L("New upstream Orca Slicer base available"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER)
+    : DPIDialog(parent, wxID_ANY, _L("New version of Orca Slicer"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER)
 {
+    // Tinman: the dialog offers Tinman's own releases. Reuse upstream's translated title and rebrand
+    // it, as WebGuideDialog does, so every language keeps it.
+    wxString title = GetTitle();
+    title.Replace("Orca Slicer", "Tinman");
+    title.Replace("OrcaSlicer", "Tinman");
+    SetTitle(title);
+
     SetBackgroundColour(*wxWHITE);
 
     wxBoxSizer *m_sizer_main = new wxBoxSizer(wxVERTICAL);

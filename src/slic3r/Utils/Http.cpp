@@ -617,6 +617,15 @@ Http& Http::headers_reset()
 	return *this;
 }
 
+Http& Http::headers_clear()
+{
+	if (p) {
+		::curl_slist_free_all(p->headerlist);
+		p->headerlist = curl_slist_append(nullptr, "Expect:");
+	}
+	return *this;
+}
+
 Http& Http::remove_header(std::string name)
 {
 	if (p) {

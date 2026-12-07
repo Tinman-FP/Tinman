@@ -20,7 +20,7 @@ copying or signing an application.
 - `SoftFever_VERSION` is 2.5.1: the actual compatibility baseline (Tinman merged
   OrcaSlicer 2.5.1 in November 2026), not a claim
   that Tinman is an unmodified Orca release or a complete newer upstream rebase.
-- 3MF metadata, profile schema versions, G-code placeholders and upstream update
+- 3MF metadata, profile schema versions, G-code placeholders and profile update
   queries retain that compatibility version.
 - G-code has a real Tinman generator/version line plus a separate OrcaSlicer
   compatibility line for older printer metadata parsers. Do not put Tinman's
@@ -31,8 +31,9 @@ copying or signing an application.
   service registration, not a branding replacement.
 - Source target names, dependency paths, upstream issue references, historic
   documentation, license notices and contributor credits remain truthful.
-- Upstream release alerts explicitly identify themselves as upstream alerts;
-  they do not imply that an Orca download is a Tinman update.
+- The app update check reads Tinman's own GitHub releases and compares their
+  tags with `TINMANX1_REVISION`, never with the compatibility version, so an
+  OrcaSlicer release is never offered as a Tinman update.
 
 ## Distribution Boundary
 
