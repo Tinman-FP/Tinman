@@ -308,8 +308,11 @@ void FillBedJob::process(Ctl &ctl)
             occupied_boxes.emplace_back(std::move(local_box));
         }
 
-        const Vec2f step = unscaled<float>(get_extents(m_selected.front().poly).size()) +
-                           Vec2f(m_selected.front().brim_width, m_selected.front().brim_width);
+        // Tinman: beside tree support, auto spacing gives each copy its first-layer reach (its inflation).
+        const ArrangePolygon &first = m_selected.front();
+        const float gap  = first.has_tree_support && params.min_obj_distance == 0 ? 2.f * unscaled<float>(first.inflation) :
+                                                                                    float(first.brim_width);
+        const Vec2f step = unscaled<float>(get_extents(first.poly).size()) + Vec2f(gap, gap);
         const bool has_conditional_exclusions = has_bed_exclusion_regions(m_unselected);
         const std::vector<Vec2f> empty_cells =
             Plater::get_empty_cells(step, occupied_boxes, !has_conditional_exclusions);

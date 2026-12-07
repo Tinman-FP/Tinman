@@ -93,6 +93,10 @@ struct ArrangePolygon {
     // Zero-based nozzle owning an exclusion obstacle; -1 means shared.
     int       bed_exclusion_extruder_id{ -1 };
     double    brim_width{ 0 };     // brim width
+    // Tinman: how far the first layer reaches past poly, for auto spacing on a plate with tree
+    // support: the object's tree support (0 when it has no overhang) and its brim.
+    double    tree_support_reach{ 0 };
+    double    brim_extent{ 0 };
     std::string name;
 
     // If empty, any rotation is allowed (currently unsupported)
@@ -147,6 +151,8 @@ struct ArrangeParams {
     bool  avoid_extrusion_cali_region         = true;
     bool  is_seq_print                        = false;
     bool  align_to_y_axis                     = false;
+    // Set by update_selected_items_inflation(): a selected item has tree support.
+    bool  has_tree_support                    = false;
     float bed_shrink_x = 1;
     float bed_shrink_y = 1;
     float brim_skirt_distance = 0;
