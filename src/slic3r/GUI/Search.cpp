@@ -201,6 +201,22 @@ bool OptionsSearcher::search(const std::string &search, bool force /* = false*/,
         return out;
     };
 
+    // The label the settings row draws, then the group (and the category where get_label shows it). A row
+    // packing several settings names them only there: the "Bridge" row holds the External and Internal
+    // bridge speeds. Empty when the row draws the setting's own label.
+    auto get_row_label = [this, &sep](const Option &opt, bool english) {
+        std::wstring out = boost::nowide::widen(english ? opt.display_label_en : opt.display_label);
+        if (out.empty() || out == (english ? opt.label : opt.label_local))
+            return std::wstring();
+        out += sep;
+        out += english ? opt.group : opt.group_local;
+        if (view_params.category || opt.multi_category) {
+            out += sep;
+            out += english ? opt.category : opt.category_local;
+        }
+        return out;
+    };
+
     auto get_tooltip = [this, &sep](const Option &opt) {
         wxString tooltip = wxString(marker_by_type(opt.type, printer_technology)) + opt.category_local + sep + opt.group_local + sep + opt.label_local;
         const wxString availability = option_availability(opt);
@@ -244,6 +260,15 @@ bool OptionsSearcher::search(const std::string &search, bool force /* = false*/,
             label   = std::move(label_english);
             matches = std::move(matches2);
             score   = score2;
+        }
+        // Only where the labels above miss, so their results and ranking stay as they were.
+        if (score <= 90) {
+            for (std::wstring row_label : {get_row_label(opt, false), view_params.english ? get_row_label(opt, true) : std::wstring()})
+                if (!row_label.empty() && fuzzy_match(wsearch, row_label, score2, matches2) && score2 > score) {
+                    label   = std::move(row_label);
+                    matches = std::move(matches2);
+                    score   = score2;
+                }
         }
         if (score > 90 /*std::numeric_limits<int>::min()*/) {
             label = mark_string(label, matches, opt.type, printer_technology);
