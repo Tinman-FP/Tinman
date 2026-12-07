@@ -170,11 +170,17 @@ void update_speed_parameter( const std::string& key)
     if (line_width <= 0.) line_width = Flow::auto_extrusion_width(frPerimeter, nozzle_diameter);
 
     Flow flow = Flow(line_width, layer_height, nozzle_diameter);
+    // Tinman: the volumetric speed alone gave 324 mm/s walls on a K2 Plus 0.6 nozzle whose X/Y limit is 200 mm/s.
+    // Cap at the printer's normal-mode limit, as the input shaping tests read it.
+    const double machine_max_speed = std::min(printer_config.option<ConfigOptionFloats>("machine_max_speed_x")->get_at(0),
+                                              printer_config.option<ConfigOptionFloats>("machine_max_speed_y")->get_at(0));
 
     for (size_t i = 0; i < extruder_nums; ++i) {
         int index = get_index_for_extruder_parameter(filament_config, "filament_max_volumetric_speed", i, ExtruderType(extruder_types[i]), NozzleVolumeType(nozzle_volume_types[i]));
         double filament_max_volumetric_speed = filament_config.option<ConfigOptionFloats>("filament_max_volumetric_speed")->get_at(index);
         double max_speed = filament_max_volumetric_speed / flow.mm3_per_mm();
+        if (machine_max_speed > 0.)
+            max_speed = std::min(max_speed, machine_max_speed);
 
         index = get_index_for_extruder_parameter(print_config, key, i, ExtruderType(extruder_types[i]), NozzleVolumeType(nozzle_volume_types[i]));
         ConfigOptionFloatsNullable *speed_opt = print_config.option<ConfigOptionFloatsNullable>(key);
