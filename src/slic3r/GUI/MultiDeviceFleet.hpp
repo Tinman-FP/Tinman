@@ -53,9 +53,8 @@ struct MultiDeviceEntry
     std::vector<std::string>          urls;    // base URLs for status queries, the owner profile's first
 };
 
-// The printer an address names: the host without scheme, credentials, port or path, in lower case,
-// with an IPv4 address in its canonical dotted form. Hostnames are not resolved, so a printer reached
-// by name and by IP address gives two keys.
+// The printer an address names: the host without scheme, credentials, port, path or IPv6 brackets,
+// in lower case. Hostnames are not resolved, so a printer reached by name and by IP address gives two keys.
 std::string multi_device_host_key(const std::string& address);
 
 // Every profile in the bundle with an address. Printer presets of a TinMan catalog machine get the
