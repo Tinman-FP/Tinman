@@ -614,3 +614,50 @@ TEST_CASE("PA pattern role tags follow its printer, not the last slice", "[Calib
         CHECK(gcode.find(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Role, !is_bbl)) == std::string::npos);
     }
 }
+
+TEST_CASE("PA pattern speeds stay within the max volumetric speed of the filament it prints with", "[Calib][Regression]")
+{
+    // The INDX case: PC-PBT at 17 mm³/s, with 250 and 300 mm/s set for the pattern's 0.45 mm lines of 0.2 mm layers.
+    const double mm3_per_mm = Flow(0.45f, 0.2f, 0.4f).mm3_per_mm();
+    const double cap        = std::floor(17. / mm3_per_mm);
+    CHECK(cap_speed_at_max_volumetric_speed(250., mm3_per_mm, 17.) == cap);
+    CHECK(cap_speed_at_max_volumetric_speed(300., mm3_per_mm, 17.) == cap);
+    CHECK(cap * mm3_per_mm <= 17.);
+    CHECK(cap_speed_at_max_volumetric_speed(150., mm3_per_mm, 17.) == 150.); // a slower speed stays
+    CHECK(cap_speed_at_max_volumetric_speed(300., mm3_per_mm, 0.) == 300.);  // no limit set
+
+    // The object's own filament sets the limit, not the first filament.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        {"line_width", "0.45"},
+        {"layer_height", "0.2"},
+        {"outer_wall_speed", "300"},
+        {"filament_max_volumetric_speed", "40,17"},
+    });
+    Model        model;
+    ModelObject *object = model.add_object("cube", "", make_cube(20, 20, 20));
+    object->add_instance();
+
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+
+    for (const int extruder : {1, 2}) {
+        CAPTURE(extruder);
+        object->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+        CalibPressureAdvancePattern pattern(params, config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        const CustomGCode::Info     info = pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        std::string gcode;
+        for (const CustomGCode::Item &item : info.gcodes)
+            gcode += item.extra;
+
+        const double printed = extruder == 1 ? 300. : cap;
+        CHECK(pattern.requested_speed_perimeter() == 300.);
+        CHECK(pattern.speed_perimeter() == printed);
+        CHECK(gcode.find("F" + std::to_string(int(printed * 60))) != std::string::npos);
+        if (extruder == 2)
+            CHECK(gcode.find("F18000") == std::string::npos);
+    }
+}

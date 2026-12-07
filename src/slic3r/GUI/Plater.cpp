@@ -18414,6 +18414,9 @@ void Plater::_calib_pa_pattern_gen_gcode()
     std::vector<CustomGCode::Info> mgc;
     PresetBundle *preset_bundle = wxGetApp().preset_bundle;
 
+    // Tinman: speeds the filament's max volumetric speed lowered, set -> printed (see speed_perimeter()).
+    std::map<double, double> lowered_speeds;
+
     /* iterate over all cubes on current plate and generate gcode for them */
     for (auto obj : cur_plate->get_objects_on_this_plate()) {
         auto gcode = model().calib_pa_pattern->generate_custom_gcodes(
@@ -18423,6 +18426,18 @@ void Plater::_calib_pa_pattern_gen_gcode()
                                 cur_plate->get_origin()
         );
         mgc.emplace_back(gcode);
+        const double requested = model().calib_pa_pattern->requested_speed_perimeter();
+        if (const double printed = model().calib_pa_pattern->speed_perimeter(); printed < requested)
+            lowered_speeds.emplace(requested, printed);
+    }
+    if (!lowered_speeds.empty()) {
+        std::string speeds;
+        for (const auto &[requested, printed] : lowered_speeds)
+            speeds += (speeds.empty() ? "" : ", ") + GUI::format(_u8L("%1% to %2% mm/s"), requested, printed);
+        const auto msg{_L("INFO:") + "\n" +
+                       format_wxstr(_L("The filament's max volumetric speed lowers these PA pattern speeds: %1%. "
+                                       "Speeds lowered to the same value print the same patterns."), speeds)};
+        get_notification_manager()->push_notification(msg.utf8_string());
     }
 
     // move first item into model custom gcode
