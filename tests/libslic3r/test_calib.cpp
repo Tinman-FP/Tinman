@@ -445,30 +445,33 @@ TEST_CASE("Tuning Guide tests load the guide's models onto the bed", "[Calib][Tu
 TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[Calib][TuningGuide][Regression]")
 {
     const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(300., 300.));
-    for (const TuningGuideTest test : {TuningGuideTest::FirstLayer, TuningGuideTest::BondCheck,
-                                       TuningGuideTest::Dimensional, TuningGuideTest::Seams}) {
+    // Like every calibration object, each part prints without support even when the profile turns it on.
+    // Returns the settings a part sets besides that.
+    const auto own_keys = [](const TuningGuidePart &part) {
+        CAPTURE(part.name);
+        REQUIRE(part.settings.has("enable_support"));
+        CHECK_FALSE(part.settings.opt_bool("enable_support"));
+        t_config_option_keys keys = part.settings.keys();
+        keys.erase(std::find(keys.begin(), keys.end(), "enable_support"));
+        return keys;
+    };
+    for (const TuningGuideTest test : {TuningGuideTest::Benchy, TuningGuideTest::FirstLayer, TuningGuideTest::BondCheck,
+                                       TuningGuideTest::Cooling, TuningGuideTest::Dimensional, TuningGuideTest::Seams,
+                                       TuningGuideTest::VAL01}) {
         CAPTURE(int(test));
         for (const TuningGuidePart &part : tuning_guide_parts(test, bed))
-            CHECK(part.settings.empty());
+            CHECK(own_keys(part).empty());
     }
     // The full-bed first layer reaches close to the edges, where a brim would run off the bed.
     const std::vector<TuningGuidePart> full_bed = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed);
     REQUIRE(full_bed.size() == 1);
-    CHECK(full_bed[0].settings.keys() == t_config_option_keys{"brim_type"});
+    CHECK(own_keys(full_bed[0]) == t_config_option_keys{"brim_type"});
     CHECK(full_bed[0].settings.opt_enum<BrimType>("brim_type") == btNoBrim);
-    // Their bridges and overhangs are what they grade: support stays off even when the profile turns it on.
-    for (const TuningGuideTest test : {TuningGuideTest::Benchy, TuningGuideTest::Cooling, TuningGuideTest::VAL01}) {
-        CAPTURE(int(test));
-        const std::vector<TuningGuidePart> parts = tuning_guide_parts(test, bed);
-        REQUIRE(parts.size() == 1);
-        CHECK(parts[0].settings.keys() == t_config_option_keys{"enable_support"});
-        CHECK_FALSE(parts[0].settings.opt_bool("enable_support"));
-    }
     // The top-surface A/B differs only in the top-surface path.
     const std::vector<TuningGuidePart> top = tuning_guide_parts(TuningGuideTest::TopSurface, bed);
     REQUIRE(top.size() == 2);
-    CHECK(top[0].settings.keys() == t_config_option_keys{"top_surface_pattern"});
-    CHECK(top[1].settings.keys() == t_config_option_keys{"top_surface_pattern"});
+    CHECK(own_keys(top[0]) == t_config_option_keys{"top_surface_pattern"});
+    CHECK(own_keys(top[1]) == t_config_option_keys{"top_surface_pattern"});
     CHECK(top[0].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonicLine);
     CHECK(top[1].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonic);
     CHECK(top[0].center.y() > top[1].center.y()); // A is the back row

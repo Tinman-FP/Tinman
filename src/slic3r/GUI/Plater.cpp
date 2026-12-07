@@ -18063,6 +18063,15 @@ static void belt_calib_flip_ringing_tower(Model &model)
         model.objects.front()->rotate(M_PI, Vec3d::UnitZ());
 }
 
+// Tinman: calibration objects print without support, whatever the process says. They inherited it, so the printing
+// chats unticked it on every test object by hand, and a profile's support filament joined the test (INDX reports).
+// Belt mode turns support back on afterwards for its wedge.
+static void disable_calibration_support(Model &model)
+{
+    for (ModelObject *obj : model.objects)
+        obj->config.set_key_value("enable_support", new ConfigOptionBool(false));
+}
+
 void Plater::_calib_apply_belt_mode()
 {
     double angle_rad = 0.;
@@ -18187,6 +18196,7 @@ void Plater::calib_pa(const Calib_Params& params)
     switch (params.mode) {
         case CalibMode::Calib_PA_Line:
             add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/pressure_advance_test.drc");
+            disable_calibration_support(model());
             break;
         case CalibMode::Calib_PA_Pattern:
             _calib_pa_pattern(params);
@@ -18396,6 +18406,7 @@ void Plater::_calib_pa_pattern(const Calib_Params& params)
     }
 
     model().calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
+    disable_calibration_support(model());
     changed_objects(object_idxs);
 }
 
@@ -18496,6 +18507,7 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
     obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
     print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18693,6 +18705,7 @@ void Plater::calib_flowrate(bool is_linear, int pass, InfillPattern pattern) {
     auto printer_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
     printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
 
+    disable_calibration_support(model());
     _calib_apply_belt_mode();
 
     // Refresh object after scaling
@@ -18823,6 +18836,7 @@ void Plater::calib_temp(const Calib_Params& params) {
                     "M104 S" + std::to_string(temps[i]) + " ; belt temp zone " + std::to_string(temps[i]) });
             }
 
+            disable_calibration_support(model());
             changed_objects({ 0 });
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->reload_config();
@@ -18892,6 +18906,7 @@ void Plater::calib_temp(const Calib_Params& params) {
         print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter/2));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18993,6 +19008,7 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
     print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter / 2));
     print_config->set_key_value("skirt_loops", new ConfigOptionInt(0));
 
+    disable_calibration_support(model());
     changed_objects(obj_idxs);
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19055,6 +19071,7 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
     print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
     print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19131,6 +19148,7 @@ void Plater::calib_retraction(const Calib_Params& params)
     obj->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
 
     //  cut upper
@@ -19218,6 +19236,7 @@ void Plater::calib_VFA(const Calib_Params& params)
     }
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19329,6 +19348,7 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19394,6 +19414,7 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19460,6 +19481,7 @@ void Plater::Calib_Cornering(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();

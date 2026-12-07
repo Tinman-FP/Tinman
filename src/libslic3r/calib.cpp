@@ -92,19 +92,16 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
 {
     const std::string dir = "calib/tuning_guide/";
     const Vec2d       mid = bed.center();
+    // Like every calibration object, a part prints without support whatever the profile says: the bridges and
+    // overhangs of these tests are what they grade (Qidi Plus4 reports, 2026-11-25: its process has support on,
+    // and the cooling plate needed it turned off by hand).
     auto part = [&mid](std::string file, std::string name, const Vec2d &from_mid = Vec2d::Zero()) {
-        return TuningGuidePart{std::move(file), std::move(name), mid + from_mid, {}};
-    };
-    // The bridges and overhangs of these tests are what they grade, so a profile with support on must
-    // not support them (Qidi Plus4 reports, 2026-11-25: its process has support on, and the cooling plate
-    // needed it turned off by hand).
-    auto unsupported = [&part](std::string file, std::string name) {
-        TuningGuidePart unsupported_part = part(std::move(file), std::move(name));
-        unsupported_part.settings.set_key_value("enable_support", new ConfigOptionBool(false));
-        return unsupported_part;
+        TuningGuidePart new_part{std::move(file), std::move(name), mid + from_mid, {}};
+        new_part.settings.set_key_value("enable_support", new ConfigOptionBool(false));
+        return new_part;
     };
     switch (test) {
-    case TuningGuideTest::Benchy: return {unsupported("handy_models/3DBenchy.drc", "3DBenchy")};
+    case TuningGuideTest::Benchy: return {part("handy_models/3DBenchy.drc", "3DBenchy")};
     case TuningGuideTest::FirstLayer: {
         // One square at the centre and, where the bed has room, one 20 mm in from each corner.
         constexpr double side = 40., inset = 20., gap = 5.;
@@ -113,10 +110,10 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
         if (std::min(bed.size().x(), bed.size().y()) / 2. - side / 2. >= inset + side + gap) {
             const double left = bed.min.x() + inset + side / 2., right = bed.max.x() - inset - side / 2.;
             const double front = bed.min.y() + inset + side / 2., back = bed.max.y() - inset - side / 2.;
-            parts.push_back({file, "First layer - front left", {left, front}, {}});
-            parts.push_back({file, "First layer - front right", {right, front}, {}});
-            parts.push_back({file, "First layer - back left", {left, back}, {}});
-            parts.push_back({file, "First layer - back right", {right, back}, {}});
+            parts.push_back(part(file, "First layer - front left", Vec2d(left, front) - mid));
+            parts.push_back(part(file, "First layer - front right", Vec2d(right, front) - mid));
+            parts.push_back(part(file, "First layer - back left", Vec2d(left, back) - mid));
+            parts.push_back(part(file, "First layer - back right", Vec2d(right, back) - mid));
         }
         return parts;
     }
@@ -141,13 +138,13 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
             if (kept(best) > 0.)
                 slab = best;
         }
-        TuningGuidePart full{dir + "first_layer_square.stl", "Full-bed first layer", slab.center(), {}};
+        TuningGuidePart full = part(dir + "first_layer_square.stl", "Full-bed first layer", slab.center() - mid);
         full.size = Vec3d(slab.size().x(), slab.size().y(), full_bed.first_layer_height);
         full.settings.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btNoBrim)); // a brim would run off the bed
         return {full};
     }
     case TuningGuideTest::BondCheck: return {part(dir + "bond_bars.stl", "Bond bars")};
-    case TuningGuideTest::Cooling: return {unsupported(dir + "cooling_and_bridges.stl", "Cooling and bridges")};
+    case TuningGuideTest::Cooling: return {part(dir + "cooling_and_bridges.stl", "Cooling and bridges")};
     case TuningGuideTest::Dimensional: return {part(dir + "dims01_frames_and_holes.stl", "DIMS01 frames and holes")};
     case TuningGuideTest::Seams: return {part(dir + "seam_test.stl", "Seam test")};
     case TuningGuideTest::TopSurface: {
@@ -159,7 +156,7 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
         return parts;
     }
     // The pieces are spread along Y, about 35 mm apart, so a wide brim can't fill another piece's holes.
-    case TuningGuideTest::VAL01: return {unsupported(dir + "val01_v2.stl", "VAL01 v2")};
+    case TuningGuideTest::VAL01: return {part(dir + "val01_v2.stl", "VAL01 v2")};
     }
     return {};
 }
