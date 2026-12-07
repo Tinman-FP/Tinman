@@ -16,6 +16,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "libslic3r/Layer.hpp"
@@ -297,29 +298,93 @@ double reach_past(const Polygons &support, const ExPolygon &outline)
 
 } // namespace
 
-TEST_CASE("Arrange sizes a part's tree support by its overhang and height", "[TreeSupport][Arrange]")
+TEST_CASE("Arrange sizes a part's tree support by its overhang, height and style", "[TreeSupport][Arrange]")
+{
+    DynamicPrintConfig config = arrange_tree_config();
+    Model              model;
+    ModelInstance     *block = add_part(model, make_cube(20, 20, 20));
+    ModelInstance     *tall  = add_part(model, capital(40.f));
+    ModelInstance     *low   = add_part(model, capital(12.f));
+    auto reach = [&config](ModelInstance *instance) { return get_instance_arrange_poly(instance, config).tree_support_reach; };
+
+    // A block has nothing to support, so only its brim reaches past it, mirrored or not; taller parts
+    // grow wider branches.
+    CHECK(reach(block) == 0.);
+    CHECK_THAT(get_instance_arrange_poly(block, config).brim_extent, WithinRel(5.1, 1e-9));
+    block->set_mirror(Vec3d(-1., 1., 1.)); // turns the faces' winding round, not the way they face
+    CHECK(reach(block) == 0.);
+    CHECK(reach(low) > 0.);
+    CHECK(reach(low) < reach(tall));
+
+    SECTION("hybrid grows its first layer by the first-layer expansion, slim does not")
+    {
+        const double hybrid = reach(tall);
+        config.set_deserialize_strict({ { "raft_first_layer_expansion", 0 } });
+        CHECK_THAT(hybrid - reach(tall), WithinRel(3.5, 1e-9));
+        config.set_deserialize_strict({ { "support_style", "tree_slim" } });
+        const double slim = reach(tall);
+        config.set_deserialize_strict({ { "raft_first_layer_expansion", 3.5 } });
+        CHECK(reach(tall) == slim);
+    }
+    SECTION("organic, the default style, grows by the expansion and draws no brim disc")
+    {
+        for (const char *style : { "organic", "default" }) {
+            INFO("support_style " << style);
+            config.set_deserialize_strict({ { "support_style", style } });
+            const double organic = reach(tall);
+            config.set_deserialize_strict({ { "tree_support_auto_brim", 0 }, { "tree_support_brim_width", 10 } });
+            CHECK(reach(tall) == organic);
+            config.set_deserialize_strict({ { "raft_first_layer_expansion", 0 } });
+            CHECK_THAT(organic - reach(tall), WithinRel(3.5, 1e-9));
+            config.set_deserialize_strict({ { "tree_support_auto_brim", 1 }, { "raft_first_layer_expansion", 3.5 } });
+        }
+    }
+    SECTION("support forced on the first layers or a tilted bed counts as an overhang")
+    {
+        config.set_deserialize_strict({ { "enforce_support_layers", 3 } });
+        CHECK(reach(block) > 0.);
+        config.set_deserialize_strict({ { "enforce_support_layers", 0 }, { "build_plate_tilt_x", 10 } });
+        CHECK(reach(block) > 0.);
+    }
+    SECTION("a sharp tail counts as an overhang")
+    {
+        // A steep cone hanging tip down beside a block: no face is shallow enough to count, but the
+        // tip starts in mid-air.
+        TriangleMesh part = make_cube(20, 20, 40);
+        TriangleMesh cone = make_cone(5, 20);
+        cone.rotate_x(float(PI));
+        cone.translate(22.f, 10.f, 39.f);
+        part.merge(cone);
+        CHECK(reach(add_part(model, std::move(part))) > 0.);
+    }
+}
+
+TEST_CASE("Arrange looks for overhangs when auto spacing uses them, once per rotation", "[TreeSupport][Arrange]")
 {
     const DynamicPrintConfig config = arrange_tree_config();
     Model                    model;
-    ModelInstance           *block = add_part(model, make_cube(20, 20, 20));
-    ModelInstance           *tall  = add_part(model, capital(40.f));
-    ModelInstance           *low   = add_part(model, capital(12.f));
+    ModelInstance           *first  = add_part(model, capital(40.f));
+    ModelObject             *object = first->get_object();
+    ModelInstance           *moved  = object->add_instance(*first);
+    ModelInstance           *turned = object->add_instance(*first);
+    moved->set_offset(moved->get_offset() + Vec3d(60., 0., 0.));
+    turned->set_rotation(Z, PI / 2.);
 
-    const ArrangePolygon block_ap = get_instance_arrange_poly(block, config);
-    CHECK(block_ap.has_tree_support);
-    CHECK(block_ap.tree_support_reach == 0.); // nothing to support: only its brim reaches past it
-    CHECK_THAT(block_ap.brim_extent, WithinRel(5.1, 1e-9));
+    OverhangLookup by_layer = overhang_lookup(ArrangeParams{});
+    CHECK(get_instance_arrange_poly(first, config, &by_layer).tree_support_reach > 0.);
+    CHECK(get_instance_arrange_poly(moved, config, &by_layer).tree_support_reach > 0.);
+    CHECK(by_layer.seen.size() == 1);
+    CHECK(get_instance_arrange_poly(turned, config, &by_layer).tree_support_reach > 0.);
+    CHECK(by_layer.seen.size() == 2);
 
-    // The branch's radius and XY distance, its 12 mm first-layer disc and 1 mm of slack. The radius
-    // widens by 5 degrees from 1.5 mm down the 40 mm part.
-    const double r          = 1.5 + 38.5 * std::tan(5. * PI / 180.);
-    const double tall_reach = get_instance_arrange_poly(tall, config).tree_support_reach;
-    CHECK_THAT(tall_reach, WithinRel(0.3 + r + 12. + 1., 1e-6));
-    CHECK(get_instance_arrange_poly(low, config).tree_support_reach < tall_reach);
-
-    // A mirror turns the faces' winding round, not the way they face.
-    block->set_mirror(Vec3d(-1., 1., 1.));
-    CHECK(get_instance_arrange_poly(block, config).tree_support_reach == 0.);
+    // A set spacing or printing by object never reads it.
+    ArrangeParams by_object;
+    by_object.is_seq_print = true;
+    for (const ArrangeParams &params : { ArrangeParams{ Slic3r::scaled(10.) }, by_object }) {
+        OverhangLookup unused = overhang_lookup(params);
+        CHECK(get_instance_arrange_poly(first, config, &unused).tree_support_reach == 0.);
+        CHECK(unused.seen.empty());
+    }
 }
 
 TEST_CASE("Arrange keeps its old allowances for normal support, no support and a raft", "[TreeSupport][Arrange]")
@@ -344,13 +409,15 @@ TEST_CASE("Arrange keeps its old allowances for normal support, no support and a
         CHECK(ap.brim_width == 1.);
         CHECK(ap.tree_support_reach == 0.);
     }
-    SECTION("tree support on a raft")
+    SECTION("on a raft every part keeps 12 mm beside tree support")
     {
         config.set_deserialize_strict({ { "raft_layers", 3 } });
-        const ArrangePolygon ap = get_instance_arrange_poly(part, config);
-        CHECK(ap.has_tree_support);
-        CHECK(ap.tree_support_reach == 12.);
-        CHECK(ap.brim_extent == 0.);
+        const ArrangePolygon tree = get_instance_arrange_poly(part, config);
+        CHECK(tree.has_tree_support);
+        CHECK(tree.tree_support_reach == 12.);
+        CHECK(tree.brim_extent == 0.);
+        config.set_deserialize_strict({ { "enable_support", 0 } });
+        CHECK(get_instance_arrange_poly(part, config).tree_support_reach == 12.);
     }
 }
 
@@ -359,7 +426,10 @@ TEST_CASE("Arrange keeps its old allowances for normal support, no support and a
 // ... layer 0"). Two capitals and a plate, arranged with Spacing 0 as the arrange job does.
 TEST_CASE("Auto-arranged tree supports keep clear of their neighbours on the first layer", "[TreeSupport][Arrange]")
 {
-    const DynamicPrintConfig config = arrange_tree_config();
+    const char *style = GENERATE("tree_hybrid", "organic");
+    INFO("support_style " << style);
+    DynamicPrintConfig config = arrange_tree_config();
+    config.set_deserialize_strict({ { "support_style", style } });
     Model                    model;
     add_part(model, capital(40.f));
     add_part(model, capital(40.f));

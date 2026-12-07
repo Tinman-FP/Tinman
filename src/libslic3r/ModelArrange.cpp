@@ -2,6 +2,9 @@
 
 #include <cstddef>
 #include <cmath>
+#include <limits>
+#include <array>
+#include <vector>
 #include <algorithm>
 #include <iterator>
 #include <libslic3r/Model.hpp>
@@ -18,6 +21,7 @@
 #include "Geometry.hpp"
 #include "ExPolygon.hpp"
 #include "Polygon.hpp"
+#include "libslic3r.h"
 
 namespace Slic3r {
 
@@ -134,10 +138,11 @@ arrangement::ArrangePolygon get_arrange_poly(ModelInstance* inst, const Slic3r::
     return get_arrange_poly(PtrWrapper{ inst },config);
 }
 
-// Tinman: whether an instance will get support. It does if a part of it faces down more steeply than
-// the support threshold allows (with a margin; 60 degrees from horizontal for the automatic threshold)
-// above the first layer, or if it has a support enforcer, painted support or a negative volume, whose
-// cut faces this check cannot see.
+// Tinman: whether TreeSupport will hold up part of an instance. It will where a face points down more
+// steeply than the support threshold (+5 degrees; 60 degrees from horizontal on the automatic threshold)
+// above the first layer, and under a sharp tail: a point lower than all round it, where part of the model
+// starts in mid-air. A support enforcer, painted support or a negative volume, whose cut faces this check
+// cannot see, count too.
 static bool instance_has_overhang(const ModelObject &obj, const ModelInstance &instance, int threshold_deg, double first_layer_height)
 {
     const double max_slope = threshold_deg > 0 ? std::min(threshold_deg + 5., 89.) : 60.;
@@ -150,46 +155,97 @@ static bool instance_has_overhang(const ModelObject &obj, const ModelInstance &i
         const Transform3f           m    = (instance.get_matrix() * volume->get_matrix()).cast<float>();
         const float                 sign = m.linear().determinant() < 0.f ? -1.f : 1.f; // a mirror flips the winding
         const indexed_triangle_set &its  = volume->mesh().its;
+        std::vector<Vec3f>          points(its.vertices.size());
+        for (size_t i = 0; i < points.size(); ++i)
+            points[i] = m * its.vertices[i];
+        // How far the corners next to each corner rise above it, and whether a face down from it meets it.
+        std::vector<float> rise(points.size(), std::numeric_limits<float>::max());
+        std::vector<bool>  below(points.size(), false);
         for (const stl_triangle_vertex_indices &face : its.indices) {
-            const Vec3f a = m * its.vertices[face(0)], b = m * its.vertices[face(1)], c = m * its.vertices[face(2)];
-            if (std::max({a.z(), b.z(), c.z()}) <= first_layer_height)
-                continue; // on the bed
-            const Vec3f normal = sign * (b - a).cross(c - a);
-            if (normal.z() < max_nz * normal.norm())
+            const Vec3f &a = points[face(0)], &b = points[face(1)], &c = points[face(2)];
+            const Vec3f  normal = sign * (b - a).cross(c - a);
+            if (normal.z() < max_nz * normal.norm() && std::max({a.z(), b.z(), c.z()}) > first_layer_height)
                 return true;
+            for (int k = 0; k < 3; ++k) {
+                const float z = points[face(k)].z();
+                rise[face(k)] = std::min(rise[face(k)], std::min(points[face((k + 1) % 3)].z(), points[face((k + 2) % 3)].z()) - z);
+                if (normal.z() < 0.f)
+                    below[face(k)] = true;
+            }
         }
+        for (size_t i = 0; i < points.size(); ++i)
+            if (below[i] && rise[i] > float(EPSILON) && rise[i] < std::numeric_limits<float>::max() && points[i].z() > first_layer_height)
+                return true;
     }
     return false;
 }
 
-// Tinman: how far an object's first-layer tree support can reach past its convex outline.
-// TreeSupport keeps a branch of radius r at least r plus the XY distance from the model, so a branch's
-// centre stays within that of the outline, and draws it on the first layer with its brim: a disc of up
-// to 12 mm radius with the automatic brim (MAX_BRANCH_RADIUS_FIRST_LAYER), r + the brim width otherwise.
-// r grows from the branch radius towards the bed by the diameter angle, at most 10 mm (MAX_BRANCH_RADIUS)
-// except on organic trees, whose base is 3.75 mm or more. One more millimetre covers a moving branch's
-// stretched disc and rounding.
+// Tinman: whether TreeSupport will hold up part of an instance, looked up once per object and rotation.
+static bool instance_needs_support(ModelObject &obj, const ModelInstance &instance, const DynamicPrintConfig &config, OverhangLookup *overhangs)
+{
+    // Support forced on the first layers, or a tilted bed, which turns walls into overhangs.
+    const auto *enforced = obj.get_config_value<ConfigOptionInt>(config, "enforce_support_layers");
+    const auto *tilt_x   = config.option<ConfigOptionFloat>("build_plate_tilt_x");
+    const auto *tilt_y   = config.option<ConfigOptionFloat>("build_plate_tilt_y");
+    if ((enforced != nullptr && enforced->value > 0) || (tilt_x != nullptr && tilt_x->value != 0.) || (tilt_y != nullptr && tilt_y->value != 0.))
+        return true;
+    const auto *threshold   = obj.get_config_value<ConfigOptionInt>(config, "support_threshold_angle");
+    const auto *first_layer = config.option<ConfigOptionFloat>("initial_layer_print_height");
+    auto        check       = [&]() {
+        return instance_has_overhang(obj, instance, threshold != nullptr ? threshold->value : 0, first_layer != nullptr ? first_layer->value : 0.2);
+    };
+    if (overhangs == nullptr)
+        return check();
+    // Moving an instance across the bed changes nothing; turning, scaling or lifting it may.
+    const Transform3d     &m = instance.get_matrix();
+    std::array<double, 10> key{};
+    for (int i = 0; i < 9; ++i)
+        key[i] = m.linear()(i % 3, i / 3);
+    key[9]                    = m.translation().z();
+    const auto [it, inserted] = overhangs->seen.try_emplace({&obj, key}, false);
+    if (inserted)
+        it->second = check();
+    return it->second;
+}
+
+// Tinman: how far an object's first-layer tree support can reach past its convex outline, the arrange
+// polygon. A branch of radius r keeps a collision radius plus the XY distance off the model, so its centre
+// stays that far outside the outline at most. r widens towards the bed by the diameter angle, here over
+// the part's whole height.
+// - Slim, strong and hybrid (TreeSupport::draw_circles()): r is at most 10 mm (MAX_BRANCH_RADIUS) and the
+//   collision radius is r. The first layer is a disc of r + the tree brim width, or with the automatic brim
+//   r + 0.5 * height / r but at least r + 2 and at most 12 mm (MAX_BRANCH_RADIUS_FIRST_LAYER). Hybrid
+//   grows bases that touch its normal-support part by the first-layer expansion.
+// - Organic, which every other style means for tree support (generate_tree_support_3D()): the base is at
+//   least 3.75 mm, its collision radius rounds up by as much as half again (TreeModelVolumes::ceilRadius),
+//   and generate_raft_base() grows the first layer by the first-layer expansion.
+// One more millimetre covers a moving branch's stretched outline. Measured with the CORE One L settings
+// (2026-12), 12 / 40 / 100 mm parts reach 7.3 / 14.1 / 22.3 mm (hybrid) and 8.7 / 13.1 / 26.1 mm
+// (organic); these bounds give 12.1 / 18.6 / 26.8 and 14.2 / 16.1 / 29.2.
 static double tree_support_reach(ModelObject &obj, const DynamicPrintConfig &config, double height)
 {
     auto value = [&](const char *key) {
         const auto *opt = obj.get_config_value<ConfigOptionFloat>(config, key);
         return opt != nullptr ? opt->value : 0.;
     };
-    const auto  *style    = obj.get_config_value<ConfigOptionEnum<SupportMaterialStyle>>(config, "support_style");
-    const bool   organic  = style == nullptr || style->value == smsDefault || style->value == smsTreeOrganic;
-    const double diameter = std::max(value("tree_support_branch_diameter"), value("tree_support_branch_diameter_organic"));
-    const double base     = std::max(0.4, diameter / 2.);
-    const double angle    = Geometry::deg2rad(std::clamp(value("tree_support_branch_diameter_angle"), 0., 45.));
-    double       r        = base + std::max(0., height - base) * std::tan(angle);
-    r                     = organic ? std::max(r, 3.75) : std::min(r, 10.);
-    const auto  *auto_brim          = obj.get_config_value<ConfigOptionBool>(config, "tree_support_auto_brim");
-    const double first_layer_radius = auto_brim == nullptr || auto_brim->value ? std::max(12., r + 2.) :
-                                                                                 r + value("tree_support_brim_width");
-    const double xy = std::max(value("support_object_xy_distance"), value("support_object_first_layer_gap"));
-    return xy + r + first_layer_radius + 1.;
+    const auto  *style_opt = obj.get_config_value<ConfigOptionEnum<SupportMaterialStyle>>(config, "support_style");
+    const auto   style     = style_opt != nullptr ? style_opt->value : smsDefault;
+    const double xy        = std::max(value("support_object_xy_distance"), value("support_object_first_layer_gap"));
+    const double expansion = value("raft_first_layer_expansion");
+    const double widening  = std::tan(Geometry::deg2rad(std::clamp(value("tree_support_branch_diameter_angle"), 0., 45.)));
+    if (style != smsTreeSlim && style != smsTreeStrong && style != smsTreeHybrid) {
+        const double r = std::max(3.75, value("tree_support_branch_diameter_organic") / 2. + height * widening);
+        return xy + 1.5 * r + r + expansion + 1.;
+    }
+    const double base      = std::max(0.4, value("tree_support_branch_diameter") / 2.);
+    const double r         = std::min(10., base + std::max(0., height - base) * widening);
+    const auto  *auto_brim = obj.get_config_value<ConfigOptionBool>(config, "tree_support_auto_brim");
+    const double disc      = auto_brim == nullptr || auto_brim->value ? std::max(r + 2., std::min(r + 0.5 * height / r, 12.)) :
+                                                                        r + value("tree_support_brim_width");
+    return xy + r + disc + (style == smsTreeHybrid ? expansion : 0.) + 1.;
 }
 
-ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::DynamicPrintConfig& config)
+ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::DynamicPrintConfig& config, OverhangLookup *overhangs)
 {
     ArrangePolygon ap = get_arrange_poly(PtrWrapper{ instance }, config);
 
@@ -256,12 +312,12 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     ap.has_z_range = bbox.defined;
     ap.name = obj->name;
 
-    // Tinman: the first layer's reach past the outline, for auto spacing beside tree support. On a raft
-    // the first layer is the raft, so tree support keeps the old fixed allowance there.
+    // Tinman: the first layer's reach past the outline, for auto spacing beside tree support (see
+    // auto_inflation() in Arrange.cpp). On a raft the first layer is the raft, and every part keeps the
+    // old fixed 12 mm beside tree support.
     const auto *raft = obj->get_config_value<ConfigOptionInt>(config, "raft_layers");
     if (raft != nullptr && raft->value > 0) {
-        if (ap.has_tree_support)
-            ap.tree_support_reach = ap.brim_width / 2;
+        ap.tree_support_reach = 12.;
         return ap;
     }
     const auto *brim_type = obj->get_config_value<ConfigOptionEnum<BrimType>>(config, "brim_type");
@@ -269,13 +325,8 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     const auto *brim_gap  = obj->get_config_value<ConfigOptionFloat>(config, "brim_object_gap");
     if (brim_type != nullptr && brim_type->value != btNoBrim && brim_type->value != btInnerOnly && brim != nullptr)
         ap.brim_extent = brim->value + (brim_gap != nullptr ? brim_gap->value : 0.);
-    if (ap.has_tree_support) {
-        const auto *threshold   = obj->get_config_value<ConfigOptionInt>(config, "support_threshold_angle");
-        const auto *first_layer = config.option<ConfigOptionFloat>("initial_layer_print_height");
-        if (instance_has_overhang(*obj, *instance, threshold != nullptr ? threshold->value : 0,
-                                  first_layer != nullptr ? first_layer->value : 0.2))
-            ap.tree_support_reach = tree_support_reach(*obj, config, std::max(0., bbox.max.z()));
-    }
+    if (ap.has_tree_support && (overhangs == nullptr || overhangs->wanted) && instance_needs_support(*obj, *instance, config, overhangs))
+        ap.tree_support_reach = tree_support_reach(*obj, config, std::max(0., bbox.max.z()));
     return ap;
 }
 
