@@ -482,7 +482,8 @@ void Field::get_value_by_opt_type(wxString& str, const bool check_value/* = true
 	case coPercents:
 	case coFloats:
 	case coFloat:{
-		if (m_opt.type == coPercent && !str.IsEmpty() &&  str.Last() == '%')
+		// Percent options, single or per filament, accept a trailing '%' ("99.6%").
+		if ((m_opt.type == coPercent || m_opt.type == coPercents) && !str.IsEmpty() && str.Last() == '%')
 			str.RemoveLast();
 		else if (!str.IsEmpty() && str.Last() == '%')
         {
