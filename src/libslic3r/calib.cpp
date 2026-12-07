@@ -86,6 +86,13 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
     }
 }
 
+double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double max_volumetric_speed)
+{
+    if (max_volumetric_speed <= 0. || mm3_per_mm <= 0. || speed * mm3_per_mm <= max_volumetric_speed)
+        return speed;
+    return std::floor(max_volumetric_speed / mm3_per_mm);
+}
+
 // Tinman: the chats tuning filaments built these tests by hand, because the Calibration menu had none
 // of them (K2 Plus, Qidi Plus4, CORE One L and INDX reports, 2026-11-17 to 2026-11-25).
 std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed, const FullBedFirstLayerSetup &full_bed)
@@ -857,6 +864,17 @@ double CalibPressureAdvancePattern::flow_val() const
     return speed * pattern_line.mm3_per_mm() * flow_mult;
 };
 
+// Tinman: typed speeds went straight into the pattern's G-code, which never passes the slicer's volumetric speed limit:
+// PC-PBT with a 17 mm³/s limit printed at 20.4 and 24.4 mm³/s (INDX report). Like the PA line test, cap the speed with
+// the filament the pattern prints with.
+double CalibPressureAdvancePattern::speed_perimeter() const
+{
+    const auto *max_volumetric_speed = m_config.option<ConfigOptionFloats>("filament_max_volumetric_speed");
+    return cap_speed_at_max_volumetric_speed(requested_speed_perimeter(),
+                                             Flow(line_width(), height_layer(), m_config.opt_float("nozzle_diameter", 0)).mm3_per_mm(),
+                                             max_volumetric_speed ? max_volumetric_speed->get_at(m_filament_idx) : 0.);
+}
+
 CustomGCode::Info CalibPressureAdvancePattern::generate_custom_gcodes(const DynamicPrintConfig &config,
                                                                       bool                      is_bbl_machine,
                                                                       const ModelObject        &object,
@@ -1077,6 +1095,8 @@ void CalibPressureAdvancePattern::refresh_setup(const DynamicPrintConfig &config
     m_config = config;
     m_config.apply(object.config.get(), true);
     m_config.apply(object.volumes.front()->config.get(), true);
+    // The pattern prints with the object's filament; extruder_id() counts from 1, and 0 is the first filament too.
+    m_filament_idx = std::max(0, object.volumes.front()->extruder_id() - 1);
 
     _refresh_starting_point(object);
     _refresh_writer(is_bbl_machine, object, origin);

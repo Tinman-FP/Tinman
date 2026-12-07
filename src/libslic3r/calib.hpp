@@ -83,6 +83,9 @@ struct CalibrationBrim
     double   width;
 };
 CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const DynamicPrintConfig &print_config);
+// A calibration speed for lines of mm3_per_mm, lowered to the whole mm/s that keeps them within max_volumetric_speed
+// when it would exceed it. A zero max volumetric speed sets no limit, as for the slicer's own extrusions.
+double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double max_volumetric_speed);
 
 // Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
 // guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
@@ -389,13 +392,17 @@ public:
 
     CustomGCode::Info generate_custom_gcodes(const DynamicPrintConfig &config, bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
 
+    // The outer wall speed set for the object last set up, and the speed its pattern prints at: the pattern writes its
+    // own G-code, so it caps that speed at the max volumetric speed of the object's filament itself.
+    double requested_speed_perimeter() const { return m_config.get_abs_value_at("outer_wall_speed", m_params.extruder_id); }
+    double speed_perimeter() const;
+
     void set_start_offset(const Vec3d &offset);
     Vec3d get_start_offset();
 
 protected:
     // todo multi_extruders:
     double speed_first_layer() const { return m_config.get_abs_value_at("initial_layer_speed", m_params.extruder_id); };
-    double speed_perimeter() const { return m_config.get_abs_value_at("outer_wall_speed", m_params.extruder_id); };
     double accel_perimeter() const { return m_config.get_abs_value_at("outer_wall_acceleration", m_params.extruder_id); }
     double line_width_first_layer() const;
     double line_width() const;
@@ -439,6 +446,7 @@ private:
     // shared_ptr keeps the class copyable — the writer is rebuilt by
     // refresh_setup() before every use anyway.
     std::shared_ptr<GCodeWriter> m_writer{std::make_shared<GCodeWriter>()};
+    int                m_filament_idx{0}; // the filament of the object last set up
     Vec3d              m_starting_point;
     bool               m_is_start_point_fixed = false;
 
