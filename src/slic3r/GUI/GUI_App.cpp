@@ -9437,6 +9437,18 @@ std::vector<std::pair<unsigned int, std::string>> GUI_App::get_selected_presets(
     return ret;
 }
 
+// Shows the unsaved changes dialog unless it lists nothing, and logs how it was answered, so a preset save
+// can be traced to the dialog, a remembered choice or an empty list. Returns wxID_NONE when skipped.
+static int show_unsaved_changes_dialog(UnsavedChangesDialog& dlg, const char* caller)
+{
+    const bool empty = dlg.getUpdateItemCount() == 0;
+    const int  ret   = empty ? wxID_NONE : dlg.ShowModal();
+    BOOST_LOG_TRIVIAL(info) << caller << ": " << dlg.getUpdateItemCount() << " changed item(s), "
+                            << (empty ? std::string("dialog skipped as empty") : "ShowModal returned " + std::to_string(ret))
+                            << ", action " << dlg.exit_action_name();
+    return ret;
+}
+
 // To notify the user whether he is aware that some preset changes will be lost,
 // UnsavedChangesDialog: "Discard / Save / Cancel"
 // This is called when:
@@ -9451,19 +9463,21 @@ std::vector<std::pair<unsigned int, std::string>> GUI_App::get_selected_presets(
 // - Taking snapshot
 bool GUI_App::check_and_save_current_preset_changes(const wxString& caption, const wxString& header, bool remember_choice/* = true*/, bool dont_save_insted_of_discard/* = false*/)
 {
-    if (has_current_preset_changes()) {
+    const bool has_changes = has_current_preset_changes();
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": " << into_u8(caption) << ", preset changes: " << (has_changes ? "yes" : "no");
+    if (has_changes) {
         int act_buttons = ActionButtons::SAVE;
         if (dont_save_insted_of_discard)
             act_buttons |= ActionButtons::DONT_SAVE;
         if (remember_choice)
             act_buttons |= ActionButtons::REMEMBER_CHOISE;
         UnsavedChangesDialog dlg(caption, header, "", act_buttons);
-        bool no_need_change = dlg.getUpdateItemCount() == 0 ? true : false;
-        if (!no_need_change && dlg.ShowModal() == wxID_CANCEL)
+        if (show_unsaved_changes_dialog(dlg, __FUNCTION__) == wxID_CANCEL)
             return false;
 
         if (dlg.save_preset())  // save selected changes
         {
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": saving changes to " << dlg.get_names_and_types().size() << " preset(s)";
             //BBS: add project embedded preset relate logic
             try {
                 for (const UnsavedChangesDialog::PresetData& nt : dlg.get_names_and_types()) {
@@ -9511,12 +9525,14 @@ void GUI_App::apply_keeped_preset_modifications()
 // Note: no_nullptr postponed_apply_of_keeped_changes indicates that thie function is called after ConfigWizard is closed
 bool GUI_App::check_and_keep_current_preset_changes(const wxString& caption, const wxString& header, int action_buttons, bool* postponed_apply_of_keeped_changes/* = nullptr*/)
 {
-    if (has_current_preset_changes()) {
+    const bool has_changes = has_current_preset_changes();
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": " << into_u8(caption) << ", preset changes: " << (has_changes ? "yes" : "no");
+    if (has_changes) {
         bool is_called_from_configwizard = postponed_apply_of_keeped_changes != nullptr;
 
         UnsavedChangesDialog dlg(caption, header, "", action_buttons);
         bool no_need_change = dlg.getUpdateItemCount() == 0 ? true : false;
-        if (!no_need_change && dlg.ShowModal() == wxID_CANCEL)
+        if (show_unsaved_changes_dialog(dlg, __FUNCTION__) == wxID_CANCEL)
             return false;
 
         auto reset_modifications = [this]() {
@@ -9531,13 +9547,16 @@ bool GUI_App::check_and_keep_current_preset_changes(const wxString& caption, con
             load_current_presets(false);
         };
 
-        if (dlg.discard() || no_need_change)
+        if (dlg.discard() || no_need_change) {
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": discarding changes";
             reset_modifications();
+        }
         else  // save selected changes
         {
             //BBS: add project embedded preset relate logic
             const auto& preset_names_and_types = dlg.get_names_and_types();
             if (dlg.save_preset()) {
+                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": saving changes to " << preset_names_and_types.size() << " preset(s)";
                 try {
                     for (const UnsavedChangesDialog::PresetData& nt : preset_names_and_types) {
                         preset_bundle->save_changes_for_preset(nt.name, nt.type, dlg.get_unselected_options(nt.type), nt.save_to_project,
@@ -9564,6 +9583,7 @@ bool GUI_App::check_and_keep_current_preset_changes(const wxString& caption, con
             else if (dlg.transfer_changes() && (dlg.has_unselected_options() || is_called_from_configwizard)) {
                 // execute this part of code only if not all modifications are keeping to the new project
                 // OR this function is called when ConfigWizard is closed and "Keep modifications" is selected
+                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": keeping the selected changes";
                 for (const UnsavedChangesDialog::PresetData& nt : preset_names_and_types) {
                     Preset::Type type = nt.type;
                     Tab* tab = get_tab(type);

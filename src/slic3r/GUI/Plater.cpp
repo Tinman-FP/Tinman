@@ -20587,6 +20587,7 @@ void Plater::reset_with_confirm()
 int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
 {
     if (up_to_date(false, false)) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project up to date, no dialog";
         if (second_check && !second_check(false)) return wxID_CANCEL;
         model().set_backup_path("");
         return wxID_NO;
@@ -20597,13 +20598,19 @@ int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
     dlg.show_dsa_button(_L("Remember my choice."));
     auto choise = wxGetApp().app_config->get("save_project_choise");
     auto result = choise.empty() ? dlg.ShowModal() : choise == "yes" ? wxID_YES : wxID_NO;
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": "
+                            << (choise.empty() ? std::string("dialog shown") : "not shown, applied remembered save_project_choise=" + choise)
+                            << ", result " << (result == wxID_YES ? "yes" : result == wxID_NO ? "no" : result == wxID_CANCEL ? "cancel" : "other");
     if (result == wxID_CANCEL)
         return result;
     else {
-        if (dlg.get_checkbox_state())
+        if (dlg.get_checkbox_state()) {
             wxGetApp().app_config->set("save_project_choise", result == wxID_YES ? "yes" : "no");
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": choice remembered";
+        }
         if (result == wxID_YES) {
             result = save_project();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project save " << (result == wxID_CANCEL ? "cancelled" : "done");
             if (result == wxID_CANCEL) {
                 if (choise.empty())
                     return result;
