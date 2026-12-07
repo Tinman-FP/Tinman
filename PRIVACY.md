@@ -1,6 +1,6 @@
 # Tinman Privacy Policy
 
-Last updated: 6 December 2026
+Last updated: 7 December 2026
 
 This policy covers the Tinman desktop slicer on Windows (including the
 Microsoft Store version), macOS and Linux. It describes what the app does on
@@ -12,9 +12,9 @@ in this repository.
 - The Tinman project runs no servers and has no accounts, analytics or crash
   reporting of its own. The app sends nothing to the Tinman project.
 - Tinman talks to your printers when you set them up and use them.
-- Unless you turn on stealth mode, Tinman also checks for app and profile
-  updates on servers run by the OrcaSlicer project and Bambu Lab (details
-  below).
+- Unless you turn on stealth mode, Tinman also checks GitHub for a newer
+  Tinman release, and checks for profile updates on servers run by the
+  OrcaSlicer project and Bambu Lab (details below).
 - Cloud services (Orca Cloud, Bambu Cloud, cloud print services) are used only
   if you sign in to them or choose them.
 - Your settings, profiles and logs stay in a folder on your computer.
@@ -55,13 +55,14 @@ choose one, your print jobs go to that service and its privacy policy applies.
 
 At startup, Tinman:
 
+- asks GitHub (`api.github.com`) for the list of Tinman's releases and
+  compares them with the version you have. The request carries no install ID
+  and nothing about your computer, only a user agent naming Tinman and its
+  version. GitHub sees your IP address, as with any web request, and GitHub's
+  privacy terms apply. The Microsoft Store version skips this check, because
+  the Store updates it.
 - asks the OrcaSlicer project's update server
-  (`check-version.orcaslicer.com`) whether a newer release exists. The
-  request carries a random install ID, the OrcaSlicer version Tinman is based
-  on, your operating system name, version and processor type, and a user
-  agent naming Tinman and its version. The install ID is a random number
-  created on this computer; it is not derived from your hardware or account.
-- asks the same server for updated printer and filament profiles. It repeats
+  (`check-version.orcaslicer.com`) for updated printer and filament profiles. It repeats
   this for a printer brand when you switch to one of its printers, and when
   you rerun the setup wizard it sends the printer brands Tinman knows with the
   profile version installed for each. Profile updates are data files. Tinman
@@ -71,10 +72,11 @@ At startup, Tinman:
   China region) for updated Bambu printer data, and, if the Bambu Network
   plug-in is installed, for a newer version of that plug-in.
 
-Help > Check for Updates runs the update check on request, also in stealth
-mode. Tinman never downloads or installs a new version of itself: the update
-dialog opens a web page, or in the Microsoft Store version, Tinman's page in
-the Microsoft Store.
+Help > Check for Updates asks GitHub on request, also in stealth mode.
+Tinman never downloads or installs a new version of itself: when there is a
+newer release, the update dialog opens its GitHub page in your web browser.
+In the Microsoft Store version, Help > Check for Updates opens Tinman's page
+in the Microsoft Store instead.
 
 ### Cloud accounts (only if you sign in)
 
@@ -135,8 +137,10 @@ The folder holds your settings, presets, printer connections, downloaded
 profile updates, plug-ins and logs. Printer addresses, Bambu LAN access codes,
 API keys and passwords you enter for printers are saved there in plain text
 (in `OrcaSlicer.conf` and the `physical_printer` folder), and Tinman uses them
-only to connect to the printer or service you entered them for. The random
-install ID is saved in `.orcaslicer_machine_id` and in the settings file.
+only to connect to the printer or service you entered them for. Earlier
+Tinman versions saved a random install ID in `.orcaslicer_machine_id` and in
+the settings file. Tinman no longer creates, reads or sends it, and you can
+delete that file.
 
 The Orca Cloud sign-in token is kept in Windows Credential Manager or the
 macOS Keychain; on Linux it is kept in an encrypted file in the data folder by
