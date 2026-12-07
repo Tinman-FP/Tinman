@@ -4,6 +4,7 @@
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -77,6 +78,30 @@ class TinmanBrandingTests(unittest.TestCase):
         self.assertNotIn("TinManX1", windows)
         self.assertIn('Executable="Tinman.exe"', windows)
         self.assertIn('\\Tinman</virtualization:ExcludedDirectory>', windows)
+        self.assertIn('<desktop:ExecutionAlias Alias="tinman.exe" />', windows)
+        self.assertNotIn("orca-slicer.exe", windows)
+        # Upstream OrcaSlicer's Partner Center publisher must never be a fallback.
+        for path in ("scripts/msix/build_msix.ps1", ".github/workflows/build_orca.yml"):
+            self.assertNotIn("38F7EA55-C73B-4072-B3B2-C8E0EA15BB82", source(path), path)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
+    def test_msix_version_always_increases(self):
+        def msix_version(*args):
+            result = subprocess.run(["pwsh", "-NoProfile", "-File", str(ROOT / "scripts/msix/build_msix.ps1"),
+                                     "-PrintVersion", *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        self.assertEqual(msix_version(), self.settings["TINMAN_MACOS_BUILD"] + ".0")
+        releases = ["2026.9.27.1", "2026.10.17.4", "2026.10.22.6", "2026.10.22.7", "2026.11.5.8", "2026.12.31.9", "2027.1.1.10"]
+        versions = [msix_version("-PackageVersion", release) for release in releases]
+        for version in versions:
+            parts = [int(part) for part in version.split(".")]
+            self.assertEqual(len(parts), 4, version)
+            self.assertTrue(all(part <= 65535 for part in parts), version)
+            self.assertEqual(parts[3], 0, version)
+        keys = [tuple(int(part) for part in version.split(".")) for version in versions]
+        self.assertEqual(keys, sorted(set(keys)), versions)
 
     def test_release_workflow_does_not_reinstall_private_brand(self):
         build = source(".github/workflows/build_orca.yml")
