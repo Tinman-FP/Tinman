@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 #include <boost/algorithm/string.hpp>
+#include <boost/log/trivial.hpp>
 
 #include <wx/colour.h>
 #include <wx/dataview.h>
@@ -920,13 +921,31 @@ inline int UnsavedChangesDialog::ShowModal()
     long result = 0;
     if ((m_buttons & REMEMBER_CHOISE) && !choise.empty() && wxString(choise).ToLong(&result) && (1 << result) & (m_buttons | DONT_SAVE)) {
         m_exit_action = Action(result);
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": not shown, applied remembered " << choise_key << "=" << choise
+                                << ", action " << exit_action_name();
         return 0;
     }
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": showing the dialog, buttons " << m_buttons << ", remembered " << choise_key
+                            << "=\"" << choise << "\"";
     int r = DPIDialog::ShowModal();
-    if (r != wxID_CANCEL && dynamic_cast<::CheckBox*>(FindWindowById(wxID_APPLY))->GetValue()) {
+    // This dialog's own checkbox: other dialogs use wxID_APPLY too (the print host upload dialog's
+    // "Switch to Device tab after upload"), so a lookup by id could read theirs.
+    const bool remember = r != wxID_CANCEL && m_remember_choice != nullptr && m_remember_choice->GetValue();
+    if (remember)
         wxGetApp().app_config->set(choise_key, std::to_string(int(m_exit_action)));
-    }
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": returned " << r << ", action " << exit_action_name()
+                            << (remember ? ", choice remembered" : ", choice not remembered");
     return r;
+}
+
+const char* UnsavedChangesDialog::exit_action_name() const
+{
+    switch (m_exit_action) {
+    case Action::Transfer: return ActTransfer;
+    case Action::Discard: return ActDiscard;
+    case Action::Save: return ActSave;
+    default: return "none";
+    }
 }
 
 void UnsavedChangesDialog::build(Preset::Type type, PresetCollection *dependent_presets, const std::string &new_selected_preset, const wxString &header)
@@ -1111,8 +1130,8 @@ void UnsavedChangesDialog::build(Preset::Type type, PresetCollection *dependent_
     wxBoxSizer *m_sizer_button = new wxBoxSizer(wxHORIZONTAL);
 
     auto checkbox_sizer = new wxBoxSizer(wxHORIZONTAL);
-    auto checkbox       = new ::CheckBox(this, wxID_APPLY);
-    checkbox_sizer->Add(checkbox, 0, wxALL | wxALIGN_CENTER, FromDIP(2));
+    m_remember_choice   = new ::CheckBox(this, wxID_APPLY);
+    checkbox_sizer->Add(m_remember_choice, 0, wxALL | wxALIGN_CENTER, FromDIP(2));
 
     auto checkbox_text = new wxStaticText(this, wxID_ANY, _L("Remember my choice."), wxDefaultPosition, wxDefaultSize, 0);
     checkbox_sizer->Add(checkbox_text, 0, wxALL | wxALIGN_CENTER, FromDIP(2));
