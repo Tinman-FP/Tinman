@@ -519,7 +519,7 @@ struct SendResult
 bool at_percent(const Http::Progress &p, size_t percent) { return p.ultotal == 100 && p.ulnow == percent; }
 
 // A FibreSeek host for the mock, with short timeouts.
-std::unique_ptr<FibreSeek> make_host(const MockPrinter &printer, int start_watch = 3, int preprint_watch = 6)
+std::unique_ptr<FibreSeek> make_host(const MockPrinter &printer, int start_watch = 3, int preprint_watch = 6, int status_minute = 60)
 {
     DynamicPrintConfig config;
     config.set_deserialize_strict({{"print_host", printer.address()}, {"printhost_apikey", "test-key"},
@@ -531,15 +531,17 @@ std::unique_ptr<FibreSeek> make_host(const MockPrinter &printer, int start_watch
     timeouts.start_watch    = start_watch;
     timeouts.preprint_watch = preprint_watch;
     timeouts.poll_ms        = 200;
+    timeouts.status_minute  = status_minute;
     host->set_timeouts(timeouts);
     return host;
 }
 
 // cancel_when(progress) returning true cancels the send at that progress call.
 SendResult send(const MockPrinter &printer, const fs::path &file, PrintHostPostUploadAction action,
-                std::function<bool(const Http::Progress &)> cancel_when = nullptr, int start_watch = 3, int preprint_watch = 6)
+                std::function<bool(const Http::Progress &)> cancel_when = nullptr, int start_watch = 3, int preprint_watch = 6,
+                int status_minute = 60)
 {
-    const auto host = make_host(printer, start_watch, preprint_watch);
+    const auto host = make_host(printer, start_watch, preprint_watch, status_minute);
     PrintHostUpload upload;
     upload.source_path = file;
     upload.upload_path = file.filename();
@@ -749,7 +751,39 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
         CHECK(printer.starts() == 1);
         // The queue says the printer is preparing, once, instead of showing a stalled upload.
         REQUIRE(result.statuses.size() == 1);
-        CHECK(result.statuses[0].Contains("printer preparing"));
+        CHECK(result.statuses[0] == "Uploaded; printer preparing");
+    }
+    SECTION("the preparing status counts the minutes since the start, changing at most once a minute")
+    {
+        // A "minute" is 1 s here. The start reply comes after the 2 s timeout, so the first status
+        // already counts 2, and the printer prints after 5 s of preprinting.
+        printer.set({{"delay", {{"/printer/print/start", 4}}}, {"preprint_seconds", 5}});
+        const SendResult result = send(printer, job.path, PrintHostPostUploadAction::StartPrint, nullptr, 1, 8, 1);
+        CHECK(result.ok);
+        CHECK(printer.starts() == 1);
+        REQUIRE_FALSE(result.statuses.empty());
+        long previous = 1;
+        for (const wxString &status : result.statuses) {
+            CAPTURE(status.ToStdString());
+            long minutes = 0;
+            REQUIRE(status.StartsWith("Uploaded; printer preparing ("));
+            REQUIRE(status.AfterFirst('(').BeforeFirst(' ').ToLong(&minutes));
+            CHECK(status.EndsWith(" min)"));
+            CHECK(minutes > previous); // sent only when the minute changes
+            previous = minutes;
+        }
+        // Watching only asks for print_stats: nothing else reaches the printer after the start.
+        const json log     = printer.log();
+        bool       started = false;
+        for (const auto &request : log["requests"]) {
+            if (started) {
+                CHECK(request["method"] == "GET");
+                CHECK(request["path"] == "/printer/objects/query");
+                CHECK(request["query"] == "print_stats");
+            }
+            started = started || request["path"] == "/printer/print/start";
+        }
+        CHECK(started);
     }
     SECTION("a printer still preprinting when the watch ends is reported as preparing, not retried")
     {

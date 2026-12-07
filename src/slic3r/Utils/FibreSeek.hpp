@@ -60,6 +60,7 @@ public:
         int  start_watch    = 10 * 60; // preparing a fibre job (heating, levelling) takes minutes
         int  preprint_watch = 30 * 60; // while print_stats is "preprinting": the Seeker 3's takes 10-15 minutes
         int  poll_ms        = 2000;
+        int  status_minute  = 60; // seconds per minute of the preparing time the queue shows
     };
 
     explicit FibreSeek(DynamicPrintConfig *config) : Moonraker(config) {}
