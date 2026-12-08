@@ -132,6 +132,43 @@ bool add_retraction_tower_marks(ModelObject &tower)
     }
     if (marks.indices.empty())
         return false;
+
+    // The seam placer counts a negative volume in its visibility, so the marks would pull the aligned seam off the
+    // ridge the model keeps it on, facing the other pillar, and onto the notched side: every travel the test strings
+    // on would get longer. Painting that ridge as a seam enforcer keeps the seam where the plain tower has it.
+    const Vec2d toward[2] = {apart.normalized(), -apart.normalized()};
+    Vec2d       ridge[2];
+    for (int i = 0; i < 2; ++i) {
+        double reach = -std::numeric_limits<double>::max();
+        for (const Point &point : pillars[i].contour.points)
+            if (const double along = unscale(point).dot(toward[i]); along > reach) {
+                reach    = along;
+                ridge[i] = unscale(point);
+            }
+    }
+    for (ModelVolume *part : tower.volumes) {
+        if (!part->is_model_part())
+            continue;
+        const Transform3d           matrix = part->get_matrix();
+        const indexed_triangle_set &its    = part->mesh().its;
+        TriangleSelector            selector(part->mesh());
+        bool                        painted = false;
+        for (int facet = 0; facet < int(its.indices.size()); ++facet) {
+            Vec3d corners[3];
+            for (int k = 0; k < 3; ++k)
+                corners[k] = matrix * its.vertices[its.indices[facet][k]].cast<double>();
+            const Vec2d centre = ((corners[0] + corners[1] + corners[2]) / 3.).head<2>();
+            const Vec2d normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalized().head<2>();
+            for (int i = 0; i < 2; ++i)
+                if ((centre - ridge[i]).norm() < 0.4 && normal.dot(toward[i]) > 0.5) {
+                    selector.set_facet(facet, EnforcerBlockerType::ENFORCER);
+                    painted = true;
+                }
+        }
+        if (painted)
+            part->seam_facets.set(selector);
+    }
+
     ModelVolume *volume = tower.add_volume(TriangleMesh(std::move(marks)), ModelVolumeType::NEGATIVE_VOLUME);
     volume->name        = "Band marks";
     return true;

@@ -85,8 +85,9 @@ struct RetractionTowerMark
 };
 // The marks of a tower of this height: one at every band start above the first, as retraction_tower_length() counts them.
 std::vector<RetractionTowerMark> retraction_tower_marks(double tower_height);
-// Adds the marks to a retraction tower, cut to its range, as one negative volume. They change only the outline of the
-// layers they cross, not the layers or their retraction lengths. False if the tower has no two pillars to mark.
+// Adds the marks to a retraction tower, cut to its range, as one negative volume, and paints the seam ridge each pillar
+// turns to the other as a seam enforcer. They change only the outline of the layers they cross, not the layers, their
+// retraction lengths or the seam. False if the tower has no two pillars to mark.
 bool add_retraction_tower_marks(ModelObject &tower);
 // The brim a calibration object gets, so a calibration never narrows the brim a warping material needs.
 // A print profile asking for a wider outer brim widens the calibration's own; a wider full outer brim

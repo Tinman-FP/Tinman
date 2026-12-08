@@ -173,6 +173,44 @@ std::vector<std::pair<double, double>> retraction_lengths(const std::string &gco
     return out;
 }
 
+// Per layer, where each outer wall loop starts: the seam.
+std::vector<std::vector<Vec2d>> outer_wall_starts(const std::string &gcode)
+{
+    std::vector<std::vector<Vec2d>> layers;
+    std::istringstream              lines(gcode);
+    std::string                     line;
+    bool                            relative = false, outer = false, travelled = true;
+    double                          x = 0., y = 0., e = 0.;
+    while (std::getline(lines, line)) {
+        if (line.rfind(";LAYER_CHANGE", 0) == 0)
+            layers.emplace_back();
+        else if (line.rfind(";TYPE:", 0) == 0)
+            outer = line == ";TYPE:Outer wall";
+        else if (line.rfind("M83", 0) == 0 || line.rfind("M82", 0) == 0)
+            relative = line[2] == '3';
+        if (line.rfind("G1 ", 0) != 0 && line.rfind("G0 ", 0) != 0)
+            continue;
+        std::istringstream words(line.substr(3, line.find(';') - 3));
+        std::string        word;
+        double             nx = x, ny = y, ev = relative ? 0. : e;
+        while (words >> word) {
+            if (word[0] == 'X') nx = std::stod(word.substr(1));
+            if (word[0] == 'Y') ny = std::stod(word.substr(1));
+            if (word[0] == 'E') ev = std::stod(word.substr(1));
+        }
+        const bool moves    = nx != x || ny != y;
+        const bool extrudes = moves && (relative ? ev : ev - e) > 0.;
+        if (extrudes && travelled && outer && !layers.empty())
+            layers.back().emplace_back(x, y);
+        if (moves)
+            travelled = !extrudes;
+        e         = relative ? e + ev : ev;
+        x         = nx;
+        y         = ny;
+    }
+    return layers;
+}
+
 struct SlicedTower
 {
     std::string                        gcode;
@@ -225,7 +263,7 @@ SlicedTower slice_retraction_tower(const Calib_Params &params, bool marks)
 
 } // namespace
 
-TEST_CASE("The retraction tower notches the start of each band and keeps its lengths", "[Calib][Regression]")
+TEST_CASE("The retraction tower notches the start of each band and keeps its lengths and seam", "[Calib][Regression]")
 {
     // A K2 Plus chat graded a 0.2 to 2.0 mm tower by measuring a photo against the G-code (report, 2026-12-07).
     struct Range { double start, end, step; size_t bands; };
@@ -270,6 +308,20 @@ TEST_CASE("The retraction tower notches the start of each band and keeps its len
                     expected = mark.depth - (z - mark.z);
             CHECK_THAT(marked.outer[i][0] - plain.outer[i][0], Catch::Matchers::WithinAbs(expected, 0.03));
             CHECK_THAT(plain.outer[i][1] - marked.outer[i][1], Catch::Matchers::WithinAbs(expected, 0.03));
+        }
+
+        // On every pillar layer the seam stays on the ridge each pillar turns to the other, where the plain tower has
+        // it (the ridge is 0.6 mm across), so every travel between the pillars, which the test strings on, is as long
+        // as before. Without the enforcer the marks moved it to the far sides, 5 mm away.
+        const std::vector<std::vector<Vec2d>> plain_seams = outer_wall_starts(plain.gcode);
+        const std::vector<std::vector<Vec2d>> seams       = outer_wall_starts(marked.gcode);
+        REQUIRE(seams.size() == plain_seams.size());
+        for (size_t i = seams.size() - marked.slice_z.size(); i < seams.size(); ++i) {
+            CAPTURE(i);
+            REQUIRE(seams[i].size() == 2);
+            REQUIRE(plain_seams[i].size() == 2);
+            for (size_t j = 0; j < 2; ++j)
+                CHECK((seams[i][j] - plain_seams[i][j]).norm() < 0.3);
         }
     }
 }
