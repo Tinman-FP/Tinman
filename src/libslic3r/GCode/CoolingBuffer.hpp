@@ -26,10 +26,44 @@ struct PerExtruderAdjustments;
 //
 class CoolingBuffer {
 public:
+    // Tinman: one layer's estimated time, kept for the G-code export's warning about layers that take far
+    // longer than the layers around them. Only measured: the G-code does not change.
+    struct LayerTime
+    {
+        size_t layer_id;
+        double print_z;
+        // The layer's moves at length / feedrate, after the slowdown for layer cooling: the time that sets the fan.
+        float  seconds;
+        // The part of it in which an overhang/bridge fan request runs the fan above the layer's own speed and at
+        // boosted_fan_min_percent or more, and the lowest and highest such speed, in percent.
+        float  boosted_fan_seconds;
+        int    min_boosted_fan_percent;
+        int    max_boosted_fan_percent;
+    };
+    static constexpr int boosted_fan_min_percent = 50;
+
+    // A layer that takes long_layer_min_seconds or more, and long_layer_min_ratio times or more the median time of
+    // the layers around it: up to long_layer_window layers below it and as many above.
+    struct LongLayer
+    {
+        // Into the LayerTime list.
+        size_t index;
+        float  neighbours_median_seconds;
+        size_t neighbours;
+    };
+    static constexpr size_t long_layer_window      = 5;
+    static constexpr float  long_layer_min_ratio   = 3.f;
+    static constexpr float  long_layer_min_seconds = 120.f;
+    // Each run of rising Z (a print by object starts over with each object) is compared on its own, and its first
+    // layer, slow on purpose, is not reported.
+    static std::vector<LongLayer> find_long_layers(const std::vector<LayerTime> &layers);
+
     CoolingBuffer(GCode &gcodegen);
     void        reset(const Vec3d &position);
     void        set_current_extruder(unsigned int extruder_id, unsigned int nozzle_id) { m_current_extruder = extruder_id; m_current_nozzle = nozzle_id; }
-    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush);
+    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z);
+    // Every layer processed so far, in print order.
+    const std::vector<LayerTime>& layer_times() const { return m_layer_times; }
 
 private:
 	CoolingBuffer& operator=(const CoolingBuffer&) = delete;
@@ -37,7 +71,7 @@ private:
     float       calculate_layer_slowdown(std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
     // Apply slow down over G-code lines stored in per_extruder_adjustments, enable fan if needed.
     // Returns the adjusted G-code.
-    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
+    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, double print_z, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
 
     // G-code snippet cached for the support layers preceding an object layer.
     std::string                 m_gcode;
@@ -66,6 +100,8 @@ private:
     // Belt printers: the extrusion being processed lies in the first-layer band above the
     // belt (between a ";_BELT_BAND_START" and a ";_BELT_BAND_END"). Kept across layers.
     bool                        m_belt_band_active = false;
+    // Kept for the whole export; reset() leaves it alone.
+    std::vector<LayerTime>      m_layer_times;
 };
 
 }
