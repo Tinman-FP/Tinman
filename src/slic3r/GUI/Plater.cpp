@@ -4331,7 +4331,9 @@ Sidebar::Sidebar(Plater *parent)
 #else
     if (params_panel) {
         params_panel->Reparent(p->scrolled);
-        scrolled_sizer->Add(params_panel, 3, wxEXPAND);
+        // Tinman: in Objects mode ParamsPanel hides while nothing is selected. Keep its share of the
+        // sidebar anyway, so selecting a row doesn't shrink and scroll the object list under the cursor.
+        scrolled_sizer->Add(params_panel, 3, wxEXPAND | wxRESERVE_SPACE_EVEN_IF_HIDDEN);
     }
 #endif
     }
