@@ -26,10 +26,28 @@ struct PerExtruderAdjustments;
 //
 class CoolingBuffer {
 public:
+    // Tinman: a layer that ran the overhang/bridge fan above the layer's own fan speed, at
+    // long_bridge_fan_min_percent or more, for long_bridge_fan_min_seconds or longer in total.
+    // The part-cooling fan cools every object on the plate, so the G-code export warns about these
+    // layers. Only reported: the G-code does not change.
+    struct LongBridgeFanLayer
+    {
+        size_t layer_id;
+        double print_z;
+        // Lowest and highest such fan speed on the layer, in percent.
+        int    min_fan_percent;
+        int    max_fan_percent;
+        // Estimated time at those speeds, after the slowdown for layer cooling.
+        float  seconds;
+    };
+    static constexpr int   long_bridge_fan_min_percent = 50;
+    static constexpr float long_bridge_fan_min_seconds = 120.f;
+
     CoolingBuffer(GCode &gcodegen);
     void        reset(const Vec3d &position);
     void        set_current_extruder(unsigned int extruder_id, unsigned int nozzle_id) { m_current_extruder = extruder_id; m_current_nozzle = nozzle_id; }
-    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush);
+    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z);
+    const std::vector<LongBridgeFanLayer>& long_bridge_fan_layers() const { return m_long_bridge_fan_layers; }
 
 private:
 	CoolingBuffer& operator=(const CoolingBuffer&) = delete;
@@ -37,7 +55,7 @@ private:
     float       calculate_layer_slowdown(std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
     // Apply slow down over G-code lines stored in per_extruder_adjustments, enable fan if needed.
     // Returns the adjusted G-code.
-    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
+    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, double print_z, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
 
     // G-code snippet cached for the support layers preceding an object layer.
     std::string                 m_gcode;
@@ -66,6 +84,8 @@ private:
     // Belt printers: the extrusion being processed lies in the first-layer band above the
     // belt (between a ";_BELT_BAND_START" and a ";_BELT_BAND_END"). Kept across layers.
     bool                        m_belt_band_active = false;
+    // Kept for the whole export; reset() leaves it alone.
+    std::vector<LongBridgeFanLayer> m_long_bridge_fan_layers;
 };
 
 }

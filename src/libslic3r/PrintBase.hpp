@@ -74,7 +74,9 @@ public:
         SlicingPreciseSeamWarning,
         // Continuous-fibre warnings of the G-code export: the native FibreSeek planner's, which
         // post-processes the exported G-code, and the composite writer's.
-        SlicingContinuousFiberWarning
+        SlicingContinuousFiberWarning,
+        // The G-code export's list of layers that run the overhang/bridge fan high for long.
+        SlicingLongBridgeFanWarning
     };
 
     typedef size_t TimeStamp;

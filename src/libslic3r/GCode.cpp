@@ -3730,6 +3730,32 @@ static std::vector<int> get_imex_active_tools(const Print& print)
     return active_tools;
 }
 
+// Tinman: the warning for the layers the CoolingBuffer found running the overhang/bridge fan high for long,
+// or an empty string. It states what the G-code does; the G-code stays as it is.
+static std::string long_bridge_fan_warning(const std::vector<CoolingBuffer::LongBridgeFanLayer> &layers)
+{
+    // Name the first layers and count the rest, but never "1 more layers".
+    constexpr size_t max_named = 5;
+    const size_t     named     = layers.size() <= max_named + 1 ? layers.size() : max_named;
+    std::string      warning;
+    for (size_t i = 0; i < named; ++ i) {
+        const CoolingBuffer::LongBridgeFanLayer &layer = layers[i];
+        const std::string fan = layer.min_fan_percent == layer.max_fan_percent ?
+            std::to_string(layer.max_fan_percent) :
+            std::to_string(layer.min_fan_percent) + "-" + std::to_string(layer.max_fan_percent);
+        warning += Slic3r::format(_(L("Layer %1% (Z %2% mm) runs the overhang/bridge fan at %3% %% for %4%.")),
+                                  layer.layer_id + 1, float_to_string_decimal_point(layer.print_z, 2), fan,
+                                  get_time_dhms(layer.seconds)) + "\n";
+    }
+    if (named < layers.size())
+        warning += Slic3r::format(_(L("%1% more layers run it at %2% %% or more for %3% or longer.")), layers.size() - named,
+                                  CoolingBuffer::long_bridge_fan_min_percent,
+                                  get_time_dhms(CoolingBuffer::long_bridge_fan_min_seconds)) + "\n";
+    if (! warning.empty())
+        warning += _(L("One part-cooling fan cools every object on the plate."));
+    return warning;
+}
+
 void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
 {
     PROFILE_FUNC();
@@ -5248,6 +5274,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     }
     if (tinman_native_composite_export && m_tinman_native_fiber_planner_started)
         file.write("; ORCA_CODEX_NATIVE_FIBER_PLANNER_END\n");
+    // Tinman: every layer has gone through the CoolingBuffer by now. A repeated export of a finished step
+    // already holds this warning.
+    if (m_export_step_started) {
+        if (const std::string warning = long_bridge_fan_warning(m_cooling_buffer->long_bridge_fan_layers()); ! warning.empty())
+            print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning, PrintStateBase::SlicingLongBridgeFanWarning);
+    }
     //BBS: the last retraction
     // Write end commands to file.
     file.write(this->retract(false, true));
@@ -5646,7 +5678,8 @@ void GCode::process_layers(
                 
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
+            in.gcode = spiral_mode.process_layer(std::move(in.gcode), last_layer);
+            return in;
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -5656,7 +5689,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in) -> std::string {
         	if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
             [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {
@@ -5742,7 +5775,8 @@ void GCode::process_layers(
                 return in;
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
+            in.gcode = spiral_mode.process_layer(std::move(in.gcode), last_layer);
+            return in;
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -5752,7 +5786,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in)->std::string {
             if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
         [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {
@@ -7086,7 +7120,7 @@ LayerResult GCode::process_layer(
     // layer boundary without a toolchange, so re-resolve the writer's config column here.
     if (Extruder *cur_filament = m_writer.filament())
         cur_filament->set_config_index((int)get_filament_config_index((int)cur_filament->id()));
-    LayerResult   result { {}, layer.id(), false, last_layer };
+    LayerResult   result { {}, layer.id(), false, last_layer, false, layer.print_z };
     if (layer_tools.extruders.empty())
         // Nothing to extrude.
         return result;

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <limits>
 #include <float.h>
 #include <string>
 #include <string_view>
@@ -343,7 +344,7 @@ finished:
 	return new_feedrate;
 }
 
-std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush)
+std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z)
 {
     // Cache the input G-code.
     if (m_gcode.empty())
@@ -357,7 +358,7 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         // and one object layer.
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
-        out = this->apply_layer_cooldown(m_gcode, layer_id, layer_time_stretched, per_extruder_adjustments);
+        out = this->apply_layer_cooldown(m_gcode, layer_id, print_z, layer_time_stretched, per_extruder_adjustments);
         m_gcode.clear();
     }
     return out;
@@ -741,6 +742,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
     const std::string                      &gcode,
     // ID of the current layer, used to disable fan for the first n layers.
     size_t                                  layer_id,
+    // Top Z of the current layer, for the long bridge fan report.
+    double                                  print_z,
     // Total time of this layer after slow down, used to control the fan.
     float                                   layer_time,
     // Per extruder list of G-code lines and their cool down attributes.
@@ -929,7 +932,31 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // the layer-level speed issued just above.
     bool need_set_fan = m_belt_band_active;
 
+    // Tinman: time this layer runs the overhang/bridge fan above the layer's own fan speed, for the
+    // long bridge fan report. Only measured here; it changes no G-code.
+    bool               bridge_fan_set = false;
+    LongBridgeFanLayer bridge_fan { layer_id, print_z, std::numeric_limits<int>::max(), 0, 0.f };
+    const auto add_bridge_fan_time = [this, &bridge_fan_set, &bridge_fan](float seconds) {
+        if (bridge_fan_set && seconds > 0.f && m_current_fan_speed > m_fan_speed && m_current_fan_speed >= long_bridge_fan_min_percent) {
+            bridge_fan.seconds += seconds;
+            bridge_fan.min_fan_percent = std::min(bridge_fan.min_fan_percent, m_current_fan_speed);
+            bridge_fan.max_fan_percent = std::max(bridge_fan.max_fan_percent, m_current_fan_speed);
+        }
+    };
+    // A path's speed line holds the time of the path's moves, which GCode::_extrude() writes after the path's fan
+    // markers: that time runs at the fan speed in effect when the path ends.
+    float path_seconds = 0.f;
+
     for (const CoolingLine *line : lines) {
+        if ((line->type & CoolingLine::TYPE_EXTRUDE_END) || line->time > 0.f) {
+            add_bridge_fan_time(path_seconds);
+            path_seconds = 0.f;
+        }
+        // Any other move runs at the fan speed set before it.
+        if (line->type & CoolingLine::TYPE_ADJUSTABLE)
+            path_seconds = line->time;
+        else
+            add_bridge_fan_time(line->time);
         const char *line_start  = gcode.c_str() + line->line_start;
         const char *line_end    = gcode.c_str() + line->line_end;
         if (line_start > pos)
@@ -1141,6 +1168,11 @@ std::string CoolingBuffer::apply_layer_cooldown(
             else {
                 set_fan(m_fan_speed);
             }
+            // Only the belt band ranks above the wave overhang, overhang and internal bridge requests.
+            bridge_fan_set = !m_belt_band_active &&
+                             (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START] ||
+                              fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] ||
+                              fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]);
             need_set_fan = false;
         }
         pos = line_end;
@@ -1148,6 +1180,10 @@ std::string CoolingBuffer::apply_layer_cooldown(
     const char *gcode_end = gcode.c_str() + gcode.size();
     if (pos < gcode_end)
         new_gcode.append(pos, gcode_end - pos);
+
+    add_bridge_fan_time(path_seconds);
+    if (bridge_fan.seconds >= long_bridge_fan_min_seconds)
+        m_long_bridge_fan_layers.emplace_back(bridge_fan);
 
     return new_gcode;
 }

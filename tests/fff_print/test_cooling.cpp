@@ -1,5 +1,6 @@
 #include <catch2/catch_all.hpp>
 
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include "test_helpers.hpp"
@@ -8,6 +9,9 @@
 #include <cstddef>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintBase.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/libslic3r.h"
 #include <sstream>
@@ -187,4 +191,107 @@ TEST_CASE("Part cooling stays a plain M106 on a printer without fibre", "[Coolin
     CHECK(gcode.find("\nM106 S" + cooling_pwm) != std::string::npos);
     CHECK(gcode.find("\nM106 S0") != std::string::npos);
     CHECK(gcode.find("\nM106 P") == std::string::npos);
+}
+
+namespace {
+
+struct BridgeFanExport
+{
+    std::string gcode;
+    // The text of the long bridge fan warning, or empty.
+    std::string warning;
+};
+
+BridgeFanExport export_bridge_fan(TriangleMesh &&object, const DynamicPrintConfig &config)
+{
+    Print print;
+    Model model;
+    init_print(std::vector<TriangleMesh>{ std::move(object) }, print, model, config);
+    BridgeFanExport out{ gcode(print), {} };
+    for (const PrintStateBase::Warning &warning : print.step_state_with_warnings(psGCodeExport).warnings)
+        if (warning.message_id == PrintStateBase::SlicingLongBridgeFanWarning) {
+            CHECK(warning.level == PrintStateBase::WarningLevel::NON_CRITICAL);
+            out.warning = warning.message;
+        }
+    return out;
+}
+
+// The fans of the 2026-12-07 PC-PBT VAL01 print: 15 % for the layers, 90 % for overhangs and external bridges,
+// 25 % for internal bridges.
+DynamicPrintConfig bridge_fan_config()
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "layer_height",                 "0.2" },
+        { "initial_layer_print_height",   "0.2" },
+        { "enable_overhang_bridge_fan",   "1" },
+        { "overhang_fan_speed",           "90" },
+        { "internal_bridge_fan_speed",    "25" },
+        { "fan_min_speed",                "15" },
+        { "fan_max_speed",                "15" },
+        { "reduce_fan_stop_start_freq",   "1" },
+        { "close_fan_the_first_x_layers", "1" },
+        { "full_fan_speed_layer",         "0" },
+        { "slow_down_for_layer_cooling",  "0" },
+    });
+    return config;
+}
+
+} // namespace
+
+// Tinman: a layer that keeps the overhang/bridge fan above the layer's own fan speed, at 50 % or more, for
+// 2 minutes or longer gets a non-critical export warning naming it. The cooling pass only measures it.
+TEST_CASE("A long bridge fan layer is reported", "[Cooling][Regression]")
+{
+    DynamicPrintConfig config = bridge_fan_config();
+    // TestMesh::bridge spans 40 mm between two legs with a deck from Z 5 to 8; layer 26 (Z 5.20) bridges it, and a
+    // layer higher up bridges the deck's sparse infill.
+    const auto layers_named = [](const std::string &warning) {
+        return std::count(warning.begin(), warning.end(), '\n');
+    };
+    SECTION("The bridge at 2 mm/s keeps the 90 % fan on for minutes") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" } });
+        const BridgeFanExport out = export_bridge_fan(mesh(TestMesh::bridge), config);
+        INFO(out.warning);
+        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
+        CHECK(out.warning.rfind("Layer 26 (Z 5.20 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
+        CHECK(out.warning.find("\nOne part-cooling fan cools every object on the plate.") != std::string::npos);
+        // The internal bridge's 25 % fan is under the fan threshold.
+        CHECK(layers_named(out.warning) == 1);
+    }
+    SECTION("An internal bridge on the overhang fan is reported too") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "internal_bridge_fan_speed", "-1" } });
+        const std::string warning = export_bridge_fan(mesh(TestMesh::bridge), config).warning;
+        INFO(warning);
+        CHECK(warning.rfind("Layer 26 (Z 5.20 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
+        CHECK(layers_named(warning) == 2);
+    }
+    SECTION("The bridge at 25 mm/s stays under the time threshold") {
+        config.set_deserialize_strict({ { "bridge_speed", "25" } });
+        const BridgeFanExport out = export_bridge_fan(mesh(TestMesh::bridge), config);
+        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
+        CHECK(out.warning.empty());
+    }
+    SECTION("A 40 % bridge fan stays under the fan threshold") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "overhang_fan_speed", "40" } });
+        CHECK(export_bridge_fan(mesh(TestMesh::bridge), config).warning.empty());
+    }
+    SECTION("A bridge fan no higher than the layer fan is not reported") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "fan_min_speed", "90" }, { "fan_max_speed", "90" } });
+        CHECK(export_bridge_fan(mesh(TestMesh::bridge), config).warning.empty());
+    }
+}
+
+TEST_CASE("Many long bridge fan layers are counted after the first five", "[Cooling][Regression]")
+{
+    // With the 0 % threshold every outer wall runs the overhang fan: 160 mm at 1 mm/s on each layer above the first,
+    // whose fan is off.
+    DynamicPrintConfig config = bridge_fan_config();
+    config.set_deserialize_strict({ { "overhang_fan_threshold", "0%" }, { "outer_wall_speed", "1" } });
+    const std::string warning = export_bridge_fan(make_cube(40, 40, 2), config).warning;
+    INFO(warning);
+    CHECK(warning.rfind("Layer 2 (Z 0.40 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
+    CHECK(warning.find("\nLayer 6 (Z 1.20 mm) runs ") != std::string::npos);
+    CHECK(warning.find("\nLayer 7 ") == std::string::npos);
+    CHECK(warning.find("\n4 more layers run it at 50 % or more for 2m 0s or longer.\n") != std::string::npos);
 }
