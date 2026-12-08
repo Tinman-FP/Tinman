@@ -48,6 +48,7 @@ void FillBedJob::prepare()
     m_bedpts.clear();
 
     params = init_arrange_params(m_plater);
+    OverhangLookup overhangs = overhang_lookup(params);
 
     m_object_idx = m_plater->get_selected_object_idx();
     if (m_object_idx == -1)
@@ -78,7 +79,7 @@ void FillBedJob::prepare()
         {
             bool selected = (oidx == m_object_idx);
 
-            ArrangePolygon ap = get_instance_arrange_poly(mo->instances[inst_idx], global_config);
+            ArrangePolygon ap = get_instance_arrange_poly(mo->instances[inst_idx], global_config, &overhangs);
             set_arrange_polygon_bed_exclusion_extruders(ap, *mo, *plate, global_config);
             BoundingBox ap_bb = ap.transformed_poly().contour.bounding_box();
             ap.name = mo->name;
@@ -195,7 +196,7 @@ void FillBedJob::prepare()
     // if the selection is not a single instance, choose the first as template
     //sel_id = std::max(sel_id, 0);
     ModelInstance *mi = model_object->instances[sel_id];
-    ArrangePolygon template_ap = get_instance_arrange_poly(mi, global_config);
+    ArrangePolygon template_ap = get_instance_arrange_poly(mi, global_config, &overhangs);
     set_arrange_polygon_bed_exclusion_extruders(template_ap, *model_object, *plate, global_config);
 
     for (int i = 0; i < needed_items; ++i) {
@@ -308,8 +309,13 @@ void FillBedJob::process(Ctl &ctl)
             occupied_boxes.emplace_back(std::move(local_box));
         }
 
-        const Vec2f step = unscaled<float>(get_extents(m_selected.front().poly).size()) +
-                           Vec2f(m_selected.front().brim_width, m_selected.front().brim_width);
+        // Tinman: beside tree support, auto spacing gives each copy its first-layer reach (its inflation).
+        // The copies, which the grid places, share the template's.
+        const auto            copy  = std::find_if(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return ap.priority == 0; });
+        const ArrangePolygon &first = copy != m_selected.end() ? *copy : m_selected.front();
+        const float gap  = first.has_tree_support && params.min_obj_distance == 0 ? 2.f * unscaled<float>(first.inflation) :
+                                                                                    float(first.brim_width);
+        const Vec2f step = unscaled<float>(get_extents(first.poly).size()) + Vec2f(gap, gap);
         const bool has_conditional_exclusions = has_bed_exclusion_regions(m_unselected);
         const std::vector<Vec2f> empty_cells =
             Plater::get_empty_cells(step, occupied_boxes, !has_conditional_exclusions);

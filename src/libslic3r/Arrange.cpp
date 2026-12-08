@@ -157,6 +157,19 @@ void update_arrange_params(ArrangeParams& params, const DynamicPrintConfig* prin
     params.bed_shrink_y += params.brim_skirt_distance;
 }
 
+// Auto spacing (min_obj_distance 0). Objects may share brims, so an item keeps only its own allowance
+// (brim_width). Tinman: on a plate with tree support every item instead keeps its whole first-layer
+// footprint to itself, the reach of its tree support and its brim, so no support base meets another
+// object or its brim. A fixed 12 mm per side was too little for tall parts (bases reached 17 mm).
+static coord_t auto_inflation(const ArrangePolygon &ap, bool plate_has_tree_support)
+{
+    if (!plate_has_tree_support)
+        return scaled(ap.brim_width);
+    // A tree item's brim_width is the old fixed allowance; on its own it needs 1 mm, as without support.
+    const double own = ap.has_tree_support ? 1. : ap.brim_width;
+    return scaled(std::max({own, ap.tree_support_reach, ap.brim_extent}));
+}
+
 void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPrintConfig* print_cfg, ArrangeParams& params) {
     // do not inflate brim_width. Objects are allowed to have overlapped brim.
     // A brim reaching the printable area's edge is fine, so measure against the full bed.
@@ -171,17 +184,10 @@ void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPri
         else
             params.min_obj_distance = std::max(params.min_obj_distance, scaled(params.clearance_radius + 0.001)); // +0.001mm to avoid clearance check fail due to rounding error
     }
-    double brim_max = 0;
-    bool plate_has_tree_support = false;
+    params.has_tree_support = std::any_of(selected.begin(), selected.end(), [](const ArrangePolygon &ap) { return ap.has_tree_support; });
     std::for_each(selected.begin(), selected.end(), [&](ArrangePolygon& ap) {
-        brim_max = std::max(brim_max, ap.brim_width);
-        if (ap.has_tree_support) plate_has_tree_support = true; });
-    std::for_each(selected.begin(), selected.end(), [&](ArrangePolygon& ap) {
-        // 1. if user input a distance, use it
-        // 2. if there is an object with tree support, all objects use the max tree branch radius (brim_max=branch diameter)
-        // 3. otherwise, use each object's own brim width
-        ap.inflation = params.min_obj_distance != 0 ? params.min_obj_distance / 2 :
-            plate_has_tree_support ? scaled(brim_max / 2) : scaled(ap.brim_width);
+        // A distance the user set is used as it is.
+        ap.inflation = params.min_obj_distance != 0 ? params.min_obj_distance / 2 : auto_inflation(ap, params.has_tree_support);
         if (params.min_obj_distance != 0)
             return; // an explicit object distance is the user's call, not ours to shrink
         // An item cannot be larger than the printable area, inflation included. Inflating
@@ -242,7 +248,7 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
     // 以前我们认为还需要膨胀clearance_radius/2，这其实是不需要的，因为这些区域并不会真的摆放物体，
     // 其他物体的膨胀轮廓是可以跟它们重叠的。
     std::for_each(unselected.begin(), unselected.end(),
-        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? (params.min_obj_distance == 0 ? scaled(ap.brim_width) : params.min_obj_distance / 2)
+        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? (params.min_obj_distance == 0 ? auto_inflation(ap, params.has_tree_support || ap.has_tree_support) : params.min_obj_distance / 2)
         : (ap.is_extrusion_cali_object ? 0 : scale_(exclusion_gap)); });
 }
 

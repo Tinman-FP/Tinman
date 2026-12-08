@@ -12,6 +12,7 @@
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/IMEXArrange.hpp"
+#include "libslic3r/ModelArrange.hpp"
 
 namespace Slic3r {
 
@@ -56,6 +57,8 @@ class ArrangeJob : public Job
     ImexArrangeInput m_imex;
 
     arrangement::ArrangeParams params;
+    // Tinman: the instances' overhangs, for auto spacing beside tree support (see get_instance_arrange_poly()).
+    OverhangLookup m_overhangs;
     int current_plate_index = 0;
     Polygon bed_poly;
     Plater *m_plater;
