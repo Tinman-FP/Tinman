@@ -19,6 +19,7 @@
 #include <iterator>
 #include "Point.hpp"
 #include "TriangleMesh.hpp"
+#include "TriangleMeshSlicer.hpp"
 #include "libslic3r.h"
 #include <cmath>
 #include <string>
@@ -73,6 +74,67 @@ float calibration_value_for_layer(float start, float end, float step, int layer_
 double retraction_tower_length(double start, double step, double z, double layer_height)
 {
     return start + std::floor(std::max(0.0, z - 0.5 * layer_height - 0.4)) * step;
+}
+
+// Tinman: nothing on the printed tower showed where a band starts (the model's one-layer 0.3 mm jog at each band's
+// last layer can't be seen), so it was graded by measuring a photo against the G-code (K2 Plus report, 2026-12-07).
+// The notches sit on the pillars' outer sides, so they show in the silhouette of a front or back photo and stay
+// clear of the strings between the pillars.
+std::vector<RetractionTowerMark> retraction_tower_marks(double tower_height)
+{
+    std::vector<RetractionTowerMark> marks;
+    for (int band = 1; 0.4 + band < tower_height - EPSILON; ++band)
+        marks.push_back({0.4 + band, band, band % 5 == 0 ? 1. : 0.6});
+    return marks;
+}
+
+bool add_retraction_tower_marks(ModelObject &tower)
+{
+    const indexed_triangle_set parts = tower.raw_indexed_triangle_set();
+    if (parts.indices.empty())
+        return false;
+    const BoundingBoxf3 bbox = bounding_box(parts);
+    // The pillars where their wall is plain: the middle of the first band above the base.
+    const ExPolygons pillars = slice_mesh_ex(parts, {float(bbox.min.z() + 0.8)}).front();
+    if (pillars.size() != 2) {
+        BOOST_LOG_TRIVIAL(warning) << "Retraction tower: found " << pillars.size() << " pillars instead of 2, so no band marks";
+        return false;
+    }
+    BoundingBoxf boxes[2];
+    for (int i = 0; i < 2; ++i) {
+        const BoundingBox extents = get_extents(pillars[i]);
+        boxes[i]                  = BoundingBoxf(unscale(extents.min), unscale(extents.max));
+    }
+    const Vec2d apart = boxes[1].center() - boxes[0].center();
+    // Along the axis the pillars stand apart on, each is marked on its far side; the notch spans it across the other.
+    const int axis   = std::abs(apart.x()) >= std::abs(apart.y()) ? 0 : 1;
+    const int across = 1 - axis;
+    // Reaching this far outside the wall, the notches cut it cleanly.
+    const double margin = 0.5;
+
+    indexed_triangle_set marks;
+    for (int i = 0; i < 2; ++i) {
+        const double outward = (i == 1) == (apart[axis] > 0.) ? 1. : -1.;
+        const double wall    = outward > 0. ? boxes[i].max[axis] : boxes[i].min[axis];
+        for (const RetractionTowerMark &mark : retraction_tower_marks(bbox.size().z())) {
+            // Profile points (depth into the wall, height above the band start), swept across the pillar.
+            std::vector<Vec3f> points;
+            for (const double side : {boxes[i].min[across] - margin, boxes[i].max[across] + margin})
+                for (const Vec2d &p : {Vec2d(-margin, 0.), Vec2d(mark.depth, 0.), Vec2d(0., mark.depth), Vec2d(-margin, mark.depth)}) {
+                    Vec3d point;
+                    point[axis]   = wall - outward * p.x();
+                    point[across] = side;
+                    point.z()     = bbox.min.z() + mark.z + p.y();
+                    points.emplace_back(point.cast<float>());
+                }
+            its_merge(marks, its_convex_hull(points));
+        }
+    }
+    if (marks.indices.empty())
+        return false;
+    ModelVolume *volume = tower.add_volume(TriangleMesh(std::move(marks)), ModelVolumeType::NEGATIVE_VOLUME);
+    volume->name        = "Band marks";
+    return true;
 }
 
 // Tinman: calibrations used to set their own brim on the object, so a profile's 30 mm brim for a warping

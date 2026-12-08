@@ -19182,6 +19182,11 @@ void Plater::calib_retraction(const Calib_Params& params)
     if (height < obj_bb.size().z()) {
         cut_horizontal(0, 0, height, ModelObjectCutAttribute::KeepLower);
     }
+    // Tinman: notch each band's start into the pillars, so a print can be read without measuring it.
+    if (add_retraction_tower_marks(*model().objects[0])) {
+        sidebar().obj_list()->add_volumes_to_object_in_list(0);
+        changed_object(0);
+    }
 
     _calib_apply_belt_mode();
     p->background_process.fff_print()->set_calib_params(params);

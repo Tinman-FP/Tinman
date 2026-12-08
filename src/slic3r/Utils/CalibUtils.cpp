@@ -1444,6 +1444,7 @@ void CalibUtils::calib_retraction(const CalibInfo &calib_info, wxString &error_m
     if (height < obj_bb.size().z()) {
         cut_model(model, height, ModelObjectCutAttribute::KeepLower);
     }
+    add_retraction_tower_marks(*model.objects[0]);
 
     DynamicPrintConfig full_config;
     full_config.apply(static_print_config_ref(FullPrintConfig::defaults()));
