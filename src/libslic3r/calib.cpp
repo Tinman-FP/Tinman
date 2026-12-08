@@ -20,6 +20,7 @@
 #include "Point.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleMeshSlicer.hpp"
+#include "TriangleSelector.hpp"
 #include "libslic3r.h"
 #include <cmath>
 #include <string>
