@@ -40,11 +40,13 @@ add_executable(${_TEST_NAME}_tests
     test_tinman_hardware_catalog.cpp
     test_config_resolution_trace.cpp
     test_filament_selection.cpp
+    test_fibreseek_materials.cpp
     test_preset_transfer.cpp
     test_physical_printer_recovery.cpp
     test_physical_profile_scope.cpp
     test_profile_scope_save.cpp
     test_profile_scope_migration.cpp
+    test_project_copy_fallback.cpp
     test_project_preset_recovery.cpp
     test_cloud_preset_recovery.cpp
     test_cloud_preset_removal.cpp
@@ -53,10 +55,10 @@ add_executable(${_TEST_NAME}_tests
     test_preset_diff.cpp
     test_publish_settings.cpp
     test_vendor_cache.cpp
+    test_local_vendor_presets.cpp
     test_preset_options.cpp
     test_edge_grid.cpp
     test_elephant_foot_compensation.cpp
-    test_fiberseek_composite_planner.cpp
     test_exclusion_volumes.cpp
     test_fill_corner_smoothing.cpp
     test_filament_mixer.cpp

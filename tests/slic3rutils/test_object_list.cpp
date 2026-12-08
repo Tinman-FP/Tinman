@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "slic3r/GUI/GUI_ObjectList.hpp"
+#include "slic3r/GUI/ObjectDataViewModel.hpp"
 
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Point.hpp>
@@ -8,6 +9,8 @@
 
 #include <string>
 #include <vector>
+
+#include <wx/dvrenderers.h>
 
 using namespace Slic3r;
 using namespace Slic3r::GUI;
@@ -87,4 +90,14 @@ TEST_CASE("Objects sort by bounding box volume", "[ObjectList]")
     add_box(model, "cube", {10., 10., 10.});  // 1000 mm3
 
     CHECK(sorted_names(model, ObjectOrder::Size) == std::vector<std::string>{"cube", "tall", "flat"});
+}
+
+TEST_CASE("On macOS a click on a selected object's name opens no editor", "[ObjectList][Regression]")
+{
+    // After a click on the selected object, the name's editor, which doesn't show on macOS, took the
+    // keys: pressing 4 renamed it "4" (2026-11-17 report), and with that rename refused, Delete and
+    // Backspace did nothing (2026-11-20 report). An inert cell opens no editor.
+    CHECK(object_list_name_cell_mode(true) == wxDATAVIEW_CELL_INERT);
+    // Other platforms keep renaming in place, where the editor shows.
+    CHECK(object_list_name_cell_mode(false) == wxDATAVIEW_CELL_EDITABLE);
 }

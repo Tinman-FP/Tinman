@@ -194,6 +194,10 @@ public:
     void create_printer_preset();
     void init_filament_combo(PlaterPresetComboBox **combo, const int filament_idx);
     void init_continuous_fiber_combo();
+    // Shows the continuous-fiber panel only for continuous-fiber printers.
+    void update_continuous_fiber_visibility();
+    void refresh_continuous_fiber_choice();
+void notify_missing_continuous_fiber_settings(const Preset &composite);
     void refresh_continuous_fiber_slot_choice();
     bool apply_continuous_fiber_material_to_slot(const SidebarContinuousFiberMaterial& material, bool notify_plater = true);
     bool sync_continuous_fiber_selector_from_filament_preset(const std::string& preset_name, bool notify_plater = true);
@@ -421,6 +425,8 @@ public:
     void calib_input_shaping_freq(const Calib_Params& params);
     void calib_input_shaping_damp(const Calib_Params& params);
     void Calib_Cornering(const Calib_Params& params);
+    // A new project holding one of Tinmans Tuning Guide's tests, printed with the profiles as they are.
+    void add_tuning_guide_test(TuningGuideTest test, const wxString& project_name);
 
     BuildVolume_Type get_build_volume_type() const;
 

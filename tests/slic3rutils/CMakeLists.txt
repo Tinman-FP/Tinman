@@ -11,9 +11,11 @@ add_executable(${_TEST_NAME}_tests
     test_dev_mapping.cpp
     test_device_access.cpp
     test_moonraker_printer_agent.cpp
+    test_multi_device_fleet.cpp
     test_network_discovery.cpp
     test_filament_bitmap_utils.cpp
     test_colour_picker_field.cpp
+    test_percent_text_field.cpp
     test_filament_color_picker.cpp
     test_ams_materials_setting.cpp
     test_gcode_preview_colors.cpp
@@ -29,6 +31,7 @@ add_executable(${_TEST_NAME}_tests
     test_orca_cloud_agent.cpp
     test_action_source.cpp
     test_option_state_registry.cpp
+    test_settings_search.cpp
     test_plugin_host_api.cpp
     # Exercise seam enums and predicates through the embedded Python host API.
     test_precise_seam_plugin.cpp
@@ -36,6 +39,7 @@ add_executable(${_TEST_NAME}_tests
     test_plugin_config.cpp
     test_plugin_capabilities_in_use.cpp
     test_plugin_status.cpp
+    test_preset_name_check.cpp
     test_printer_agent.cpp
     test_qidi_printer_agent.cpp
     test_cloud_plugin_stealth.cpp
@@ -45,6 +49,9 @@ add_executable(${_TEST_NAME}_tests
     test_plugin_printer_agent.cpp
     test_post_processor.cpp
     test_printhost.cpp
+    test_printer_webview_auth.cpp
+    test_printer_webview_camera.cpp
+    test_fibreseek_send.cpp
     test_slicing_pipeline_bindings.cpp
     test_slicing_pipeline_config.cpp
     test_plugin_sort.cpp
@@ -59,10 +66,13 @@ add_executable(${_TEST_NAME}_tests
     test_texture_island_view.cpp
     test_timelapse_codecs.cpp
     test_file_url.cpp
+    test_tinman_update_check.cpp
+    test_gcode_3mf_extension.cpp
     test_imgui_wrapper.cpp
     test_user_manager.cpp
     test_sequential_clearance.cpp
     test_object_list.cpp
+    test_dropdown_rows.cpp
     ../fff_print/test_helpers.cpp
     )
 
@@ -87,6 +97,16 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if (SLIC3R_GTK STREQUAL "3")
         target_compile_definitions(${_TEST_NAME}_tests PRIVATE __WXGTK3__)
     endif ()
+endif ()
+
+# The FibreSeek send tests run a mock printer written in Python on 127.0.0.1.
+# The interpreter is found at run time if CMake does not find one; without it
+# the mock tests are skipped, or fail when TINMAN_REQUIRE_FIBRESEEK_MOCK is set (CI).
+target_compile_definitions(${_TEST_NAME}_tests PRIVATE
+    FIBRESEEK_MOCK_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/fibreseek_mock_moonraker.py")
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if (Python3_Interpreter_FOUND)
+    target_compile_definitions(${_TEST_NAME}_tests PRIVATE FIBRESEEK_MOCK_PYTHON="${Python3_EXECUTABLE}")
 endif ()
 
 set_property(TARGET ${_TEST_NAME}_tests PROPERTY FOLDER "tests")

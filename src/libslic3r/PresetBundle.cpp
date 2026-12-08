@@ -32,6 +32,7 @@
 #include <sstream>
 
 #include "PresetBundle.hpp"
+#include "FibreSeekMaterials.hpp"
 #include "PrinterBedAssets.hpp"
 
 #include "Config.hpp"
@@ -55,6 +56,7 @@
 #include "TriangleSelector.hpp"
 #include "libslic3r_version.h"
 #include "TinManMachineProfileContract.hpp"
+#include "LocalVendorPresets.hpp"
 #include "ProfileScopeMigration.hpp"
 #include "ConfigResolutionTrace.hpp"
 
@@ -227,7 +229,8 @@ bool prepare_profile_scope_for_save(Preset &candidate, const PresetBundle &bundl
 bool is_valid_profile_name(const std::string &name)
 {
     return !name.empty() && name != "." && name != ".." && name.front() != ' ' && name.back() != ' ' &&
-           name.find_first_of("<>[]:/\\|?*\"\r\n\t") == std::string::npos && name.find(Preset::suffix_modified()) == std::string::npos;
+           name.find_first_of(std::string(Preset::forbidden_name_chars()) + "\r\n\t") == std::string::npos &&
+           name.find(Preset::suffix_modified()) == std::string::npos;
 }
 
 void PresetBundle::save_physical_unit(const Preset &source, PhysicalPrinter connection, const std::string &machine_name,
@@ -1010,6 +1013,7 @@ PresetBundle& PresetBundle::operator=(const PresetBundle &rhs)
 
     filament_presets    = rhs.filament_presets;
     project_config      = rhs.project_config;
+    fibreseek_mapping   = rhs.fibreseek_mapping;
     vendors             = rhs.vendors;
     obsolete_presets    = rhs.obsolete_presets;
     m_errors    = rhs.m_errors;
@@ -1481,13 +1485,25 @@ void PresetBundle::reset_project_embedded_presets()
     if (inherits) {
         prefer_printer = dynamic_cast<ConfigOptionString *>(inherits)->value;
     }
+    // Tinman: a project's copy of a library preset hands its place back to that preset once the copies
+    // are gone, if the preset is still there and fits the printer; otherwise the defaults below apply.
+    // The sources are read from the copies' names, so before they go.
+    const std::string printer_source = this->printers.project_copy_source(this->printers.get_selected_preset_name());
+    const std::string print_source   = this->prints.project_copy_source(this->prints.get_selected_preset_name());
+    std::vector<std::string> filament_sources;
+    filament_sources.reserve(filament_presets.size());
+    for (const std::string &name : filament_presets)
+        filament_sources.push_back(this->filaments.project_copy_source(name));
+
     //first printer, then filament, then print
     bool printer_reselect = this->printers.reset_project_embedded_presets();
     bool filament_reselect = this->filaments.reset_project_embedded_presets();
     bool print_reselect = this->prints.reset_project_embedded_presets();
 
     if (printer_reselect) {
-        if (!prefer_printer.empty())
+        if (!printer_source.empty())
+           this->printers.select_preset_by_name(printer_source, true);
+        else if (!prefer_printer.empty())
            this->printers.select_preset_by_name(prefer_printer, true);
         else
            this->printers.select_preset(this->printers.first_visible_idx());
@@ -1511,12 +1527,25 @@ void PresetBundle::reset_project_embedded_presets()
         this->update_compatible(PresetSelectCompatibleType::Never);
     }
 
+    if (print_reselect && !print_source.empty()) {
+        const Preset *source = this->prints.find_preset(print_source, false);
+        if (source != nullptr && source->is_compatible)
+            this->prints.select_preset_by_name(print_source, true);
+    }
+
     //this->update_multi_material_filament_presets();
 
     //update filament_presets
     for (size_t i = 0; i < filament_presets.size(); ++ i)
     {
         Preset* selected_filament = this->filaments.find_preset(filament_presets[i], false);
+        if (!selected_filament && !filament_sources[i].empty()) {
+            const Preset *source = this->filaments.find_preset(filament_sources[i], false);
+            if (source != nullptr && source->is_visible && source->is_compatible) {
+                filament_presets[i] = source->name;
+                continue;
+            }
+        }
         if (!selected_filament) {
             //it should be the project embedded presets
             Preset& current_printer = this->printers.get_selected_preset();
@@ -2189,6 +2218,73 @@ PresetsConfigSubstitutions PresetBundle::load_user_presets(AppConfig &          
     return substitutions;
 }
 
+std::map<std::string, std::string> PresetBundle::supplement_system_filaments(
+    const std::map<std::string, std::map<std::string, std::set<std::string>>>& vendors_in_use,
+    const std::map<std::string, std::string>& picked_filaments) const
+{
+    // For each @System filament, check if a vendor-specific override exists
+    // in the loaded profiles. If so, replace the @System variant with the
+    // override (e.g. replace "Generic ABS @System" with BBL "Generic ABS").
+    // When printers from the default bundle are also selected, keep @System
+    // too since those printers need it.
+    static const std::string system_suffix              = " @System";
+    auto                     it_default                 = vendors_in_use.find(PresetBundle::ORCA_DEFAULT_BUNDLE);
+    bool                     has_default_bundle_printer = it_default != vendors_in_use.end() && !it_default->second.empty();
+
+    // Check if any non-default vendor has selected printers
+    bool has_vendor_printer = false;
+    for (const auto& [vendor, models] : vendors_in_use) {
+        if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE && !models.empty()) {
+            has_vendor_printer = true;
+            break;
+        }
+    }
+
+    std::map<std::string, std::string> supplemented_filaments;
+    for (const auto& [name, value] : picked_filaments) {
+        if (name.size() > system_suffix.size() &&
+            name.compare(name.size() - system_suffix.size(), system_suffix.size(), system_suffix) == 0) {
+            std::string short_name = name.substr(0, name.size() - system_suffix.size());
+
+            if (has_vendor_printer) {
+                // Check if this filament exists in the loaded vendor profiles
+                // For @System filaments, we check if the short_name exists as a vendor-specific filament
+                bool has_vendor_filament = false;
+                for (const auto& [vendor, models] : vendors_in_use) {
+                    if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE) {
+                        auto vendor_it = this->vendors.find(vendor);
+                        // Check if this vendor is loaded in the preset bundle
+                        if (vendor_it != this->vendors.end()) {
+                            // Vendor is loaded, check if the filament exists
+                            for (auto f : vendor_it->second.default_filaments) {
+                                BOOST_LOG_TRIVIAL(info) << " checking if vendor filament " << f << " matches " << short_name << "(" << name << ")";
+                                if (f.find(short_name) != std::string::npos) {
+                                    BOOST_LOG_TRIVIAL(info) << name << " has filament from vendor: " << vendor;
+                                    has_vendor_filament = true;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if (has_vendor_filament) {
+                    supplemented_filaments[short_name] = value;
+                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Replacing @System filament: '" << name << "' -> '" << short_name << "'";
+                    if (has_default_bundle_printer) {
+                        supplemented_filaments[name] = value;
+                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Also keeping '" << name << "' for default bundle printers";
+                    }
+                    continue;
+                }
+            }
+        }
+        supplemented_filaments[name] = value;
+    }
+    return supplemented_filaments;
+}
+
 bool PresetBundle::apply_vendor_config(
     const std::map<std::string, std::map<std::string, std::set<std::string>>>& new_vendors,
     const std::map<std::string, std::string>& new_filaments,
@@ -2226,66 +2322,7 @@ bool PresetBundle::apply_vendor_config(
         BOOST_LOG_TRIVIAL(info) << "No bundles need to be installed from resource directory";
     }
 
-    // For each @System filament, check if a vendor-specific override exists
-    // in the loaded profiles. If so, replace the @System variant with the
-    // override (e.g. replace "Generic ABS @System" with BBL "Generic ABS").
-    // When printers from the default bundle are also selected, keep @System
-    // too since those printers need it.
-    static const std::string system_suffix              = " @System";
-    auto                     it_default                 = new_vendors.find(PresetBundle::ORCA_DEFAULT_BUNDLE);
-    bool                     has_default_bundle_printer = it_default != new_vendors.end() && !it_default->second.empty();
-
-    // Check if any non-default vendor has selected printers
-    bool has_vendor_printer = false;
-    for (const auto& [vendor, models] : new_vendors) {
-        if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE && !models.empty()) {
-            has_vendor_printer = true;
-            break;
-        }
-    }
-
-    std::map<std::string, std::string> supplemented_filaments;
-    for (const auto& [name, value] : new_filaments) {
-        if (name.size() > system_suffix.size() &&
-            name.compare(name.size() - system_suffix.size(), system_suffix.size(), system_suffix) == 0) {
-            std::string short_name = name.substr(0, name.size() - system_suffix.size());
-
-            if (has_vendor_printer) {
-                // Check if this filament exists in the loaded vendor profiles
-                // For @System filaments, we check if the short_name exists as a vendor-specific filament
-                bool has_vendor_filament = false;
-                for (const auto& [vendor, models] : new_vendors) {
-                    if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE) {
-                        auto vendor_it = this->vendors.find(vendor);
-                        // Check if this vendor is loaded in the preset bundle
-                        if (vendor_it != this->vendors.end()) {
-                            // Vendor is loaded, check if the filament exists
-                            for (auto f : vendor_it->second.default_filaments) {
-                                BOOST_LOG_TRIVIAL(info) << " checking if vendor filament " << f << " matches " << short_name << "(" << name << ")";
-                                if (f.find(short_name) != std::string::npos) {
-                                    BOOST_LOG_TRIVIAL(info) << name << " has filament from vendor: " << vendor;
-                                    has_vendor_filament = true;
-                                    break;
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-
-                if (has_vendor_filament) {
-                    supplemented_filaments[short_name] = value;
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Replacing @System filament: '" << name << "' -> '" << short_name << "'";
-                    if (has_default_bundle_printer) {
-                        supplemented_filaments[name] = value;
-                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Also keeping '" << name << "' for default bundle printers";
-                    }
-                    continue;
-                }
-            }
-        }
-        supplemented_filaments[name] = value;
-    }
+    const std::map<std::string, std::string> supplemented_filaments = supplement_system_filaments(new_vendors, new_filaments);
 
     // Update AppConfig - merge with existing values instead of overwriting depending on bool
     if (overwrite) {
@@ -2337,6 +2374,40 @@ bool PresetBundle::apply_vendor_config(
     // Export selections
     this->export_selections(*app_config);
     return true;
+}
+
+void PresetBundle::apply_filament_config(const std::map<std::string, std::string>& new_filaments, AppConfig& app_config)
+{
+    const std::map<std::string, std::string> old_filaments = app_config.has_section(AppConfig::SECTION_FILAMENTS) ?
+        app_config.get_section(AppConfig::SECTION_FILAMENTS) : std::map<std::string, std::string>();
+    app_config.set_section(AppConfig::SECTION_FILAMENTS, supplement_system_filaments(app_config.vendors(), new_filaments));
+    app_config.set_dirty();
+    this->load_installed_filaments(app_config);
+
+    // Whether a filament in use has to give way: only one just taken off the list does. One in use that was
+    // never listed, such as a project's, stays and is shown again, as loading the project made it.
+    auto taken_off = [this, &old_filaments](const std::string &name) {
+        Preset *preset = this->filaments.find_preset(name, false, true);
+        if (preset == nullptr || preset->is_visible)
+            return false;
+        if (old_filaments.count(preset->name) > 0)
+            return true;
+        preset->is_visible = true;
+        return false;
+    };
+    std::string fallback;
+    for (std::string &name : this->filament_presets)
+        if (taken_off(name)) {
+            if (fallback.empty())
+                fallback = this->filaments.first_compatible([](const Preset &preset) {
+                    return preset.name == PresetBundle::ORCA_DEFAULT_FILAMENT_PLACEHOLDER ? 0 : 1;
+                }).name;
+            name = fallback;
+        }
+    if (taken_off(this->filaments.get_selected_preset_name()))
+        this->filaments.select_preset_by_name(this->filament_presets.front(), true);
+
+    this->export_selections(app_config);
 }
 
 namespace {
@@ -4309,9 +4380,10 @@ void PresetBundle::load_selections(AppConfig &config, const PresetPreferences& p
     }
     // A physical printer's own machine profile is never one of the curated names, but it is
     // not a stray copy either: replacing it would drop that printer's selection on restart.
+    // Neither is a user's own profile that the printer lists offer.
     const auto *initial_unit_id = initial_printer ? initial_printer->config.option<ConfigOptionString>("tinman_physical_printer_id") : nullptr;
     if (initial_printer != nullptr && !(initial_unit_id && is_valid_physical_printer_id(initial_unit_id->value)) &&
-        !tinmanx_machine_preset_allowed(initial_printer->name, initial_printer->config.opt_string("printer_model"))) {
+        !tinmanx_machine_preset_listed(*initial_printer)) {
         const std::string canonical_name = tinmanx_canonical_machine_preset_name(
             initial_printer->name,
             initial_printer->config.opt_string("printer_model"),
@@ -4334,8 +4406,8 @@ void PresetBundle::load_selections(AppConfig &config, const PresetPreferences& p
         preferred_printer = printers.find_preset(canonical_name);
     }
     printers.select_preset_by_name(preferred_printer ? preferred_printer->name : initial_printer_profile_name, true);
+    tinmanx_restore_selected_printer_connection(config, printers);
     Preset &selected_printer = printers.get_edited_preset();
-    tinmanx_restore_machine_connection(config, selected_printer.name, selected_printer.config);
     if (selected_printer.printer_technology() == ptFFF) {
         BedType bed_type = selected_printer.get_default_bed_type(this);
         const std::string saved_bed_type = config.get_printer_setting(selected_printer.name, "curr_bed_type");
@@ -4557,6 +4629,7 @@ void PresetBundle::export_selections(AppConfig &config)
     config.clear_section("presets");
     auto printer_name = printers.get_selected_preset_name();
     config.set("presets", PRESET_PRINTER_NAME, printer_name);
+    tinmanx_remember_machine_nozzle(config, printer_name, printers.get_selected_preset().config.opt_string("printer_model"));
 
     // Don't persist settings for the built-in "Default Printer" placeholder —
     // it's only the initial state before a real printer is loaded/selected.
@@ -5686,13 +5759,23 @@ bool PresetBundle::check_filament_temp_equation_by_printer_type_and_nozzle_for_m
     return is_equation;
 }
 
-Preset *PresetBundle::get_similar_printer_preset(std::string printer_model, std::string printer_variant)
+Preset *PresetBundle::get_similar_printer_preset(std::string printer_model, std::string printer_variant, const AppConfig *app_config)
 {
     if (printer_model.empty())
         printer_model = printers.get_selected_preset().config.opt_string("printer_model");
     if (printer_model.empty()) // ORCA ensure a compatible model exist. fixes switches to blank preset if preset has no inherited value
         return nullptr;
     auto printer_variant_old = printers.get_selected_preset().config.opt_string("printer_variant");
+    // Tinman: a curated machine lands on its own canonical nozzle profile, never on the tooling profile
+    // or a copy that shares the nozzle, and choosing its model doesn't carry over the previous
+    // printer's nozzle (a K2's 0.6 mm nozzle opened the U1's 0.6 profile).
+    const std::string canonical = printer_variant.empty() ?
+        tinmanx_model_pick_machine_preset_name(app_config, printer_model,
+                                               printers.get_selected_preset().config.opt_string("printer_model"),
+                                               printer_variant_old) :
+        tinmanx_canonical_machine_preset_name(printer_model, printer_model, printer_variant);
+    if (Preset *preset = canonical.empty() ? nullptr : printers.find_preset(canonical, false, true); preset != nullptr)
+        return preset;
     std::map<std::string, Preset*> printer_presets;
     for (auto &preset : printers.m_presets) {
         if (!tinmanx_machine_preset_allowed(preset.name, printer_model))
@@ -5915,8 +5998,18 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
     if (trace) trace->applied_preset(filaments.default_preset().config, filaments.default_preset(), filaments);
 	out.apply(this->printers.get_edited_preset().config);
     if (trace) trace->applied_preset(printers.get_edited_preset().config, printers.get_edited_preset(), printers);
-    out.apply(this->project_config);
-    if (trace) trace->applied(project_config, {ConfigOriginKind::Project});
+    // The project's continuous_fiber_* options hold the fibre chosen on a Seeker 3. Another printer
+    // keeps its own values, so a fibre chosen earlier in the session doesn't end up in its G-code.
+    DynamicPrintConfig project_without_fibre;
+    const bool         fibre_printer = selected_printer_supports_continuous_fiber(*this);
+    if (!fibre_printer) {
+        project_without_fibre = this->project_config;
+        for (const std::string &key : continuous_fiber_metadata_keys())
+            project_without_fibre.erase(key);
+    }
+    const DynamicPrintConfig &project = fibre_printer ? this->project_config : project_without_fibre;
+    out.apply(project);
+    if (trace) trace->applied(project, {ConfigOriginKind::Project});
     const Preset &active_printer = this->printers.get_edited_preset();
 
     // Tinman: resolve persisted filament names before assembling the full configuration.
@@ -6266,6 +6359,8 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
         trace->checkpoint(out, {ConfigOriginKind::Normalization});
         if (normalized) trace->warn("Tool/material dimensions or invalid routes required normalization.");
     }
+    // FibreSeek: the fibre writers' strand data comes from the effective composite profile.
+    apply_continuous_fiber_strand_data(out);
     return out;
 }
 
@@ -6862,6 +6957,10 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
 
         // Load the project config values. In published mode only the plate/bed geometry keys
         // cross over (the receiver must not inherit the author's filament/purge data).
+        // A loaded project brings its own filament map: forget the one saved for leaving
+        // FibreSeek. A published project keeps the receiver's filament data, and so its memory.
+        if (!is_published)
+            this->fibreseek_mapping = {};
         this->project_config.apply_only(config, is_published ? s_project_options_published : s_project_options);
         // Older projects inherit one-element mixed defaults, regardless of their filament count.
         if (!is_published)
@@ -8378,7 +8477,8 @@ PresetBundle::PresetInstall PresetBundle::resolve_vendor_preset(const CachedPres
     out.file_path = (boost::filesystem::path(data_dir()) / PRESET_SYSTEM_DIR / vendor_name / entry.sub_path).make_preferred().string();
     if (validation_mode)
         out.file_path = (boost::filesystem::path(data_dir()) / vendor_name / entry.sub_path).make_preferred().string();
-    if (m_preserve_vendor_source_paths)
+    // Tinman: a local preset's file is under the directory its install names.
+    if (m_preserve_vendor_source_paths || install.local)
         out.file_path = (boost::filesystem::path(path) / vendor_name / entry.sub_path).make_preferred().string();
     if (retain)
         out.retained = out.config;
@@ -8527,29 +8627,189 @@ void PresetBundle::install_vendor_entries(VendorInstall& install, const std::vec
     install_run(entries.size());
 }
 
+// Tinman: a local printer of a model the vendor ships without the printer's variant, as
+// when the user added a nozzle size to a stock model, adds the variant to that model.
+static void add_local_printer_variants(VendorProfile& vendor, const std::vector<CachedPreset>& printers)
+{
+    for (const CachedPreset& printer : printers) {
+        const auto* model   = printer.config_src.option<ConfigOptionString>("printer_model");
+        const auto* variant = printer.config_src.option<ConfigOptionString>("printer_variant");
+        if (model == nullptr || variant == nullptr || variant->value.empty())
+            continue;
+        for (VendorProfile::PrinterModel& printer_model : vendor.models)
+            if (printer_model.id == model->value && printer_model.variant(variant->value) == nullptr) {
+                printer_model.variants.emplace_back(variant->value);
+                BOOST_LOG_TRIVIAL(info) << "Local printer " << printer.name << " adds variant " << variant->value
+                                        << " to " << vendor.id << " " << printer_model.id;
+            }
+    }
+}
+
 size_t PresetBundle::install_vendor(const std::string& path, const std::string& vendor_name, const PresetBundle* base_bundle,
                                     LoadConfigBundleAttributes flags, const VendorCacheData& entries,
-                                    VendorParse* parsed, bool complete, PresetsConfigSubstitutions& substitutions)
+                                    VendorParse* parsed, bool complete, PresetsConfigSubstitutions& substitutions,
+                                    const LocalVendorEntries* local)
 {
     const bool           is_orca_lib    = vendor_name == ORCA_FILAMENT_LIBRARY;
     const VendorProfile* vendor_profile = &this->vendors.at(vendor_name);
     size_t               count          = 0;
     auto install_collection = [&](const std::vector<CachedPreset>& list, std::vector<EntryParse>* list_parsed,
-                                  PresetCollection* presets, bool is_from_lib) {
+                                  PresetCollection* presets, bool is_from_lib, const std::vector<CachedPreset>* local_list) {
         VendorInstall install { path, vendor_name, vendor_profile, base_bundle, flags, presets, is_from_lib, &substitutions };
+        // Tinman: the vendor's own presets that its local ones inherit or include are
+        // kept for them to resolve against, as for the vendor's own children.
+        if (local_list != nullptr)
+            for (const CachedPreset& entry : *local_list) {
+                if (! entry.inherits.empty())
+                    install.inherited.insert(entry.inherits);
+                install.included.insert(entry.includes.begin(), entry.includes.end());
+            }
         install_vendor_entries(install, list, list_parsed);
+        if (local_list != nullptr && ! local_list->empty())
+            install_local_vendor_entries(install, *local_list, local->dir);
         count += install.count;
         return install;
     };
-    install_collection(entries.process_entries, parsed ? &parsed->process_entries : nullptr, &this->prints, false);
+    install_collection(entries.process_entries, parsed ? &parsed->process_entries : nullptr, &this->prints, false,
+                       local ? &local->process_entries : nullptr);
     VendorInstall filaments = install_collection(entries.filament_entries, parsed ? &parsed->filament_entries : nullptr,
-                                                 &this->filaments, is_orca_lib);
+                                                 &this->filaments, is_orca_lib, local ? &local->filament_entries : nullptr);
     if (is_orca_lib && complete) {
         m_config_maps      = std::move(filaments.config_maps);
         m_filament_id_maps = std::move(filaments.filament_id_maps);
     }
-    install_collection(entries.machine_entries, parsed ? &parsed->machine_entries : nullptr, &this->printers, false);
+    if (local != nullptr)
+        add_local_printer_variants(this->vendors.at(vendor_name), local->machine_entries);
+    install_collection(entries.machine_entries, parsed ? &parsed->machine_entries : nullptr, &this->printers, false,
+                       local ? &local->machine_entries : nullptr);
     return count;
+}
+
+void PresetBundle::install_local_vendor_entries(VendorInstall& install, const std::vector<CachedPreset>& entries,
+                                                const std::string& dir)
+{
+    install.path  = dir;
+    install.local = true;
+    for (const CachedPreset& entry : entries) {
+        // The vendor ships it again: the user's presets get the vendor's.
+        if (install.installed_names.count(entry.name) != 0 || install.config_maps.count(entry.name) != 0) {
+            BOOST_LOG_TRIVIAL(warning) << "Local preset " << entry.name << " of " << install.vendor_name
+                                       << " is not loaded: the vendor ships a preset of that name";
+            continue;
+        }
+        // One at a time, so the one that fails is the only one left out.
+        try {
+            install_vendor_entries(install, std::vector<CachedPreset>{ entry }, nullptr);
+        } catch (const std::exception& err) {
+            if (tbb::is_current_task_group_canceling())
+                throw;
+            BOOST_LOG_TRIVIAL(error) << "Local preset " << entry.name << " of " << install.vendor_name
+                                     << " is not loaded: " << err.what();
+        }
+    }
+}
+
+static std::string parse_vendor_subfile(const std::string& dir, const std::string& vendor_name,
+    ConfigSubstitutionContext& substitution_context, const std::pair<std::string, std::string>& subfile_iter,
+    CachedPreset& entry, std::vector<std::string>& errors, std::vector<std::string>& warnings);
+
+// Tinman: order `entries` so that each comes after the ones among them it inherits or
+// includes, keeping the given order otherwise. A cycle is left as listed, to fail there.
+static void order_after_what_they_build_on(std::vector<CachedPreset>& entries)
+{
+    std::map<std::string, size_t> position;
+    for (size_t i = 0; i < entries.size(); ++ i)
+        position.emplace(entries[i].name, i);
+    enum class Visit { Not, Doing, Done };
+    std::vector<Visit>        visits(entries.size(), Visit::Not);
+    std::vector<CachedPreset> ordered;
+    ordered.reserve(entries.size());
+    std::function<void(size_t)> visit = [&](size_t i) {
+        if (visits[i] != Visit::Not)
+            return;
+        visits[i] = Visit::Doing;
+        auto after = [&](const std::string& name) {
+            if (const auto it = position.find(name); it != position.end())
+                visit(it->second);
+        };
+        after(entries[i].inherits);
+        std::for_each(entries[i].includes.begin(), entries[i].includes.end(), after);
+        visits[i] = Visit::Done;
+        ordered.push_back(std::move(entries[i]));
+    };
+    for (size_t i = 0; i < entries.size(); ++ i)
+        visit(i);
+    entries = std::move(ordered);
+}
+
+PresetBundle::LocalVendorEntries PresetBundle::read_local_vendor_entries(const std::string& dir, const std::string& vendor_name,
+                                                                          LoadConfigBundleAttributes flags)
+{
+    namespace fs = boost::filesystem;
+    LocalVendorEntries local;
+    if (validation_mode || ! flags.has(LoadConfigBundleAttribute::LoadSystem) || flags.has(LoadConfigBundleAttribute::LoadVendorOnly))
+        return local;
+    const fs::path root    = local_vendor_presets_dir();
+    const fs::path profile = root / (vendor_name + ".json");
+    boost::system::error_code ec;
+    if (! fs::exists(profile, ec) || ! fs::equivalent(fs::path(dir), fs::path(data_dir()) / PRESET_SYSTEM_DIR, ec) || ec)
+        return local;
+    local.dir = root.string();
+
+    // Their errors are logged but not counted: a vendor parse stamps its count into the
+    // vendor's cache, which the local presets are no part of.
+    json index;
+    try {
+        boost::nowide::ifstream ifs(profile.string());
+        ifs >> index;
+    } catch (const std::exception& err) {
+        BOOST_LOG_TRIVIAL(error) << "Cannot read the local presets of " << vendor_name << " in " << profile.string() << ": " << err.what();
+        return local;
+    }
+    // As lenient as a user preset's, since they were written for an earlier version.
+    ConfigSubstitutionContext substitution_context { ForwardCompatibilitySubstitutionRule::EnableSilent };
+    CNumericLocalesSetter     locales_setter;
+    auto read_list = [&](const char* key, std::vector<CachedPreset>& entries) {
+        const auto list = index.find(key);
+        if (list == index.end() || ! list->is_array())
+            return;
+        for (const json& item : *list) {
+            const auto name = item.is_object() ? item.find(BBL_JSON_KEY_NAME) : item.end();
+            const auto sub_path = item.is_object() ? item.find(BBL_JSON_KEY_SUB_PATH) : item.end();
+            if (name == item.end() || ! name->is_string() || sub_path == item.end() || ! sub_path->is_string() ||
+                ! is_path_within_root(sub_path->get<std::string>(), root / vendor_name)) {
+                BOOST_LOG_TRIVIAL(error) << "Skipping an invalid entry in " << profile.string() << ": " << item.dump();
+                continue;
+            }
+            CachedPreset             entry;
+            std::vector<std::string> errors, warnings;
+            std::string              reason;
+            try {
+                reason = parse_vendor_subfile(local.dir, vendor_name, substitution_context,
+                                              { name->get<std::string>(), sub_path->get<std::string>() }, entry, errors, warnings);
+            } catch (const std::exception& err) {
+                reason = err.what();
+            }
+            for (const std::string& error : errors)
+                BOOST_LOG_TRIVIAL(error) << error;
+            for (const std::string& warning : warnings)
+                BOOST_LOG_TRIVIAL(warning) << warning;
+            if (! reason.empty()) {
+                BOOST_LOG_TRIVIAL(error) << "Local preset " << name->get<std::string>() << " of " << vendor_name << " is not loaded: " << reason;
+                continue;
+            }
+            entries.push_back(std::move(entry));
+        }
+        order_after_what_they_build_on(entries);
+    };
+    // A filament-only load is of the filaments alone, as for the vendor's own.
+    const bool filament_only = flags.has(LoadConfigBundleAttribute::LoadFilamentOnly);
+    if (! filament_only)
+        read_list(BBL_JSON_KEY_PROCESS_LIST, local.process_entries);
+    read_list(BBL_JSON_KEY_FILAMENT_LIST, local.filament_entries);
+    if (! filament_only)
+        read_list(BBL_JSON_KEY_MACHINE_LIST, local.machine_entries);
+    return local;
 }
 
 //BBS: Load a config bundle file from json
@@ -8607,6 +8867,87 @@ PresetBundle::VendorRead PresetBundle::read_vendor(const std::string& dir, const
     }
     this->parse_vendor_json(read);
     return read;
+}
+
+// Parse one subfile of the vendor `vendor_name` in `dir` into a source-form entry —
+// everything the JSON states, nothing resolved. Installing the entries (install_vendor)
+// is the same code whether they were parsed just now or deserialized from the vendor's
+// cache.
+static std::string parse_vendor_subfile(const std::string& dir, const std::string& vendor_name,
+    ConfigSubstitutionContext& substitution_context,
+    const std::pair<std::string, std::string>& subfile_iter,
+    CachedPreset& entry, std::vector<std::string>& errors, std::vector<std::string>& warnings)
+{
+    std::string subfile = dir + "/" + vendor_name + "/" + subfile_iter.second;
+    std::string reason;
+    try {
+        std::map<std::string, std::string> key_values;
+        substitution_context.substitutions.clear();
+
+        //parse the json elements
+        entry.sub_path = subfile_iter.second;
+        entry.config_src.load_from_json(subfile, substitution_context, false, key_values, reason);
+        if (!reason.empty()) {
+            errors.push_back(std::string(__FUNCTION__) + ": load config file " + subfile + " Failed!");
+            return reason;
+        }
+        entry.name        = key_values[BBL_JSON_KEY_NAME];
+        entry.description = key_values[BBL_JSON_KEY_DESCRIPTION];
+        // A file that states no instantiation and is named as G-code, or has no
+        // name, is a template that is only there to be included. A nameless one
+        // goes by its name in the vendor index.
+        if (auto it = key_values.find(BBL_JSON_KEY_INSTANTIATION);
+            (it == key_values.end() || it->second.empty()) && (entry.name.empty() || entry.name.find("gcode") != std::string::npos)) {
+            key_values[BBL_JSON_KEY_INSTANTIATION] = "false";
+            if (entry.name.empty())
+                entry.name = subfile_iter.first;
+        }
+        if(key_values.find(BBL_JSON_KEY_INSTANTIATION) == key_values.end())
+            errors.push_back(std::string(__FUNCTION__) + ": Missing instantiation attribute for " + entry.name);
+        entry.instantiation = key_values[BBL_JSON_KEY_INSTANTIATION];
+        if(entry.instantiation != "false" && entry.instantiation != "true")
+            errors.push_back(std::string(__FUNCTION__) + ": Missing instantiation attribute for " + entry.name);
+        auto setting_it = key_values.find(BBL_JSON_KEY_SETTING_ID);
+        if (setting_it != key_values.end())
+            entry.setting_id = setting_it->second;
+        auto filament_it = key_values.find(BBL_JSON_KEY_FILAMENT_ID);
+        if (filament_it != key_values.end())
+            entry.filament_id = filament_it->second;
+        auto it1 = key_values.find(BBL_JSON_KEY_INHERITS);
+        if (it1 != key_values.end()) {
+            entry.inherits = it1->second;
+            // An `inherits` key naming nothing can never resolve; fail it
+            // here so install can key off the empty string as "no inherits".
+            if (entry.inherits.empty()) {
+                errors.push_back(std::string(__FUNCTION__) + ": can not find inherits " + entry.inherits + " for " + entry.name);
+                reason = "Can not find inherits: " + entry.inherits;
+                return reason;
+            }
+        }
+        if (auto it = key_values.find(BBL_JSON_KEY_INCLUDES); it != key_values.end()) {
+            // An array of names, or one bare name; load_from_json kept the JSON text.
+            nlohmann::json includes = nlohmann::json::parse(it->second);
+            if (!includes.is_array())
+                includes = nlohmann::json::array({std::move(includes)});
+            for (const auto& name : includes) {
+                if (name.is_string())
+                    entry.includes.push_back(name.get<std::string>());
+                else
+                    errors.push_back(std::string(__FUNCTION__) + ": invalid include " + name.dump() + " for " + entry.name);
+            }
+        }
+        if (key_values.find(ORCA_JSON_KEY_RENAMED_FROM) != key_values.end()) {
+            if (!unescape_strings_cstyle(key_values[ORCA_JSON_KEY_RENAMED_FROM], entry.renamed_from))
+                warnings.push_back("Error in a Config \"" + dir + "\": The preset \"" + entry.name +
+                                   "\" contains invalid \"renamed_from\" key, which is being ignored.");
+        }
+    }
+    catch(nlohmann::detail::parse_error &err) {
+        errors.push_back(std::string(__FUNCTION__) + ": parse " + subfile + " got a nlohmann::detail::parse_error, reason = " + err.what());
+        reason = std::string("json parse error") + err.what();
+        return reason;
+    }
+    return reason;
 }
 
 void PresetBundle::parse_vendor_json(VendorRead& read)
@@ -8846,87 +9187,6 @@ void PresetBundle::parse_vendor_json(VendorRead& read)
 
     // 3) paste the process/filament/print configs
 
-    // Parse one subfile into a source-form entry — everything the JSON states,
-    // nothing resolved. Installing the entries (install_vendor) is the
-    // same code whether they were parsed just now or deserialized from the
-    // vendor's cache.
-    auto parse_subfile = [&dir, &vendor_name](
-        ConfigSubstitutionContext& substitution_context,
-        const std::pair<std::string, std::string>& subfile_iter,
-        CachedPreset& entry, std::vector<std::string>& errors, std::vector<std::string>& warnings) -> std::string {
-
-        std::string subfile = dir + "/" + vendor_name + "/" + subfile_iter.second;
-        std::string reason;
-        try {
-            std::map<std::string, std::string> key_values;
-            substitution_context.substitutions.clear();
-
-            //parse the json elements
-            entry.sub_path = subfile_iter.second;
-            entry.config_src.load_from_json(subfile, substitution_context, false, key_values, reason);
-            if (!reason.empty()) {
-                errors.push_back(std::string(__FUNCTION__) + ": load config file " + subfile + " Failed!");
-                return reason;
-            }
-            entry.name        = key_values[BBL_JSON_KEY_NAME];
-            entry.description = key_values[BBL_JSON_KEY_DESCRIPTION];
-            // A file that states no instantiation and is named as G-code, or has no
-            // name, is a template that is only there to be included. A nameless one
-            // goes by its name in the vendor index.
-            if (auto it = key_values.find(BBL_JSON_KEY_INSTANTIATION);
-                (it == key_values.end() || it->second.empty()) && (entry.name.empty() || entry.name.find("gcode") != std::string::npos)) {
-                key_values[BBL_JSON_KEY_INSTANTIATION] = "false";
-                if (entry.name.empty())
-                    entry.name = subfile_iter.first;
-            }
-            if(key_values.find(BBL_JSON_KEY_INSTANTIATION) == key_values.end())
-                errors.push_back(std::string(__FUNCTION__) + ": Missing instantiation attribute for " + entry.name);
-            entry.instantiation = key_values[BBL_JSON_KEY_INSTANTIATION];
-            if(entry.instantiation != "false" && entry.instantiation != "true")
-                errors.push_back(std::string(__FUNCTION__) + ": Missing instantiation attribute for " + entry.name);
-            auto setting_it = key_values.find(BBL_JSON_KEY_SETTING_ID);
-            if (setting_it != key_values.end())
-                entry.setting_id = setting_it->second;
-            auto filament_it = key_values.find(BBL_JSON_KEY_FILAMENT_ID);
-            if (filament_it != key_values.end())
-                entry.filament_id = filament_it->second;
-            auto it1 = key_values.find(BBL_JSON_KEY_INHERITS);
-            if (it1 != key_values.end()) {
-                entry.inherits = it1->second;
-                // An `inherits` key naming nothing can never resolve; fail it
-                // here so install can key off the empty string as "no inherits".
-                if (entry.inherits.empty()) {
-                    errors.push_back(std::string(__FUNCTION__) + ": can not find inherits " + entry.inherits + " for " + entry.name);
-                    reason = "Can not find inherits: " + entry.inherits;
-                    return reason;
-                }
-            }
-            if (auto it = key_values.find(BBL_JSON_KEY_INCLUDES); it != key_values.end()) {
-                // An array of names, or one bare name; load_from_json kept the JSON text.
-                nlohmann::json includes = nlohmann::json::parse(it->second);
-                if (!includes.is_array())
-                    includes = nlohmann::json::array({std::move(includes)});
-                for (const auto& name : includes) {
-                    if (name.is_string())
-                        entry.includes.push_back(name.get<std::string>());
-                    else
-                        errors.push_back(std::string(__FUNCTION__) + ": invalid include " + name.dump() + " for " + entry.name);
-                }
-            }
-            if (key_values.find(ORCA_JSON_KEY_RENAMED_FROM) != key_values.end()) {
-                if (!unescape_strings_cstyle(key_values[ORCA_JSON_KEY_RENAMED_FROM], entry.renamed_from))
-                    warnings.push_back("Error in a Config \"" + dir + "\": The preset \"" + entry.name +
-                                       "\" contains invalid \"renamed_from\" key, which is being ignored.");
-            }
-        }
-        catch(nlohmann::detail::parse_error &err) {
-            errors.push_back(std::string(__FUNCTION__) + ": parse " + subfile + " got a nlohmann::detail::parse_error, reason = " + err.what());
-            reason = std::string("json parse error") + err.what();
-            return reason;
-        }
-        return reason;
-    };
-
     // Orca: whether to (re)write the vendor's cache after this parse, leaving it
     // in step with the profile so the next run reads it instead. It is written
     // where the vendor was looked for, even when the profile came from resources,
@@ -8945,7 +9205,7 @@ void PresetBundle::parse_vendor_json(VendorRead& read)
         for (const auto& subfile : subfiles) {
             CachedPreset             entry;
             std::vector<std::string> errors, warnings;
-            read.reason = parse_subfile(substitution_context, subfile, entry, errors, warnings);
+            read.reason = parse_vendor_subfile(dir, vendor_name, substitution_context, subfile, entry, errors, warnings);
             if (! read.reason.empty()) {
                 read.failed_subfile = subfile.second;
                 read.failed_kind    = kind;
@@ -8970,8 +9230,12 @@ std::pair<PresetsConfigSubstitutions, size_t> PresetBundle::install_vendor_read(
     const std::string&         dir         = read.dir;
     const std::string&         vendor_name = read.vendor_name;
     PresetsConfigSubstitutions substitutions;
+    // Tinman: the vendor's local presets install with it, from its cache and from its
+    // JSONs alike.
+    const LocalVendorEntries local = read.vendor_only ? LocalVendorEntries() : read_local_vendor_entries(dir, vendor_name, read.flags);
+    const LocalVendorEntries* local_entries = local.empty() ? nullptr : &local;
     if (read.from_cache) {
-        if (this->install_vendor_cache(read.cache_path, vendor_name, std::move(read.data), base_bundle)) {
+        if (this->install_vendor_cache(read.cache_path, vendor_name, std::move(read.data), base_bundle, local_entries)) {
             size_t presets_loaded = 0;
             for (const PresetCollection* coll : std::initializer_list<const PresetCollection*>{
                      &this->prints, &this->sla_prints, &this->filaments, &this->sla_materials, &this->printers })
@@ -8989,8 +9253,10 @@ std::pair<PresetsConfigSubstitutions, size_t> PresetBundle::install_vendor_read(
         for (const EntryParse& entry_parsed : *list)
             parse_errors += int(entry_parsed.errors.size());
     const int    errors_before_install = m_errors;
+    // Tinman: the cache holds the vendor as it ships, without what its local printers add.
+    const VendorMap shipped_vendors = local_entries != nullptr && read.will_cache ? this->vendors : VendorMap();
     const size_t presets_loaded = install_vendor(dir, vendor_name, base_bundle, read.flags, read.data, &read.parsed,
-                                                 read.reason.empty(), substitutions);
+                                                 read.reason.empty(), substitutions, local_entries);
     // Errors added by install are counted apart: a cache load runs install again,
     // so the parse_errors stamped into the cache must hold only what a cache load
     // will not recount.
@@ -9008,7 +9274,7 @@ std::pair<PresetsConfigSubstitutions, size_t> PresetBundle::install_vendor_read(
         // Clamped: the count is a difference of three tallies, and a stamp that
         // wrapped would be added to every future load of this vendor.
         read.data.parse_errors = uint64_t(std::max(0, m_errors - read.errors_at_entry - install_errors));
-        read.data.vendors      = this->vendors;
+        read.data.vendors      = local_entries != nullptr ? shipped_vendors : this->vendors;
         if (! VendorCacheFile::save((boost::filesystem::path(dir) / (vendor_name + ".opc")).string(), vendor_name,
                                     read.version, read.data))
             BOOST_LOG_TRIVIAL(warning) << "PresetBundle: failed to save vendor cache for " << vendor_name;
@@ -9146,6 +9412,7 @@ void PresetBundle::update_multi_material_filament_presets(size_t to_delete_filam
     multipliers.swap(new_multipliers);
     if (rebuild_matrix)
         matrix.swap(new_matrix);
+    normalize_fibreseek_material_mapping(*this);
 }
 
 // Rewrite a preset-name-list field (compatible_printers / compatible_prints) so references to a
@@ -9411,6 +9678,7 @@ void PresetBundle::set_filament_preset(size_t idx, const std::string &name)
         return;
     }
     filament_presets[idx] = Preset::remove_suffix_modified(name);
+    normalize_fibreseek_material_mapping(*this);
 }
 
 void PresetBundle::set_default_suppressed(bool default_suppressed)
@@ -9789,7 +10057,7 @@ bool PresetBundle::load_vendor_cache(const std::string& cache_path, const std::s
 }
 
 bool PresetBundle::install_vendor_cache(const std::string& cache_path, const std::string& vendor_name, VendorCacheData&& data,
-                                        const PresetBundle* base_bundle)
+                                        const PresetBundle* base_bundle, const LocalVendorEntries* local)
 {
     // What this bundle had counted before the cache was tried. The caller
     // measures its own parse against this same baseline, so a rejection must
@@ -9805,7 +10073,7 @@ bool PresetBundle::install_vendor_cache(const std::string& cache_path, const std
         // Stays empty, since the entries were substituted when they were parsed.
         PresetsConfigSubstitutions substitutions;
         install_vendor(boost::filesystem::path(cache_path).parent_path().string(), vendor_name, base_bundle,
-                       LoadConfigBundleAttribute::LoadSystem, data, nullptr, true, substitutions);
+                       LoadConfigBundleAttribute::LoadSystem, data, nullptr, true, substitutions, local);
         return true;
     } catch (const std::exception& e) {
         // A cancellation of the caller's task group stops the install without

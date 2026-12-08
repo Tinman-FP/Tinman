@@ -113,6 +113,9 @@ public:
 	Http& header(std::string name, const std::string &value);
 	// Clears all custom headers and restores default implicit headers.
 	Http& headers_reset();
+	// Like headers_reset(), but leaves out the global extra headers too, for requests that
+	// must not carry them.
+	Http& headers_clear();
 	// Removes a header field.
 	Http& remove_header(std::string name);
 	// Authorization by HTTP digest, based on RFC2617.
@@ -126,6 +129,9 @@ public:
 	// Enables TLS certificate verification (peer + hostname). Off by default in the
 	// shared client for compatibility with self-signed print hosts; opt in for any
 	// request carrying authentication credentials or sensitive user data.
+	// Follow HTTP redirects (the default). When off, a 3xx reply calls neither
+	// on_complete nor on_error.
+	Http& follow_redirects(bool enable);
 	Http& tls_verify(bool enable);
 
 	Http& form_clear();

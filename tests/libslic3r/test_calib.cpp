@@ -1,23 +1,39 @@
 #include <catch2/catch_all.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <iterator>
 #include "libslic3r/CustomGCode.hpp"
 #include <sstream>
 #include <string>
 #include <limits>
+#include <map>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "libslic3r/calib.hpp"
+#include "libslic3r/libslic3r.h"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ObjectID.hpp"
+#include "libslic3r/Config.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Flow.hpp"
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 
 using namespace Slic3r;
 
@@ -245,6 +261,7 @@ struct PaPatternProbe : public CalibPressureAdvancePattern
     using CalibPressureAdvancePattern::CalibPressureAdvancePattern;
     using CalibPressureAdvancePattern::line_width;
     using CalibPressureAdvancePattern::line_width_first_layer;
+    using CalibPressureAdvancePattern::number_spacing;
 };
 
 } // namespace
@@ -333,4 +350,573 @@ TEST_CASE("PA pattern resets the extruder after the final layer in absolute E mo
 
     REQUIRE(state.max_e > 1.);
     REQUIRE_THAT(state.final_e, Catch::Matchers::WithinAbs(0., 1e-9));
+}
+
+TEST_CASE("Retraction tower bands are 1 mm whatever rounding the layer tops carry", "[Calib][Regression]")
+{
+    // A 0 to 2 mm test in 0.1 mm steps, cut like Plater::calib_retraction: a 0.4 mm base, then 21 bands of 1 mm.
+    for (const double layer_height : {0.2, 0.1, 0.05}) {
+        CAPTURE(layer_height);
+        const int           layers_per_mm = int(std::lround(1. / layer_height));
+        std::map<long, int> layers_per_band; // length in 0.1 mm -> layers
+        // A running sum of layer heights, as the slicer builds print_z.
+        for (double z = layer_height; z < 21.4 + 1e-6; z += layer_height)
+            ++layers_per_band[std::lround(retraction_tower_length(0., 0.1, z, layer_height) * 10.)];
+
+        REQUIRE(layers_per_band.size() == 21);
+        CHECK(layers_per_band.begin()->second == int(std::lround(0.4 / layer_height)) + layers_per_mm);
+        for (auto band = std::next(layers_per_band.begin()); band != layers_per_band.end(); ++band) {
+            CAPTURE(band->first);
+            CHECK(band->second == layers_per_mm);
+        }
+        // The top layer never passes the requested end.
+        CHECK(layers_per_band.rbegin()->first == 20);
+    }
+    // A layer top a hair either side of a boundary stays in the band it closes.
+    for (const double top : {1.4, 2.4, 9.4})
+        CHECK(retraction_tower_length(0., 0.1, top - 1e-9, 0.2) == retraction_tower_length(0., 0.1, top + 1e-9, 0.2));
+}
+
+TEST_CASE("A calibration keeps a wider outer brim from the print profile", "[Calib][Regression]")
+{
+    DynamicPrintConfig config;
+    const auto with_brim = [&config](BrimType type, double width) -> const DynamicPrintConfig & {
+        config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(type));
+        config.set_key_value("brim_width", new ConfigOptionFloat(width));
+        return config;
+    };
+    const auto check = [](const CalibrationBrim &brim, BrimType type, double width) {
+        CHECK(int(brim.type) == int(type));
+        CHECK(brim.width == width);
+    };
+    // The CORE One L cases: a 30 mm outer brim for PMMA stays a 30 mm outer brim on the temperature tower,
+    // and replaces the PA tower's 6 mm ears.
+    check(calibration_brim(btOuterOnly, 5., with_brim(btOuterOnly, 30.)), btOuterOnly, 30.);
+    check(calibration_brim(btEar, 6., with_brim(btOuterOnly, 30.)), btOuterOnly, 30.);
+    // The Qidi case: an outer and inner brim replaces ears too.
+    check(calibration_brim(btEar, 6., with_brim(btOuterAndInner, 25.)), btOuterAndInner, 25.);
+    check(calibration_brim(btOuterOnly, 5., with_brim(btOuterAndInner, 12.)), btOuterAndInner, 12.);
+    // A calibration's own inner brim stays when the profile's is outer only.
+    check(calibration_brim(btOuterAndInner, 5., with_brim(btOuterOnly, 30.)), btOuterAndInner, 30.);
+    // Ears and leading edge only widen the calibration's own brim.
+    check(calibration_brim(btEar, 6., with_brim(btEar, 10.)), btEar, 10.);
+    check(calibration_brim(btOuterOnly, 3., with_brim(btLeadingEdgeOnly, 8.)), btOuterOnly, 8.);
+    check(calibration_brim(btOuterOnly, 5., with_brim(btEar, 10.)), btOuterOnly, 10.);
+    // A narrower or equal profile brim never changes the calibration's own.
+    check(calibration_brim(btEar, 6., with_brim(btOuterOnly, 2.)), btEar, 6.);
+    check(calibration_brim(btEar, 6., with_brim(btOuterOnly, 6.)), btEar, 6.);
+    // Types whose brim_width is not an outer brim keep the calibration's brim.
+    for (const BrimType type : {btNoBrim, btAutoBrim, btPainted, btInnerOnly}) {
+        CAPTURE(int(type));
+        check(calibration_brim(btEar, 6., with_brim(type, 30.)), btEar, 6.);
+    }
+    check(calibration_brim(btOuterOnly, 5., DynamicPrintConfig()), btOuterOnly, 5.);
+}
+
+TEST_CASE("Tuning Guide tests load the guide's models onto the bed", "[Calib][TuningGuide][Regression]")
+{
+    const std::string  resources = std::string(PROFILES_DIR) + "/..";
+    const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(250., 220.)); // the smallest bed the guide's runs used
+    struct Expected { TuningGuideTest test; size_t parts; Vec3d size; };
+    const Expected expected[] = {
+        {TuningGuideTest::Benchy, 1, {60., 31., 48.}},
+        {TuningGuideTest::FirstLayer, 5, {40., 40., 0.8}},
+        {TuningGuideTest::BondCheck, 1, {50., 5.39, 45.}},
+        {TuningGuideTest::Cooling, 1, {100., 90., 20.8}},
+        {TuningGuideTest::Dimensional, 1, {227., 126., 6.}},
+        {TuningGuideTest::Seams, 1, {120., 75., 15.}},
+        {TuningGuideTest::TopSurface, 2, {145., 25.98, 4.}},
+        {TuningGuideTest::VAL01, 1, {70., 132., 38.}}, // its pieces spread along Y
+    };
+    for (const Expected &test : expected) {
+        const std::vector<TuningGuidePart> parts = tuning_guide_parts(test.test, bed);
+        REQUIRE(parts.size() == test.parts);
+        for (const TuningGuidePart &part : parts) {
+            CAPTURE(part.file, part.name);
+            Model model = Model::read_from_file(resources + "/" + part.file);
+            REQUIRE(model.objects.size() == 1);
+            const Vec3d size = model.objects.front()->mesh().bounding_box().size();
+            CHECK_THAT(size.x(), Catch::Matchers::WithinAbs(test.size.x(), 0.05));
+            CHECK_THAT(size.y(), Catch::Matchers::WithinAbs(test.size.y(), 0.05));
+            CHECK_THAT(size.z(), Catch::Matchers::WithinAbs(test.size.z(), 0.05));
+            // The whole part lands on the bed.
+            CHECK(part.center.x() - size.x() / 2. >= bed.min.x());
+            CHECK(part.center.x() + size.x() / 2. <= bed.max.x());
+            CHECK(part.center.y() - size.y() / 2. >= bed.min.y());
+            CHECK(part.center.y() + size.y() / 2. <= bed.max.y());
+        }
+    }
+}
+
+TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[Calib][TuningGuide][Regression]")
+{
+    const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(300., 300.));
+    // Like every calibration object, each part prints without support even when the profile turns it on.
+    // Returns the settings a part sets besides that.
+    const auto own_keys = [](const TuningGuidePart &part) {
+        CAPTURE(part.name);
+        REQUIRE(part.settings.has("enable_support"));
+        CHECK_FALSE(part.settings.opt_bool("enable_support"));
+        t_config_option_keys keys = part.settings.keys();
+        keys.erase(std::find(keys.begin(), keys.end(), "enable_support"));
+        return keys;
+    };
+    for (const TuningGuideTest test : {TuningGuideTest::Benchy, TuningGuideTest::FirstLayer, TuningGuideTest::BondCheck,
+                                       TuningGuideTest::Cooling, TuningGuideTest::Dimensional, TuningGuideTest::Seams,
+                                       TuningGuideTest::VAL01}) {
+        CAPTURE(int(test));
+        for (const TuningGuidePart &part : tuning_guide_parts(test, bed))
+            CHECK(own_keys(part).empty());
+    }
+    // The full-bed first layer reaches close to the edges, where a brim would run off the bed.
+    const std::vector<TuningGuidePart> full_bed = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed);
+    REQUIRE(full_bed.size() == 1);
+    CHECK(own_keys(full_bed[0]) == t_config_option_keys{"brim_type"});
+    CHECK(full_bed[0].settings.opt_enum<BrimType>("brim_type") == btNoBrim);
+    // The top-surface A/B differs only in the top-surface path.
+    const std::vector<TuningGuidePart> top = tuning_guide_parts(TuningGuideTest::TopSurface, bed);
+    REQUIRE(top.size() == 2);
+    CHECK(own_keys(top[0]) == t_config_option_keys{"top_surface_pattern"});
+    CHECK(own_keys(top[1]) == t_config_option_keys{"top_surface_pattern"});
+    CHECK(top[0].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonicLine);
+    CHECK(top[1].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonic);
+    CHECK(top[0].center.y() > top[1].center.y()); // A is the back row
+}
+
+TEST_CASE("VAL01's pieces stand far enough apart for a wide brim", "[Calib][TuningGuide][Regression]")
+{
+    // In the guide's layout the pins stood 8 mm from the coupon plate, so a 30 mm brim filled the plate's
+    // 8 mm holes and the bracket's M5 holes (CORE One L report, 2026-11-25).
+    const std::string resources = std::string(PROFILES_DIR) + "/..";
+    Model model = Model::read_from_file(resources + "/calib/tuning_guide/val01_v2.stl");
+    REQUIRE(model.objects.size() == 1);
+    std::vector<BoundingBoxf3> pieces;
+    for (const TriangleMesh &piece : model.objects.front()->mesh().split())
+        pieces.push_back(piece.bounding_box());
+    REQUIRE(pieces.size() == 6); // bracket, coupon plate and four pins
+    double closest = std::numeric_limits<double>::max();
+    for (size_t i = 0; i < pieces.size(); ++i)
+        for (size_t j = i + 1; j < pieces.size(); ++j) {
+            // Pieces side by side in X (the pins) overlap in Y; the gap that matters is the one along Y.
+            const double gap = std::max(pieces[i].min.y() - pieces[j].max.y(), pieces[j].min.y() - pieces[i].max.y());
+            if (gap > 0.)
+                closest = std::min(closest, gap);
+        }
+    CHECK(closest >= 30.);
+}
+
+TEST_CASE("The first-layer check spreads its squares across the bed", "[Calib][TuningGuide][Regression]")
+{
+    // On a 180 mm bed there is just room for the four corner squares beside the centre one.
+    const BoundingBoxf small_bed(Vec2d(0., 0.), Vec2d(180., 180.));
+    const std::vector<TuningGuidePart> squares = tuning_guide_parts(TuningGuideTest::FirstLayer, small_bed);
+    REQUIRE(squares.size() == 5);
+    CHECK(squares[0].center.isApprox(Vec2d(90., 90.)));
+    for (size_t i = 0; i < squares.size(); ++i) {
+        CAPTURE(squares[i].name);
+        CHECK(squares[i].center.x() - 20. >= small_bed.min.x() + (i ? 20. : 0.) - EPSILON);
+        CHECK(squares[i].center.y() + 20. <= small_bed.max.y() - (i ? 20. : 0.) + EPSILON);
+        for (size_t j = i + 1; j < squares.size(); ++j) {
+            const Vec2d apart = (squares[i].center - squares[j].center).cwiseAbs();
+            CHECK(std::max(apart.x(), apart.y()) >= 45.); // never overlapping, and at least 5 mm apart
+        }
+    }
+    // A bed too small for the corners gets the centre square only.
+    const std::vector<TuningGuidePart> tiny = tuning_guide_parts(TuningGuideTest::FirstLayer, BoundingBoxf(Vec2d(0., 0.), Vec2d(160., 200.)));
+    REQUIRE(tiny.size() == 1);
+    CHECK(tiny[0].center.isApprox(Vec2d(80., 100.)));
+}
+
+TEST_CASE("The full-bed first layer covers 95 % of the bed in one layer", "[Calib][TuningGuide][Regression]")
+{
+    // The Snapmaker U1's printable area, where the U1 chat first printed this test (2026-12-01).
+    const BoundingBoxf     bed(Vec2d(0.5, 1.), Vec2d(270.5, 271.));
+    FullBedFirstLayerSetup setup;
+    setup.first_layer_height = 0.25;
+    const auto placed = [&bed, &setup]() {
+        const std::vector<TuningGuidePart> parts = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed, setup);
+        REQUIRE(parts.size() == 1);
+        const TuningGuidePart &slab = parts.front();
+        CHECK(slab.file == "calib/tuning_guide/first_layer_square.stl");
+        CHECK(slab.size.z() == Catch::Approx(setup.first_layer_height)); // one layer
+        const Vec2d half = slab.size.head<2>() / 2.;
+        return BoundingBoxf(slab.center - half, slab.center + half);
+    };
+    const BoundingBoxf slab = placed();
+    CHECK(slab.size().x() * slab.size().y() == Catch::Approx(0.95 * 270. * 270.));
+    // 1 mm from the back and right edges; the spare room is at the front and left, clear of the U1's prime line at Y 3.
+    CHECK(slab.max.x() == Catch::Approx(269.5));
+    CHECK(slab.max.y() == Catch::Approx(270.));
+    CHECK(slab.min.x() > bed.min.x() + 5.);
+    CHECK(slab.min.y() > 3. + 3.);
+
+    SECTION("a skirt keeps its distance from every edge") {
+        setup.edge_clearance = 6.;
+        const BoundingBoxf skirted = placed();
+        CHECK(skirted.min.x() >= bed.min.x() + 6. - EPSILON);
+        CHECK(skirted.min.y() >= bed.min.y() + 6. - EPSILON);
+        CHECK(skirted.max.x() == Catch::Approx(bed.max.x() - 6.));
+        CHECK(skirted.max.y() == Catch::Approx(bed.max.y() - 6.));
+    }
+    SECTION("an excluded corner is cut off on the side that keeps more of the slab") {
+        // 18 x 28 mm at the front left, as on Bambu Lab printers.
+        setup.excluded = {BoundingBoxf(Vec2d(0.5, 1.), Vec2d(18.5, 29.))};
+        const BoundingBoxf cut = placed();
+        CHECK(cut.min.x() == Catch::Approx(18.5 + 1.)); // a narrower slab keeps more than a shorter one
+        CHECK(cut.min.y() == Catch::Approx(slab.min.y()));
+        CHECK(cut.max == slab.max);
+    }
+    SECTION("an excluded area elsewhere on the bed changes nothing") {
+        setup.excluded = {BoundingBoxf(Vec2d(0.5, 1.), Vec2d(3., 4.)), BoundingBoxf()};
+        CHECK(placed().min == slab.min);
+    }
+    SECTION("the loaded square takes the slab's size") {
+        const TuningGuidePart part  = tuning_guide_parts(TuningGuideTest::FullBedFirstLayer, bed, setup).front();
+        Model                 model = Model::read_from_file(std::string(PROFILES_DIR) + "/../" + part.file);
+        REQUIRE(model.objects.size() == 1);
+        ModelObject &object = *model.objects.front();
+        object.add_instance();
+        const ModelVolume &volume    = *object.volumes.front();
+        const ObjectID     loaded_id = volume.id();
+        resize_tuning_guide_part(object, part);
+        const BoundingBoxf3 box = object.instance_bounding_box(0);
+        CHECK_THAT(box.size().x(), Catch::Matchers::WithinAbs(part.size.x(), 0.01));
+        CHECK_THAT(box.size().y(), Catch::Matchers::WithinAbs(part.size.y(), 0.01));
+        CHECK_THAT(box.size().z(), Catch::Matchers::WithinAbs(0.25, 0.001));
+        CHECK_THAT(box.min.z(), Catch::Matchers::WithinAbs(0., 0.001)); // on the bed
+        // The plate redraws a volume only when its id is new. Before, it kept showing the loaded 40 mm square.
+        CHECK(volume.id() != loaded_id);
+        CHECK_THAT(volume.get_convex_hull().bounding_box().size().x(), Catch::Matchers::WithinAbs(part.size.x(), 0.01));
+    }
+}
+
+TEST_CASE("PA pattern role tags follow its printer, not the last slice", "[Calib][Regression]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    Model              model;
+    model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+
+    struct FlagGuard
+    {
+        bool saved = GCodeProcessor::s_IsBBLPrinter;
+        ~FlagGuard() { GCodeProcessor::s_IsBBLPrinter = saved; }
+    } guard;
+
+    for (const bool is_bbl : {false, true}) {
+        CAPTURE(is_bbl);
+        // The GUI makes the pattern before a slice sets the flag, so the flag may still describe another printer.
+        GCodeProcessor::s_IsBBLPrinter = !is_bbl;
+        CalibPressureAdvancePattern pattern(params, config, is_bbl, *model.objects.front(), Vec3d(0, 0, 0));
+        const CustomGCode::Info     info = pattern.generate_custom_gcodes(config, is_bbl, *model.objects.front(), Vec3d(0, 0, 0));
+
+        std::string gcode;
+        for (const CustomGCode::Item &item : info.gcodes)
+            gcode += item.extra;
+
+        CHECK(gcode.find(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Role, is_bbl) + "Outer wall") != std::string::npos);
+        CHECK(gcode.find(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Role, !is_bbl)) == std::string::npos);
+    }
+}
+
+TEST_CASE("PA pattern speeds stay within the max volumetric speed of the filament it prints with", "[Calib][Regression]")
+{
+    // The INDX case: PC-PBT at 17 mm³/s, with 250 and 300 mm/s set for the pattern's 0.45 mm lines of 0.2 mm layers.
+    const double mm3_per_mm = Flow(0.45f, 0.2f, 0.4f).mm3_per_mm();
+    const double cap        = std::floor(17. / mm3_per_mm);
+    CHECK(cap_speed_at_max_volumetric_speed(250., mm3_per_mm, 17.) == cap);
+    CHECK(cap_speed_at_max_volumetric_speed(300., mm3_per_mm, 17.) == cap);
+    CHECK(cap * mm3_per_mm <= 17.);
+    CHECK(cap_speed_at_max_volumetric_speed(150., mm3_per_mm, 17.) == 150.); // a slower speed stays
+    CHECK(cap_speed_at_max_volumetric_speed(300., mm3_per_mm, 0.) == 300.);  // no limit set
+
+    // The object's own filament sets the limit, not the first filament.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        {"line_width", "0.45"},
+        {"layer_height", "0.2"},
+        {"outer_wall_speed", "300"},
+        {"filament_max_volumetric_speed", "40,17"},
+    });
+    Model        model;
+    ModelObject *object = model.add_object("cube", "", make_cube(20, 20, 20));
+    object->add_instance();
+
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+
+    for (const int extruder : {1, 2}) {
+        CAPTURE(extruder);
+        object->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+        CalibPressureAdvancePattern pattern(params, config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        const CustomGCode::Info     info = pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        std::string gcode;
+        for (const CustomGCode::Item &item : info.gcodes)
+            gcode += item.extra;
+
+        const double printed = extruder == 1 ? 300. : cap;
+        CHECK(pattern.requested_speed_perimeter() == 300.);
+        CHECK(pattern.speed_perimeter() == printed);
+        CHECK(gcode.find("F" + std::to_string(int(printed * 60))) != std::string::npos);
+        if (extruder == 2)
+            CHECK(gcode.find("F18000") == std::string::npos);
+    }
+}
+
+namespace {
+
+// The numbers a PA pattern draws, one box round the extrusions of each, from the first glyph to the next layer's pattern.
+// Numbers go left to right, and each starts clear of the one before.
+std::vector<BoundingBoxf> pa_pattern_numbers(const std::string &gcode)
+{
+    std::vector<BoundingBoxf> numbers;
+    std::istringstream        lines(gcode);
+    std::string               line;
+    Vec2d                     pos       = Vec2d::Zero();
+    bool                      in_glyphs = false;
+    while (std::getline(lines, line)) {
+        if (line.find("Glyph:") != std::string::npos)
+            in_glyphs = true;
+        else if (line.find("Move to starting point") != std::string::npos)
+            in_glyphs = false;
+        std::istringstream words(line.substr(0, line.find(';')));
+        std::string        word;
+        if (!(words >> word) || word != "G1")
+            continue;
+        Vec2d  next = pos;
+        double e    = 0.;
+        while (words >> word) {
+            if (word[0] == 'X')
+                next.x() = std::stod(word.substr(1));
+            else if (word[0] == 'Y')
+                next.y() = std::stod(word.substr(1));
+            else if (word[0] == 'E')
+                e = std::stod(word.substr(1));
+        }
+        if (in_glyphs && e > 0. && next != pos) {
+            if (numbers.empty() || std::min(pos.x(), next.x()) > numbers.back().max.x() + EPSILON)
+                numbers.emplace_back();
+            numbers.back().merge(pos);
+            numbers.back().merge(next);
+        }
+        pos = next;
+    }
+    return numbers;
+}
+
+// A PA pattern's settings: first-layer lines of 140 % and first layers as high as the others, as the pattern sets up.
+DynamicPrintConfig pa_pattern_config(double nozzle, double line_width_percent, double layer_height, int walls)
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats({nozzle}));
+    config.set_key_value("line_width", new ConfigOptionFloatOrPercent(line_width_percent, true));
+    config.set_key_value("initial_layer_line_width", new ConfigOptionFloatOrPercent(140., true));
+    config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
+    config.set_key_value("wall_loops", new ConfigOptionInt(walls));
+    config.set_key_value("use_relative_e_distances", new ConfigOptionBool(true));
+    config.set_key_value("gcode_comments", new ConfigOptionBool(true)); // the glyphs' comments mark where they start
+    return config;
+}
+
+Calib_Params pa_pattern_params()
+{
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.06;
+    params.step  = 0.005; // 13 patterns
+    return params;
+}
+
+Model flow_coupons(const std::string &file)
+{
+    return Model::read_from_file(std::string(PROFILES_DIR) + "/../calib/filament_flow/" + file, nullptr, nullptr, LoadStrategy::LoadModel);
+}
+
+ModelObject *find_object(Model &model, const std::string &name)
+{
+    const auto it = std::find_if(model.objects.begin(), model.objects.end(), [&name](const ModelObject *o) { return o->name == name; });
+    return it == model.objects.end() ? nullptr : *it;
+}
+
+} // namespace
+
+TEST_CASE("PA pattern sizes below a 0.6 mm nozzle stay as they were", "[Calib][Regression]")
+{
+    // The pattern's size on main (129b0df9f3), before its numbers could grow, at the K2 report's speed and acceleration.
+    struct Case { double nozzle, line_width, layer_height; int walls; double size_x, size_y; };
+    const Case cases[] = {{0.4, 112.5, 0.2, 3, 69.72673757, 55.98640687}, {0.4, 105., 0.2, 5, 84.19701892, 55.98640687},
+                          {0.4, 125., 0.2, 1, 53.29028307, 55.98640687}, {0.5, 112.5, 0.25, 3, 75.60512111, 56.12640687}};
+    for (const Case &test : cases) {
+        CAPTURE(test.nozzle, test.line_width, test.walls);
+        DynamicPrintConfig config = pa_pattern_config(test.nozzle, test.line_width, test.layer_height, test.walls);
+        config.set_deserialize_strict({{"outer_wall_speed", "82"}, {"outer_wall_acceleration", "3600"}});
+        Model model;
+        model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+        const Calib_Params params = pa_pattern_params();
+        PaPatternProbe     pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d::Zero());
+        CHECK(pattern.glyph_scale() == 1.);
+        CHECK(pattern.number_spacing() == 3.);
+        CHECK_THAT(pattern.print_size_x(), Catch::Matchers::WithinAbs(test.size_x, 1e-6));
+        CHECK_THAT(pattern.print_size_y(), Catch::Matchers::WithinAbs(test.size_y, 1e-6));
+    }
+}
+
+TEST_CASE("PA pattern numbers grow with the lines from a 0.6 mm nozzle and stay on their tab", "[Calib][Regression]")
+{
+    // Lines of 112.5 % and layers of half the nozzle, as the pattern sets up. A 0.8 mm nozzle's numbers would grow to 2,
+    // but every other pattern leaves room for 1.9; with one wall there is no room to grow at all.
+    struct Case { double nozzle; int walls; double scale; };
+    const Case cases[] = {{0.4, 3, 1.}, {0.5, 3, 1.}, {0.6, 3, 1.5}, {0.8, 3, 1.9011}, {0.6, 1, 1.}};
+    for (const Case &test : cases) {
+        CAPTURE(test.nozzle, test.walls);
+        const DynamicPrintConfig config = pa_pattern_config(test.nozzle, 112.5, test.nozzle / 2, test.walls);
+        Model                    model;
+        model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+        const Calib_Params params = pa_pattern_params();
+
+        PaPatternProbe          pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d::Zero());
+        const CustomGCode::Info info = pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *model.objects.front(),
+                                                                      Vec3d::Zero());
+        CHECK_THAT(pattern.glyph_scale(), Catch::Matchers::WithinAbs(test.scale, 0.001));
+        if (test.scale == 1.)
+            CHECK(pattern.number_spacing() == 3.); // exactly as drawn before
+        else
+            CHECK_THAT(pattern.number_spacing(), Catch::Matchers::WithinAbs(3. * test.scale, 0.003));
+
+        std::string gcode;
+        for (const CustomGCode::Item &item : info.gcodes)
+            gcode += item.extra;
+        const std::vector<BoundingBoxf> numbers = pa_pattern_numbers(gcode);
+        REQUIRE(numbers.size() == 9); // the PA of every other one of the 13 patterns, the flow and the acceleration
+        const double width     = pattern.line_width();
+        const double tab_start = pattern.get_start_offset().x();
+        const double tab_end   = tab_start + pattern.print_size_x();
+        for (size_t i = 0; i < numbers.size(); ++i) {
+            CAPTURE(i);
+            // The digits fill a box twice their segment long, across the pattern.
+            CHECK_THAT(numbers[i].size().x(), Catch::Matchers::WithinAbs(4. * pattern.glyph_scale(), 0.01));
+            // The last number, the acceleration, ran off the end of its tab from a 0.6 mm nozzle (OrcaSlicer #14456).
+            CHECK(numbers[i].max.x() + width / 2 <= tab_end + EPSILON);
+            // With one wall the first number has always started about half a line before the tab, the same at 0.4 mm.
+            if (test.walls > 1)
+                CHECK(numbers[i].min.x() - width / 2 >= tab_start - EPSILON);
+            // Neighbouring numbers stay a digit's gap apart, as the digits of a number do (G-code keeps 3 decimals).
+            if (i > 0 && test.scale > 1.)
+                CHECK(numbers[i].min.x() - numbers[i - 1].max.x() - width >= pattern.glyph_scale() - 0.002);
+        }
+    }
+}
+
+TEST_CASE("Flow coupon labels are engraved again in segment digits from a 0.6 mm nozzle", "[Calib][Regression]")
+{
+    CHECK(flow_coupon_label("flowrate_m0.025") == "-.025");
+    CHECK(flow_coupon_label("flowrate_0.01") == ".01");
+    CHECK(flow_coupon_label("flowrate_0") == "0");
+    CHECK(flow_coupon_label("flowrate_10") == "10");
+    CHECK(flow_coupon_label("flowrate_m5") == "-5");
+    CHECK(flow_coupon_label("flowrate_").empty());
+    CHECK(flow_coupon_label("cube").empty());
+
+    // Below a 0.6 mm nozzle the engraved labels stay; from there, strokes of 1.5 nozzle diameters in the coupon's own
+    // millimetres, which a nozzle over 0.72 mm scales up.
+    CHECK(flow_coupon_label_stroke(0.4, 1.) == 0.);
+    CHECK(flow_coupon_label_stroke(0.5, 1.) == 0.);
+    CHECK_THAT(flow_coupon_label_stroke(0.6, 1.), Catch::Matchers::WithinAbs(0.9, 1e-9));
+    CHECK_THAT(flow_coupon_label_stroke(0.8, 0.8 / 0.6), Catch::Matchers::WithinAbs(0.9, 1e-9));
+
+    SECTION("segment digits keep strokes and gaps a stroke wide")
+    {
+        const double     stroke = 0.9;
+        const ExPolygons label  = segment_digits("-.025", stroke);
+        REQUIRE(label.size() == 5);
+        const BoundingBox box = get_extents(label);
+        CHECK_THAT(unscale<double>(box.size().x()), Catch::Matchers::WithinAbs(18. * stroke, 1e-6));
+        CHECK_THAT(unscale<double>(box.size().y()), Catch::Matchers::WithinAbs(7. * stroke, 1e-6));
+        CHECK(box.center() == Point(0, 0));
+        const float almost_half = float(scale_(0.49 * stroke));
+        CHECK(shrink_ex(label, almost_half).size() == 5);  // no stroke thinner than a stroke
+        const ExPolygons grown = union_ex(expand(label, almost_half));
+        CHECK(grown.size() == 5);                          // no gap narrower
+        CHECK(std::count_if(grown.begin(), grown.end(), [](const ExPolygon &e) { return e.holes.size() == 1; }) == 1); // the 0's
+        CHECK(segment_digits("1e-3", stroke).empty());
+    }
+
+    SECTION("each coupon's label is engraved again as deep, and the rest of the coupon stays")
+    {
+        for (const char *file : {"Orca-LinearFlow.3mf", "Orca-LinearFlow_fine.3mf", "flowrate-test-pass1.3mf", "flowrate-test-pass2.3mf"}) {
+            Model model = flow_coupons(file);
+            REQUIRE(!model.objects.empty());
+            for (ModelObject *coupon : model.objects) {
+                CAPTURE(file, coupon->name);
+                const indexed_triangle_set before    = coupon->volumes.front()->mesh().its;
+                const ObjectID             loaded_id = coupon->volumes.front()->id();
+                // Every label fits its tab at the strokes of a 0.6 mm nozzle, the longest ("-.025") too.
+                CHECK(engrave_flow_coupon_label(*coupon, 0.9, 0.72) == 0.9);
+                const indexed_triangle_set &after = coupon->volumes.front()->mesh().its;
+                CHECK(coupon->volumes.front()->id() != loaded_id); // the 3D scene draws the new mesh
+                CHECK(its_num_open_edges(after) == 0);
+                const BoundingBoxf3 box = bounding_box(before);
+                CHECK(bounding_box(after).min == box.min);
+                CHECK(bounding_box(after).max == box.max);
+
+                // Under the engraving and above the tab the coupon slices as before; through the engraving, the tab
+                // shows the new label.
+                const float                   z0 = float(box.min.z());
+                const std::vector<float>      zs{z0 + 0.1f, z0 + 0.3f, z0 + 1.f};
+                const std::vector<ExPolygons> old_slices = slice_mesh_ex(before, zs), new_slices = slice_mesh_ex(after, zs);
+                CHECK_THAT(area(new_slices[0]), Catch::Matchers::WithinRel(area(old_slices[0]), 1e-6));
+                CHECK_THAT(area(new_slices[2]), Catch::Matchers::WithinRel(area(old_slices[2]), 1e-6));
+                const double new_label = area(new_slices[0]) - area(new_slices[1]);
+                const double old_label = area(old_slices[0]) - area(old_slices[1]);
+                CHECK_THAT(new_label, Catch::Matchers::WithinRel(area(segment_digits(flow_coupon_label(coupon->name), 0.9)), 0.01));
+                // One level deep, as before: 0.2 mm in the coupon's own millimetres.
+                CHECK_THAT(its_volume(before) - its_volume(after),
+                           Catch::Matchers::WithinRel((new_label - old_label) * SCALING_FACTOR * SCALING_FACTOR * 0.2, 0.01));
+            }
+        }
+    }
+
+    SECTION("a label too long for its tab gets narrower strokes, but none narrower than the lines")
+    {
+        Model        model  = flow_coupons("Orca-LinearFlow_fine.3mf");
+        ModelObject *coupon = find_object(model, "flowrate_m0.025"); // the longest label: 18 strokes and a stroke each side
+        REQUIRE(coupon != nullptr);
+        const ObjectID loaded_id = coupon->volumes.front()->id();
+        CHECK(engrave_flow_coupon_label(*coupon, 1.5, 1.4) == 0.); // fits in neither
+        CHECK(coupon->volumes.front()->id() == loaded_id);
+        const double stroke = engrave_flow_coupon_label(*coupon, 1.2, 0.9);
+        CHECK(stroke >= 0.9);
+        CHECK(stroke < 1.2);
+        CHECK(coupon->volumes.front()->id() != loaded_id);
+    }
+
+    SECTION("a painted coupon stays as it is: its painting belongs to the faces it has")
+    {
+        Model        model  = flow_coupons("Orca-LinearFlow.3mf");
+        ModelObject *coupon = model.objects.front();
+        coupon->volumes.front()->seam_facets.set_triangle_from_string(0, "4");
+        REQUIRE(coupon->volumes.front()->is_any_painted());
+        const ObjectID loaded_id = coupon->volumes.front()->id();
+        CHECK(engrave_flow_coupon_label(*coupon, 0.9, 0.72) == 0.);
+        CHECK(coupon->volumes.front()->id() == loaded_id);
+    }
+
+    SECTION("a model of any other shape stays as it is")
+    {
+        Model          model;
+        ModelObject   *cube      = model.add_object("flowrate_0", "", make_cube(20, 20, 20));
+        const ObjectID loaded_id = cube->volumes.front()->id();
+        CHECK(engrave_flow_coupon_label(*cube, 0.9, 0.72) == 0.);
+        CHECK(cube->volumes.front()->id() == loaded_id);
+    }
 }

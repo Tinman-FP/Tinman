@@ -264,6 +264,9 @@ public:
     // throws std::runtime_exception on error,
     // throws CanceledException through print->throw_if_canceled().
     void            do_export(Print* print, const char* path, GCodeProcessorResult* result = nullptr, ThumbnailsGeneratorCallback thumbnail_cb = nullptr);
+    // Whether do_export() started psGCodeExport. It does not when an earlier export finished the step: a
+    // repeat export to another path writes the G-code outside the step, where no step warning can be added.
+    bool            export_step_started() const { return m_export_step_started; }
     void            export_layer_filaments(GCodeProcessorResult* result);
     //BBS: set offset for gcode writer
     void set_gcode_offset(double x, double y) { m_writer.set_xy_offset(x, y); m_processor.set_xy_offset(x, y);}
@@ -330,6 +333,9 @@ public:
 
     // append full config to the given string
     static void append_full_config(const Print& print, std::string& str);
+    // Tinman: append the settings objects, parts, modifiers and layer ranges override, as a
+    // comment-only section (nothing when none differs from the global config)
+    static void append_object_overrides(const Print& print, std::string& str);
 
     // Per-filament config-slot resolvers for the current layer (m_cur_layer_idx): the filament
     // resolver keys filament-indexed arrays, the nozzle resolver keys (extruder x volume-type)
@@ -667,6 +673,9 @@ protected:
     std::string     extrude_support(const ExtrusionEntityCollection& support_fills, const ExtrusionRole support_extrusion_role);
 
     bool            m_tinman_native_fiber_planner_started { false };
+    // The filament of a plastic-only job on a FibreSeek two-tool printer, printed on the firmware's plastic tool.
+    std::optional<unsigned int> m_tinman_fiberseek_plastic_filament;
+    bool            m_export_step_started { false };
 
     // Farthest-point timelapse: find the extrusion point farthest from camera (0,0)
     void compute_farthest_point(const std::vector<LayerToPrint> &layers, int most_used_extruder,

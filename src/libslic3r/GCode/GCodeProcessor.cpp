@@ -3,6 +3,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/Exception.hpp"
+#include "libslic3r/FibreSeekMaterials.hpp"
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/CommonDefs.hpp"
@@ -112,12 +113,6 @@ static std::string_view trim_ascii_whitespace(const std::string_view value)
     return value.substr(start, end - start);
 }
 
-static bool orcaslicer_codex_config_bool_option(const Slic3r::DynamicPrintConfig& config, const char *key)
-{
-    const Slic3r::ConfigOptionBool *option = config.option<Slic3r::ConfigOptionBool>(key);
-    return option != nullptr && option->value;
-}
-
 static float orcaslicer_codex_config_float_option(const Slic3r::DynamicPrintConfig& config, const char *key, float fallback)
 {
     const Slic3r::ConfigOptionFloat *option = config.option<Slic3r::ConfigOptionFloat>(key);
@@ -134,18 +129,16 @@ static std::string orcaslicer_codex_config_string_option(const Slic3r::DynamicPr
     return std::string(trimmed);
 }
 
-static bool orcaslicer_codex_config_nonempty_string_option(const Slic3r::DynamicPrintConfig& config, const char *key)
-{
-    return !orcaslicer_codex_config_string_option(config, key).empty();
-}
-
+// Density (g/cm^3) of the fibre strand from its linear density (g/km) and
+// cross-section area pi*(d/2)^2 (mm^2): (g/km) / (mm^2) / 1000 = g/cm^3.
+// Without strand data the preview shows no fibre mass instead of a guess.
 static float orcaslicer_codex_continuous_fiber_density(float diameter_mm, float linear_density_g_per_km)
 {
     if (diameter_mm <= 1e-6f || linear_density_g_per_km <= 1e-6f)
-        return Slic3r::DEFAULT_FILAMENT_DENSITY;
+        return 0.0f;
 
     const float area_mm2 = static_cast<float>(M_PI) * 0.25f * diameter_mm * diameter_mm;
-    return area_mm2 > 1e-6f ? linear_density_g_per_km / (area_mm2 * 1000.0f) : Slic3r::DEFAULT_FILAMENT_DENSITY;
+    return area_mm2 > 1e-6f ? linear_density_g_per_km / (area_mm2 * 1000.0f) : 0.0f;
 }
 
 static bool parse_arc_support_preview_marker(
@@ -3170,6 +3163,12 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
         int                                object_label_id = obj_iter->first;
         const std::map<int, GCodePosInfo> &path_pos        = obj_iter->second;
         for (auto iter = path_pos.begin(); iter != path_pos.end(); ++iter) {
+            // Tinman: continuous-fibre moves carry the preview filament that
+            // ensure_orcaslicer_codex_continuous_fiber_preview_filament() adds after the real ones. It has
+            // no filament map entry (nor a limit_filament_maps slot), so leave it unchecked; the fibre lies
+            // inside the part's plastic, which is checked under its own filament.
+            if (iter->first < 0 || size_t(iter->first) >= filament_map.size())
+                continue;
             int extruder_id = filament_map[iter->first] - 1;
             // A filament map entry of 0 names no extruder, and the errors below are listed under the
             // filament's extruder, so leave that filament unchecked.
@@ -3704,22 +3703,17 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
             m_result.extruder_colors[i] = "#FF8000";
     }
 
-    const bool continuous_fiber_requested =
-        orcaslicer_codex_config_bool_option(config, "fiber_enabled") ||
-        orcaslicer_codex_config_bool_option(config, "fiber_generate_perimeters") ||
-        orcaslicer_codex_config_bool_option(config, "fiber_generate_infill") ||
-        orcaslicer_codex_config_nonempty_string_option(config, "fiber_reinforcement_payload");
-    if (continuous_fiber_requested) {
+    if (continuous_fiber_requested(config)) {
         const float fiber_diameter = std::max(
             orcaslicer_codex_config_float_option(
                 config,
                 "continuous_fiber_diameter",
-                orcaslicer_codex_config_float_option(config, "fiber_diameter", 0.25f)),
+                orcaslicer_codex_config_float_option(config, "fiber_diameter", 0.0f)),
             0.001f);
         const float fiber_linear_density = orcaslicer_codex_config_float_option(
             config,
             "continuous_fiber_linear_density",
-            orcaslicer_codex_config_float_option(config, "fiber_linear_density", 102.0f));
+            orcaslicer_codex_config_float_option(config, "fiber_linear_density", 0.0f)); // not set: no fibre mass
         const std::string fiber_name = orcaslicer_codex_config_string_option(config, "continuous_fiber_name");
         const float configured_fiber_line_width = orcaslicer_codex_config_float_option(config, "fiber_line_width", fiber_diameter * 2.0f);
         m_orcaslicer_codex_continuous_fiber_preview_width_mm = std::clamp(
@@ -3730,6 +3724,8 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
     } else {
         m_orcaslicer_codex_continuous_fiber_filament_id = -1;
     }
+    const std::optional<size_t> plastic_tool_filament = fibreseek_plastic_only_filament(config);
+    m_fibreseek_plastic_tool_filament = plastic_tool_filament ? int(*plastic_tool_filament) : -1;
 
     m_extruder_colors.resize(m_result.extruder_colors.size());
     for (size_t i = 0; i < m_result.extruder_colors.size(); ++i) {
@@ -3971,6 +3967,7 @@ void GCodeProcessor::reset()
     m_g1_line_id = 0;
     m_layer_id = 0;
     m_cp_color.reset();
+    m_fibreseek_plastic_tool_filament = -1;
     m_orcaslicer_codex_continuous_fiber_filament_id = -1;
     m_orcaslicer_codex_processing_fiber_move = false;
     m_orcaslicer_codex_inside_fiber_route = false;
@@ -4669,7 +4666,10 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
         return;
     }
 
-    if (m_orcaslicer_codex_inside_fiber_route && starts_with_trimmed_comment(comment, "CUT DISTANCE")) {
+    // Both fibre writers write "; Start to cut" before the profile's cut G-code. Older files only
+    // have the ";CUT DISTANCE" line the writers used to add.
+    if (m_orcaslicer_codex_inside_fiber_route &&
+        (starts_with_trimmed_comment(comment, "Start to cut") || starts_with_trimmed_comment(comment, "CUT DISTANCE"))) {
         m_orcaslicer_codex_fiber_tail_after_cut = true;
         return;
     }
@@ -7507,6 +7507,9 @@ void GCodeProcessor::process_T(const std::string_view command, int nozzle_id)
     auto         ret          = std::from_chars(command.data() + 1, command.data()+command.size(), eid);
     if (std::errc::invalid_argument == ret.ec)
         return;
+    // Tinman: in a plastic-only job on a FibreSeek printer, T1 is the firmware's plastic tool, not filament 2.
+    if (m_fibreseek_plastic_tool_filament >= 0 && eid == 1)
+        eid = static_cast<unsigned int>(m_fibreseek_plastic_tool_filament);
 
     int curr_filament_id = get_filament_id(false);
     int curr_extruder_id = get_extruder_id(false);

@@ -658,7 +658,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             Total_Wipe_Tower_Filament_Placeholder,
         };
 
-        static const std::string& reserved_tag(ETags tag) { return s_IsBBLPrinter ? Reserved_Tags[static_cast<unsigned char>(tag)] : Reserved_Tags_compatible[static_cast<unsigned char>(tag)]; }
+        static const std::string& reserved_tag(ETags tag) { return reserved_tag(tag, s_IsBBLPrinter); }
+        static const std::string& reserved_tag(ETags tag, bool is_bbl_printer) { return is_bbl_printer ? Reserved_Tags[static_cast<unsigned char>(tag)] : Reserved_Tags_compatible[static_cast<unsigned char>(tag)]; }
         // checks the given gcode for reserved tags and returns true when finding the 1st (which is returned into found_tag) 
         static bool contains_reserved_tag(const std::string& gcode, std::string& found_tag);
         // checks the given gcode for reserved tags and returns true when finding any
@@ -1368,6 +1369,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         unsigned int m_layer_id;
         CpColor m_cp_color;
         int  m_orcaslicer_codex_continuous_fiber_filament_id {-1};
+        int  m_fibreseek_plastic_tool_filament {-1}; // see set_fibreseek_plastic_tool_filament()
         bool m_orcaslicer_codex_processing_fiber_move {false};
         bool m_orcaslicer_codex_inside_fiber_route {false};
         bool m_orcaslicer_codex_fiber_tail_after_cut {false};
@@ -1443,6 +1445,10 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         void apply_config(const PrintConfig& config);
         void configure_exclusion_volume_path_check(const PrintConfig &config);
         void set_print(Print* print) { m_print = print; }
+        // Tinman: the filament that T1 prints in a plastic-only job on a FibreSeek printer, where the
+        // writer selects the firmware's plastic tool with T1 whatever the filament id; -1 when T<n> is
+        // filament n. GCode sets it for an export; reprocessing a file takes it from the file's config.
+        void set_fibreseek_plastic_tool_filament(int filament_id) { m_fibreseek_plastic_tool_filament = filament_id; }
         // Locates extrusions in the objects and bodies it numbers, those objects listed beforehand.
         void set_mass_locator(MassLocator locator, std::vector<GCodeProcessorResult::ObjectMass> objects)
         {
@@ -1501,8 +1507,9 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         void register_commands();
         void apply_config(const DynamicPrintConfig& config);
         bool ensure_orcaslicer_codex_continuous_fiber_preview_filament(
-            float fiber_diameter = 0.25f,
-            float fiber_linear_density = 102.0f,
+            // No strand data means no fibre mass in the preview, not a guess.
+            float fiber_diameter = 0.0f,
+            float fiber_linear_density = 0.0f,
             const std::string& fiber_name = std::string());
         void apply_config_simplify3d(const std::string& filename);
         void apply_config_superslicer(const std::string& filename);

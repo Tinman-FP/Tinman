@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <utility>
+#include <type_traits>
 #include <cstddef>
 #include <cassert>
 #include <cstdint>
@@ -117,7 +118,9 @@ enum class WipeTowerType {
 };
 
 enum PrintHostType {
-    htPrusaLink, htPrusaConnect, htOctoPrint, htDuet, htUltiMaker, htFlashAir, htAstroBox, htRepetier, htMKS, htESP3D, htCrealityPrint, htObico, htFlashforge, htSimplyPrint, htElegooLink, ht3DPrinterOS, htMoonraker
+    htPrusaLink, htPrusaConnect, htOctoPrint, htDuet, htUltiMaker, htFlashAir, htAstroBox, htRepetier, htMKS, htESP3D, htCrealityPrint, htObico, htFlashforge, htSimplyPrint, htElegooLink, ht3DPrinterOS, htMoonraker,
+    // Tinman: FibreSeek Seeker 3 (Moonraker plus continuous-fibre send checks).
+    htFibreSeek
 };
 
 enum WaveOverhangSpacingMode {

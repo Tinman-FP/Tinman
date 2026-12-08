@@ -1,13 +1,16 @@
 #include <algorithm>
 #include <catch2/catch_all.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/Layer.hpp"
+#include "libslic3r/Point.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -19,6 +22,7 @@
 #include <map>
 #include <math.h>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -188,6 +192,85 @@ TEST_CASE("An overhang sliced with support off reports that support is needed", 
 TEST_CASE("The no-check flag skips the support-needed check", "[SupportMaterial]")
 {
     CHECK(support_needed_statuses(true).empty());
+}
+
+// The support-needed warnings left on the only object after slicing `mesh` at 0.2 mm layers, and the plate
+// bounding box of that object.
+static std::vector<PrintStateBase::Warning> support_needed_warnings(const TriangleMesh &mesh, bool enable_support,
+                                                                    BoundingBoxf3 *object_box = nullptr)
+{
+    Slic3r::Print print;
+    Slic3r::Model model;
+    Slic3r::Test::init_print({ mesh }, print, model, {
+        { "enable_support",             enable_support },
+        { "enforce_support_layers",     0 },
+        { "layer_height",               0.2 },
+        { "initial_layer_print_height", 0.2 }
+    });
+    print.process();
+    if (object_box != nullptr)
+        *object_box = model.objects.front()->instance_bounding_box(0);
+    std::vector<PrintStateBase::Warning> warnings;
+    for (const PrintStateBase::Warning &warning : print.objects().front()->step_state_with_warnings(posSupportMaterial).warnings)
+        if (warning.message_id == PrintStateBase::SlicingNeedSupportOn)
+            warnings.push_back(warning);
+    return warnings;
+}
+
+// The plate position the warning names after "near X ..., Y ...".
+static Vec2d warning_position(const std::string &message)
+{
+    std::smatch match;
+    REQUIRE(std::regex_search(message, match, std::regex(R"(near X (-?[0-9.]+), Y (-?[0-9.]+))")));
+    return { std::stod(match[1].str()), std::stod(match[2].str()) };
+}
+
+// A 10 mm tower with a 10 mm block beside it that starts in mid-air at Z 10: the block's first layer is the
+// first floating one.
+static TriangleMesh tower_with_floating_block()
+{
+    TriangleMesh model = make_cube(10, 10, 20);                              // tower x 0..10, z 0..20
+    TriangleMesh block = make_cube(10, 10, 5);  block.translate(20, 0, 10); // block x 20..30, z 10..15
+    model.merge(block);
+    return model;
+}
+
+TEST_CASE("The floating-regions warning names the first floating layer, its Z and where it is", "[SupportMaterial]")
+{
+    BoundingBoxf3 box;
+    const std::vector<PrintStateBase::Warning> warnings = support_needed_warnings(tower_with_floating_block(), false, &box);
+    REQUIRE(warnings.size() == 1);
+    const PrintStateBase::Warning &warning = warnings.front();
+    INFO(warning.message);
+    // Layer 51 (1-based, as the Preview numbers it) is the 0.2 mm layer from Z 10.0 to 10.2.
+    CHECK(warning.message.find("has floating regions, first at layer 51 (Z 10.20 mm)") != std::string::npos);
+    CHECK(warning.print_z == Catch::Approx(10.2));
+    CHECK(warning.level == PrintStateBase::WarningLevel::NON_CRITICAL);
+    // The block is the +X end of the object.
+    const Vec2d position = warning_position(warning.message);
+    CHECK(position.x() == Catch::Approx(box.max.x() - 5.).margin(0.5));
+    CHECK(position.y() == Catch::Approx(box.center().y()).margin(0.5));
+}
+
+TEST_CASE("The cantilever warning names the first layer of the cantilever", "[SupportMaterial]")
+{
+    BoundingBoxf3 box;
+    const std::vector<PrintStateBase::Warning> warnings = support_needed_warnings(support_capital(), false, &box);
+    REQUIRE(warnings.size() == 1);
+    const PrintStateBase::Warning &warning = warnings.front();
+    INFO(warning.message);
+    // The 40 mm cap starts at Z 12 over its 8 mm stem.
+    CHECK(warning.message.find("has a floating cantilever, first at layer 61 (Z 12.20 mm)") != std::string::npos);
+    CHECK(warning.print_z == Catch::Approx(12.2));
+    const Vec2d position = warning_position(warning.message);
+    CHECK(position.x() == Catch::Approx(box.center().x()).margin(0.5));
+    CHECK(position.y() == Catch::Approx(box.center().y()).margin(0.5));
+}
+
+TEST_CASE("No support-needed warning with support on or without overhangs", "[SupportMaterial]")
+{
+    CHECK(support_needed_warnings(tower_with_floating_block(), true).empty());
+    CHECK(support_needed_warnings(make_cube(20, 20, 20), false).empty());
 }
 
 SCENARIO("Support layer Z honors contact distance", "[SupportMaterial]")

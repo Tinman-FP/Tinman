@@ -1,10 +1,15 @@
 #include <catch2/catch_all.hpp>
+#include <catch2/catch_test_macros.hpp>
 
 #include "libslic3r/TinManMachineProfileContract.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "slic3r/Utils/MoonrakerStorage.hpp"
+
+#include <string>
+#include <vector>
 
 using namespace Slic3r;
 
@@ -391,6 +396,48 @@ TEST_CASE("TinMan Prusa CORE One L keeps PrusaLink across dialog saves and resto
     CHECK(restored.opt_string("printhost_apikey") == "prusalink-key");
 }
 
+TEST_CASE("TinMan agent repairs on a user printer copy are not unsaved changes", "[Preset][TinMan][PrusaLink]")
+{
+    // A user copy of a catalog printer, saved while the catalog still routed it to Moonraker.
+    PrinterPresetCollection printers(Preset::TYPE_PRINTER, Preset::printer_options(),
+                                     static_print_config_ref(static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults())));
+    const std::string copy = "Prusa CORE One L 0.6 nozzle - TinMan Codex - Copy";
+    DynamicPrintConfig config(printers.default_preset().config);
+    config.set_key_value("printer_model", new ConfigOptionString("Prusa CORE One L"));
+    config.set_key_value("printer_agent", new ConfigOptionString("moonraker"));
+    printers.load_preset(std::string(), copy, config, /*select=*/false);
+    REQUIRE(printers.select_preset_by_name(copy, true));
+    REQUIRE_FALSE(printers.get_selected_preset().is_system);
+    REQUIRE_FALSE(tinmanx_managed_machine_preset(copy, "Prusa CORE One L")); // not a canonical preset
+
+    // Selecting it moves both the edited copy and the saved preset to the catalog's agent.
+    const AppConfig app_config;
+    tinmanx_restore_selected_printer_connection(app_config, printers);
+    CHECK(printers.get_edited_preset().config.opt_string("printer_agent") == "orca");
+    CHECK(printers.get_selected_preset().config.opt_string("printer_agent") == "orca");
+    CHECK_FALSE(printers.current_is_dirty());
+
+    // The user's own edits still count.
+    printers.get_edited_preset().config.set_key_value("printer_notes", new ConfigOptionString("edited"));
+    CHECK(printers.current_is_dirty());
+}
+
+TEST_CASE("TinMan treats an empty printer agent as Orca", "[Preset][TinMan][PrusaLink]")
+{
+    // The agent picker stores Orca, the default for non-Bambu printers, as an empty value.
+    const std::string copy = "Prusa CORE One L 0.6 nozzle - TinMan Codex - Copy";
+    DynamicPrintConfig config;
+    config.set_key_value("printer_model", new ConfigOptionString("Prusa CORE One L"));
+    config.set_key_value("printer_agent", new ConfigOptionString());
+    CHECK_FALSE(tinmanx_enforce_machine_connection_contract(copy, config));
+    CHECK(config.opt_string("printer_agent").empty());
+
+    AppConfig app_config;
+    app_config.set_str("tinman_machine_connections", "Prusa CORE One L::printer_agent", "orca");
+    tinmanx_restore_machine_connection(app_config, copy, config);
+    CHECK(config.opt_string("printer_agent").empty());
+}
+
 TEST_CASE("TinMan repairs PrusaLink connections persisted as Moonraker", "[Preset][TinMan][PrusaLink]")
 {
     const std::string section = "tinman_machine_connections";
@@ -564,6 +611,52 @@ TEST_CASE("TinMan runtime connection overlay does not dirty managed printer pres
     CHECK(PresetCollection::dirty_options(&edited, &saved) == std::vector<std::string>{"nozzle_diameter"});
 }
 
+TEST_CASE("A user-named printer of a catalog machine is not modified by its restored connection", "[Preset][TinMan]")
+{
+    // A print report: switching away from "Qidi Plus4 0.4mm - Codex - ABS r1" showed an empty
+    // "Transfer or discard changes" dialog, because the address restored on selection differed
+    // from the one saved in the preset and connection settings have no rows in that dialog.
+    PrinterPresetCollection printers(Preset::TYPE_PRINTER, Preset::printer_options(),
+                                     static_print_config_ref(static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults())));
+    const std::string name = "Qidi Plus4 0.4mm - Codex - ABS r1";
+    DynamicPrintConfig config(printers.default_preset().config);
+    config.set_key_value("printer_model", new ConfigOptionString("Qidi X-Plus 4"));
+    config.set_key_value("printer_agent", new ConfigOptionString("qidi"));
+    config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htMoonraker));
+    config.set_key_value("print_host", new ConfigOptionString("192.0.2.10"));
+    printers.load_preset(std::string(), name, config, /*select=*/false);
+    REQUIRE(printers.select_preset_by_name(name, true));
+    REQUIRE_FALSE(tinmanx_managed_machine_preset(name, "Qidi X-Plus 4"));
+    REQUIRE(tinmanx_runtime_connection_machine(name, "Qidi X-Plus 4"));
+
+    AppConfig app_config;
+    app_config.set_str("tinman_machine_connections", "Qidi X-Plus 4::print_host", "http://192.0.2.11:7125");
+    app_config.set_str("tinman_machine_connections", "Qidi X-Plus 4::print_host_webui", "http://192.0.2.11");
+    tinmanx_restore_selected_printer_connection(app_config, printers);
+    REQUIRE(printers.get_edited_preset().config.opt_string("print_host") == "http://192.0.2.11:7125");
+    CHECK(printers.get_selected_preset().config.opt_string("print_host") == "192.0.2.10");
+    CHECK_FALSE(printers.current_is_dirty());
+    CHECK(printers.current_dirty_options(true).empty());
+
+    // The user's own edits still count, and they are the only ones listed.
+    printers.get_edited_preset().config.set_key_value("machine_start_gcode", new ConfigOptionString("EXTRUDER=3"));
+    CHECK(printers.current_is_dirty());
+    CHECK(printers.current_dirty_options(true) == std::vector<std::string>{"machine_start_gcode"});
+}
+
+TEST_CASE("Connection values still count as changes on a printer outside the catalog", "[Preset][TinMan]")
+{
+    Preset saved(Preset::TYPE_PRINTER, "Unrelated Printer 0.4 nozzle");
+    saved.config.set_key_value("printer_model", new ConfigOptionString("Unrelated Printer"));
+    saved.config.set_key_value("print_host", new ConfigOptionString());
+    REQUIRE_FALSE(tinmanx_runtime_connection_machine(saved.name, "Unrelated Printer"));
+
+    Preset edited = saved;
+    edited.config.set_key_value("print_host", new ConfigOptionString("192.0.2.12"));
+    CHECK(PresetCollection::is_dirty(&edited, &saved));
+    CHECK(PresetCollection::dirty_options(&edited, &saved) == std::vector<std::string>{"print_host"});
+}
+
 TEST_CASE("Moonraker print uploads use only the virtual SD gcode root", "[Preset][TinMan][Moonraker]")
 {
     using namespace Slic3r::MoonrakerStorage;
@@ -589,4 +682,199 @@ TEST_CASE("Moonraker print uploads use only the virtual SD gcode root", "[Preset
 
     const boost::property_tree::ptree empty_response;
     CHECK(uploaded_path(empty_response, "fallback.gcode") == "fallback.gcode");
+}
+
+namespace {
+
+// The printers of the 2026-11-17 Snapmaker U1 print report: a K2 Plus on a 0.6 mm nozzle (the
+// project open before), the U1's four TinMan Codex nozzle profiles and its declared Live Mixed
+// profile, and the user's "Tooling" profile that the U1's per-tool nozzle controls save.
+struct U1PrinterPick
+{
+    PresetBundle bundle;
+    AppConfig    app_config;
+
+    U1PrinterPick()
+    {
+        add("Creality K2 Plus 0.6 nozzle - TinMan Codex", "Creality K2 Plus", "0.6", {0.6}, true);
+        add("Snapmaker U1 0.4 nozzle - TinMan Codex", "Snapmaker U1", "0.4", {0.4, 0.4, 0.4, 0.4}, true);
+        add("Snapmaker U1 0.6 nozzle - TinMan Codex", "Snapmaker U1", "0.6", {0.6, 0.6, 0.6, 0.6}, true);
+        add("Snapmaker U1 0.8 nozzle - TinMan Codex", "Snapmaker U1", "0.8", {0.8, 0.8, 0.8, 0.8}, true);
+        add("Snapmaker U1 1.0 nozzle - TinMan Codex", "Snapmaker U1", "1.0", {1.0, 1.0, 1.0, 1.0}, true);
+        add("Snapmaker U1 Live Mixed - TinMan Codex", "Snapmaker U1", "0.6", {0.6, 0.4, 0.4, 0.6}, true);
+        add("Snapmaker U1 Tooling - TinMan Codex", "Snapmaker U1", "0.4", {0.4, 0.6, 0.6, 0.6}, false);
+        select("Creality K2 Plus 0.6 nozzle - TinMan Codex");
+        // export_selections writes the project's per-filament arrays, which this sizes.
+        bundle.set_num_filaments(1u, std::string("#FFFFFF"));
+    }
+
+    void add(const std::string &name, const std::string &model, const std::string &variant,
+             const std::vector<double> &nozzles, bool system)
+    {
+        DynamicPrintConfig config(bundle.printers.default_preset().config);
+        config.set_key_value("printer_model", new ConfigOptionString(model));
+        config.set_key_value("printer_variant", new ConfigOptionString(variant));
+        config.set_key_value("nozzle_diameter", new ConfigOptionFloats(nozzles));
+        Preset &preset = bundle.printers.load_preset(std::string(), name, config, false);
+        preset.is_system = system;
+        // load_user_preset gives a user profile its own name as alias, which Orca's nozzle switch looks up.
+        if (!system)
+            preset.alias = name;
+    }
+
+    void select(const std::string &name) { REQUIRE(bundle.printers.select_preset_by_name(name, true)); }
+
+    // What choosing a model in the sidebar's printer selector opens (Plater::priv::on_select_preset).
+    std::string pick_model(const std::string &model)
+    {
+        const Preset *preset = bundle.get_similar_printer_preset(model, {}, &app_config);
+        return preset != nullptr ? preset->name : std::string();
+    }
+
+    // What choosing a nozzle in the sidebar's variant box opens (Sidebar::priv::switch_diameter_to).
+    std::string pick_nozzle(const std::string &nozzle)
+    {
+        const Preset *preset = bundle.get_similar_printer_preset({}, nozzle);
+        return preset != nullptr ? preset->name : std::string();
+    }
+};
+
+} // namespace
+
+TEST_CASE("Choosing the Snapmaker U1 opens its own nozzle profile, not the previous printer's nozzle", "[Preset][TinMan][MachinePick]")
+{
+    U1PrinterPick pick;
+    // The report: with the 0.6 mm K2 selected, choosing "Snapmaker U1" opened the U1's 0.6 profile.
+    CHECK(pick.pick_model("Snapmaker U1") == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+    const Preset *without_memory = pick.bundle.get_similar_printer_preset("Snapmaker U1", {});
+    REQUIRE(without_memory != nullptr);
+    CHECK(without_memory->name == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+
+    SECTION("the nozzle the U1 was last used with comes back") {
+        pick.select("Snapmaker U1 0.8 nozzle - TinMan Codex");
+        pick.bundle.export_selections(pick.app_config);
+        pick.select("Creality K2 Plus 0.6 nozzle - TinMan Codex");
+        pick.bundle.export_selections(pick.app_config);
+        CHECK(pick.pick_model("Snapmaker U1") == "Snapmaker U1 0.8 nozzle - TinMan Codex");
+    }
+    SECTION("the tooling profile is not remembered as the U1's nozzle") {
+        pick.select("Snapmaker U1 Tooling - TinMan Codex");
+        pick.bundle.export_selections(pick.app_config);
+        pick.select("Creality K2 Plus 0.6 nozzle - TinMan Codex");
+        CHECK(pick.pick_model("Snapmaker U1") == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+    }
+    SECTION("choosing the model again keeps the U1's current nozzle") {
+        pick.select("Snapmaker U1 Tooling - TinMan Codex");
+        CHECK(pick.pick_model("Snapmaker U1") == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+        pick.select("Snapmaker U1 Live Mixed - TinMan Codex");
+        CHECK(pick.pick_model("Snapmaker U1") == "Snapmaker U1 0.6 nozzle - TinMan Codex");
+    }
+}
+
+TEST_CASE("Choosing a model outside the TinMan catalog keeps Orca's nozzle", "[Preset][TinMan][MachinePick]")
+{
+    U1PrinterPick pick;
+    pick.add("Test Model 0.4 nozzle", "Test Model", "0.4", {0.4}, true);
+    pick.add("Test Model 0.6 nozzle", "Test Model", "0.6", {0.6}, true);
+    pick.select("Creality K2 Plus 0.6 nozzle - TinMan Codex");
+    CHECK(pick.pick_model("Test Model") == "Test Model 0.6 nozzle");
+}
+
+TEST_CASE("A nozzle choice on the Snapmaker U1 opens its TinMan Codex profile, not the tooling profile", "[Preset][TinMan][MachinePick]")
+{
+    U1PrinterPick pick;
+    pick.select("Snapmaker U1 Tooling - TinMan Codex");
+    // Orca looks for the selected profile's name with the nozzle swapped first, and "Tooling" names none.
+    CHECK(pick.pick_nozzle("0.4") == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+    CHECK(pick.pick_nozzle("0.6") == "Snapmaker U1 0.6 nozzle - TinMan Codex");
+}
+
+TEST_CASE("A per-tool nozzle change that leaves every U1 tool equal opens the TinMan Codex profile", "[Preset][TinMan][MachinePick]")
+{
+    // Setting the last tool of a 0.4 set saved "Tooling" as an all-0.4 printer without the 0.4 profile's start G-code.
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("Snapmaker U1", {0.4, 0.4, 0.4, 0.4}) == "Snapmaker U1 0.4 nozzle - TinMan Codex");
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("Snapmaker U1", {1.0, 1.0, 1.0, 1.0}) == "Snapmaker U1 1.0 nozzle - TinMan Codex");
+    // A mixed set, or a nozzle the catalog doesn't list, stays in the tooling profile.
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("Snapmaker U1", {0.4, 0.6, 0.6, 0.6}).empty());
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("Snapmaker U1", {0.2, 0.2, 0.2, 0.2}).empty());
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("Snapmaker U1", {}).empty());
+    CHECK(tinmanx_uniform_tool_nozzle_preset_name("My Experimental Printer", {0.4, 0.4}).empty());
+}
+
+namespace {
+
+// The printers of the 2026-11-17 Prusa CORE One L and Snapmaker U1 print reports: the curated
+// profiles, stock vendor profiles, the user's own "Prusa CORE One L 0.4 HT", and the copies earlier
+// connection saves made of a curated or stock profile.
+struct PrinterList
+{
+    PresetBundle bundle;
+
+    PrinterList()
+    {
+        add("Prusa CORE One L 0.4 nozzle - TinMan Codex", "Prusa CORE One L", "0.4", true);
+        add("Prusa CORE One L 0.4 nozzle", "Prusa CORE One L", "0.4", true);
+        add("Snapmaker U1 0.4 nozzle - TinMan Codex", "Snapmaker U1", "0.4", true);
+        add("Prusa CORE One L 0.4 HT", "Prusa CORE One L", "0.4", false, "Prusa CORE One L 0.4 nozzle - TinMan Codex");
+        add("Prusa CORE One L 0.4 nozzle - TinMan Codex - Copy", "Prusa CORE One L", "0.4", false);
+        add("Snapmaker U1 0.4 nozzle - TinMan Codex - Copy", "Snapmaker U1", "0.4", false, "Snapmaker U1 0.4 nozzle - TinMan Codex");
+        add("Creality K2 Plus 0.4 nozzle - Copy", "Creality K2 Plus", "0.4", false, "Creality K2 Plus 0.4 nozzle");
+        add("Snapmaker U1 Tooling - TinMan Codex", "Snapmaker U1", "0.4", false, "Snapmaker U1 Live Mixed - TinMan Codex");
+        add("My Experimental Printer", "My Experimental Printer", "0.4", false);
+    }
+
+    void add(const std::string &name, const std::string &model, const std::string &variant, bool system,
+             const std::string &inherits = {})
+    {
+        DynamicPrintConfig config(bundle.printers.default_preset().config);
+        config.set_key_value("printer_model", new ConfigOptionString(model));
+        config.set_key_value("printer_variant", new ConfigOptionString(variant));
+        config.set_key_value("inherits", new ConfigOptionString(inherits));
+        bundle.printers.load_preset(std::string(), name, config, false).is_system = system;
+    }
+
+    bool listed(const std::string &name) const
+    {
+        const Preset *preset = bundle.printers.find_preset(name, false);
+        REQUIRE(preset != nullptr);
+        return tinmanx_machine_preset_listed(*preset);
+    }
+};
+
+} // namespace
+
+TEST_CASE("The printer lists offer a user's own profile of a curated machine", "[Preset][TinMan][PrinterList]")
+{
+    PrinterList list;
+    // The report: "Prusa CORE One L 0.4 HT" was missing from the Prepare list's user presets.
+    CHECK(list.listed("Prusa CORE One L 0.4 HT"));
+    CHECK(list.listed("Prusa CORE One L 0.4 nozzle - TinMan Codex"));
+    CHECK(list.listed("Snapmaker U1 Tooling - TinMan Codex"));
+    CHECK(list.listed("My Experimental Printer"));
+
+    // Copies named after the profile they copy would list the machine twice: its model entry opens
+    // the canonical profile. So would the stock vendor profiles of a curated machine.
+    CHECK_FALSE(list.listed("Prusa CORE One L 0.4 nozzle - TinMan Codex - Copy"));
+    CHECK_FALSE(list.listed("Snapmaker U1 0.4 nozzle - TinMan Codex - Copy"));
+    CHECK_FALSE(list.listed("Creality K2 Plus 0.4 nozzle - Copy"));
+    CHECK_FALSE(list.listed("Prusa CORE One L 0.4 nozzle"));
+}
+
+TEST_CASE("A restart keeps a user's own profile of a curated machine selected", "[Preset][TinMan][PrinterList]")
+{
+    PrinterList list;
+    DynamicPrintConfig filament(list.bundle.filaments.default_preset().config);
+    list.bundle.filaments.load_preset(std::string(), "Test Filament", filament, false);
+    AppConfig app_config;
+
+    SECTION("the user's own profile stays selected") {
+        app_config.set("presets", PRESET_PRINTER_NAME, "Prusa CORE One L 0.4 HT");
+        list.bundle.load_selections(app_config);
+        CHECK(list.bundle.printers.get_selected_preset_name() == "Prusa CORE One L 0.4 HT");
+    }
+    SECTION("a copy of the canonical profile still moves to the canonical profile") {
+        app_config.set("presets", PRESET_PRINTER_NAME, "Prusa CORE One L 0.4 nozzle - TinMan Codex - Copy");
+        list.bundle.load_selections(app_config);
+        CHECK(list.bundle.printers.get_selected_preset_name() == "Prusa CORE One L 0.4 nozzle - TinMan Codex");
+    }
 }

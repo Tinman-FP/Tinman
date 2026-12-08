@@ -197,6 +197,8 @@ enum class NotificationType
     // Active preset references a capability the installed+loaded plugin does not provide (outdated
     // plugin). Informational; cannot be auto-resolved; persistent, blocks slicing.
     OrcaPluginCapabilityUnavailableError,
+    // Tinman: before slicing, the prime tower or its brim lies on an object.
+    TinmanPrimeTowerOnObject,
     NotificationTypeCount
 
 };
@@ -251,6 +253,10 @@ public:
 		// print host upload
 	void push_upload_job_notification(int id, float filesize, const std::string& filename, const std::string& host, float percentage = 0);
 	void set_upload_job_notification_percentage(int id, const std::string& filename, const std::string& host, float percentage);
+	// Shows the job as waiting behind `ahead` unfinished uploads, until it reports progress.
+	void set_upload_job_notification_queued(int id, int ahead);
+	// Shows the host's status line in place of the uploaded size, until the job ends.
+	void set_upload_job_notification_status(int id, const std::string& status);
 	void upload_job_notification_show_canceled(int id, const std::string& filename, const std::string& host);
 	void upload_job_notification_show_error(int id, const std::string& filename, const std::string& host);
     void push_slicing_serious_warning_notification(const std::string &text, std::vector<ModelObject const *> objs);
@@ -259,7 +265,9 @@ public:
 	// Creates Slicing Error notification with a custom text and no fade out.
     void push_slicing_error_notification(const std::string &text, std::vector<ModelObject const *> objs);
 	// Creates Slicing Warning notification with a custom text and no fade out.
-    void push_slicing_warning_notification(const std::string &text, bool gray, ModelObject const *obj, ObjectID oid, int warning_step, int warning_msg_id, NotificationLevel level = NotificationLevel::WarningNotificationLevel);
+    // preview_z: top Z of the layer the warning is about (PrintStateBase::Warning::print_z). When it is set, the
+    // link opens Preview at that layer instead of selecting the object.
+    void push_slicing_warning_notification(const std::string &text, bool gray, ModelObject const *obj, ObjectID oid, int warning_step, int warning_msg_id, NotificationLevel level = NotificationLevel::WarningNotificationLevel, double preview_z = -1.);
 	// marks slicing errors as gray
 	void set_all_slicing_errors_gray(bool g);
 	// marks slicing warings as gray
@@ -783,6 +791,7 @@ private:
 	public:
 		enum class UploadJobState
 		{
+			PB_QUEUED,
 			PB_PROGRESS,
 			PB_ERROR,
 			PB_CANCELLED,
@@ -798,6 +807,9 @@ private:
 		}
 		static std::string	get_upload_job_text(int id, const std::string& filename, const std::string& host) { return /*"[" + std::to_string(id) + "] " + */filename + " -> " + host; }
 		void				set_percentage(float percent) override;
+		// True when the shown state changed.
+		bool				set_queued(int ahead);
+		void				set_status(const std::string& status) { m_status = status; }
 		void				cancel() { m_uj_state = UploadJobState::PB_CANCELLED; m_has_cancel_button = false; }
 		void				error()  { m_uj_state = UploadJobState::PB_ERROR;     m_has_cancel_button = false; init(); }
 		bool				compare_job_id(const int other_id) const { return m_job_id == other_id; }
@@ -819,6 +831,10 @@ private:
 		float			    m_file_size;
 		long				m_hover_time{ 0 };
 		UploadJobState		m_uj_state{ UploadJobState::PB_PROGRESS };
+		// Unfinished uploads ahead of a PB_QUEUED job.
+		int					m_queue_ahead{ 0 };
+		// The host's status line (utf8), shown in place of the uploaded size.
+		std::string			m_status;
 	};
 
 	class ProgressIndicatorNotification : public ProgressBarNotification

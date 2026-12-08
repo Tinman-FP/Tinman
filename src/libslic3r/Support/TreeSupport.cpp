@@ -876,6 +876,7 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
     if (!is_tree(stype)) return;
 
     max_cantilever_dist = 0;
+    support_need_by_layer.assign(m_object->layer_count(), {});
     m_highest_overhang_layer = 0;
 
     // calc the extrudable expolygons of each layer
@@ -1044,6 +1045,12 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
                             layer->sharp_tails_height.push_back(0);
 
                             has_sharp_tails = true;
+                            // Each layer writes only its own entry, so this is safe inside the parallel loop.
+                            LayerSupportNeed &need = support_need_by_layer[layer_nr];
+                            if (!need.floating) {
+                                need.floating        = true;
+                                need.floating_center = get_extents(expoly).center();
+                            }
 #ifdef SUPPORT_TREE_DEBUG_TO_SVG
 							SVG::export_expolygons(debug_out_path("sharp_tail_orig_%.02f.svg", layer->print_z), { expoly });
 #endif
@@ -1070,6 +1077,11 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
                     }
                     if (dist_max > scale_(3)) {  // is cantilever if the farmost point is larger than 3mm away from base
                         max_cantilever_dist = std::max(max_cantilever_dist, dist_max);
+                        LayerSupportNeed &need = support_need_by_layer[layer_nr];
+                        if (dist_max > need.cantilever_reach) {
+                            need.cantilever_reach  = dist_max;
+                            need.cantilever_center = get_extents(poly).center();
+                        }
                         layer->cantilevers.emplace_back(poly);
                         BOOST_LOG_TRIVIAL(debug) << "found a cantilever cluster. layer_nr=" << layer_nr << dist_max;
                         has_cantilever = true;

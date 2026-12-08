@@ -478,6 +478,10 @@ public:
 	static void                             update_suffix_modified(const std::string& new_suffix_modified);
     static const std::string&               suffix_modified();
     static std::string                      remove_suffix_modified(const std::string& name);
+    // Characters a new profile name can't contain, because the name is also the profile's file name.
+    // macOS file names allow "|", and Tinman's tuned profile names use " | " as a separator, so only
+    // the other platforms refuse it.
+    static const char*                      forbidden_name_chars();
     static void                             normalize(DynamicPrintConfig &config);
     // Report configuration fields, which are misplaced into a wrong group, remove them from the config.
     // `added`, when given, is the diff applied over a copy of default_config, and only
@@ -512,8 +516,12 @@ bool is_compatible_with_printer(const PresetWithVendorProfile &preset, const Pre
 // ORCA: same check for callers that hold raw configs rather than Presets (the CLI). Wraps them in
 // throwaway Preset shells and delegates, so the compatibility policy -- including the fail-open on a
 // malformed compatible_printers_condition -- lives in one place for the GUI and the CLI alike.
+// printer_name is the printer preset's own name, as the GUI checks it. printer_parent is the system
+// printer a user printer inherits from, which its compatible list may name instead; it is empty for a
+// system or detached printer.
 bool is_compatible_with_printer(const DynamicPrintConfig &preset_config, Preset::Type preset_type,
-                                const DynamicPrintConfig &printer_config, const std::string &printer_name);
+                                const DynamicPrintConfig &printer_config, const std::string &printer_name,
+                                const std::string &printer_parent);
 
 // True for a list option the settings tab edits as one value, so a change to it is reported for the whole list.
 bool is_edited_as_whole_list(const ConfigDef *def, const std::string &opt_key);
@@ -670,6 +678,10 @@ public:
     void load_project_embedded_presets(std::vector<Preset*>& project_presets, const std::string& type, PresetsConfigSubstitutions& substitutions, ForwardCompatibilitySubstitutionRule rule);
     std::vector<Preset*> get_project_embedded_presets();
     bool reset_project_embedded_presets();
+    // Tinman: the library preset a project-embedded copy was made from. A project's preset that differs
+    // from the library preset of the same name loads as "<name>(<project file>)", or "<name>-<n>(<project
+    // file>)" (load_external_preset). Empty when copy_name is no such copy or that preset is gone.
+    std::string project_copy_source(const std::string &copy_name) const;
 
     // Load a preset from an already parsed config file, insert it into the sorted sequence of presets
     // and select it, losing previous modifications.
@@ -1028,6 +1040,9 @@ private:
         // Counted and logged by commit, in the order the directory listed the files.
         std::vector<std::string>   errors;
         PresetsConfigSubstitutions substitutions;
+        // Tinman: the parent it names that is not loaded, which may be another preset of
+        // the same pass, loaded after it.
+        std::string                missing_parent;
     };
 
     // Read and flatten one preset file. It reads only, and resolves against the presets

@@ -54,6 +54,7 @@
 
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/FibreSeekMaterials.hpp"
 #include "libslic3r/TinManMachineProfileContract.hpp"
 #include "libslic3r/Color.hpp"
 
@@ -110,109 +111,15 @@ static FilamentColorPickerValue filament_color_picker_value(const DynamicPrintCo
 
 namespace {
 
-static std::string tinmanx_serialized_option(const DynamicConfig& config, const char* key)
-{
-    const ConfigOption* option = config.option(key);
-    if (option == nullptr)
-        return {};
-
-    std::string value = option->serialize();
-    boost::algorithm::trim(value);
-    return value;
-}
-
-static std::string tinmanx_lower_string(std::string value)
-{
-    std::transform(value.begin(), value.end(), value.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
-}
-
-static std::string tinmanx_lower_option(const DynamicConfig& config, const char* key)
-{
-    std::string value = tinmanx_serialized_option(config, key);
-    return tinmanx_lower_string(value);
-}
-
-static bool tinmanx_truthy_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = tinmanx_lower_option(config, key);
-    if (value.empty() || value == "0" || value == "false" || value == "no" || value == "off" || value == "null")
-        return false;
-    if (value == "1" || value == "true" || value == "yes" || value == "on")
-        return true;
-
-    try {
-        size_t parsed = 0;
-        return std::stod(value, &parsed) != 0.0 && parsed > 0;
-    } catch (...) {
-        return false;
-    }
-}
-
-static bool tinmanx_positive_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = tinmanx_lower_option(config, key);
-    if (value.empty())
-        return false;
-
-    try {
-        size_t parsed = 0;
-        return std::stod(value, &parsed) > 0.0 && parsed > 0;
-    } catch (...) {
-        return false;
-    }
-}
-
-static bool tinmanx_payload_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = tinmanx_lower_option(config, key);
-    return !value.empty() && value != "{}" && value != "[]" && value != "null";
-}
-
-static bool tinmanx_text_matches_fiberseek_seeker3(const std::string& text)
-{
-    const std::string value = tinmanx_lower_string(text);
-    if (value.empty())
-        return false;
-
-    const bool has_fiberseek = value.find("fibreseek") != std::string::npos ||
-                               value.find("fiberseek") != std::string::npos;
-    const bool has_seeker3 = value.find("seeker 3") != std::string::npos;
-    return (has_fiberseek && has_seeker3) || value == "seeker 3";
-}
-
-static bool tinmanx_selected_printer_matches_fiberseek(const PresetBundle* bundle)
-{
-    if (bundle == nullptr)
-        return false;
-
-    const Preset& printer = bundle->printers.get_edited_preset();
-    return tinmanx_text_matches_fiberseek_seeker3(Preset::remove_suffix_modified(printer.name)) ||
-           tinmanx_text_matches_fiberseek_seeker3(tinmanx_serialized_option(printer.config, "printer_model")) ||
-           tinmanx_text_matches_fiberseek_seeker3(tinmanx_serialized_option(printer.config, "printer_settings_id"));
-}
-
 static bool tinmanx_selected_printer_supports_continuous_fiber(const PresetBundle* bundle)
 {
-    if (bundle == nullptr)
-        return false;
-
-    const DynamicConfig& config = bundle->printers.get_edited_preset().config;
-    return tinmanx_truthy_option(config, "fiber_enabled") ||
-           tinmanx_payload_option(config, "fiber_cut_gcode") ||
-           (tinmanx_positive_option(config, "fiber_cut_distance") &&
-            tinmanx_positive_option(config, "composite_nozzle_diameter")) ||
-           tinmanx_selected_printer_matches_fiberseek(bundle);
+    return bundle != nullptr && selected_printer_supports_continuous_fiber(*bundle);
 }
 
 static bool tinmanx_process_preset_uses_continuous_fiber(const Preset& preset)
 {
-    const DynamicConfig& config = preset.config;
-    if (tinmanx_truthy_option(config, "fiber_generate_perimeters") ||
-        tinmanx_truthy_option(config, "fiber_generate_infill") ||
-        tinmanx_truthy_option(config, "fiber_enabled") ||
-        tinmanx_payload_option(config, "fiber_reinforcement_payload"))
+    // The slicer's own rule, so a process listed under Plastic Only never runs the fibre planner.
+    if (continuous_fiber_requested(preset.config))
         return true;
 
     std::string name = preset.name;
@@ -225,9 +132,7 @@ static bool tinmanx_process_preset_uses_continuous_fiber(const Preset& preset)
 
 static bool tinmanx_filament_preset_is_cfc_slot_profile(const Preset& preset)
 {
-    std::string name = get_preset_bare_name(Preset::remove_suffix_modified(preset.name));
-    boost::algorithm::trim(name);
-    return boost::starts_with(name, "CFC ");
+    return filament_is_cfc_slot_profile(preset);
 }
 
 static size_t tinmanx_count_cfc_slot_profiles(const PresetCollection* collection)
@@ -244,16 +149,8 @@ static size_t tinmanx_count_cfc_slot_profiles(const PresetCollection* collection
 
 static bool tinmanx_filament_preset_allowed_for_slot(const PresetBundle* bundle, int filament_idx, const Preset& preset)
 {
-    if (bundle == nullptr || filament_idx < 0 || !tinmanx_selected_printer_supports_continuous_fiber(bundle))
-        return true;
-
-    const bool cfc_profile = tinmanx_filament_preset_is_cfc_slot_profile(preset);
-    if (filament_idx == 0)
-        return !cfc_profile;
-    if (filament_idx == 1)
-        return cfc_profile;
-
-    return true;
+    return bundle == nullptr || filament_idx < 0 ||
+           filament_fits_continuous_fiber_lane(*bundle, static_cast<size_t>(filament_idx), preset);
 }
 
 static ConfigOptionStrings* tinmanx_clone_project_string_option(DynamicPrintConfig* config, const char* key, size_t min_size)
@@ -522,6 +419,10 @@ std::optional<FilamentSelectionColor> PresetComboBox::pending_filament_color() c
     std::string ctype;
     std::vector<std::string> colors;
     if (idx < 0) {
+        // Tinman: with "Keep slot colors when changing filament" on, a preset picked from the list leaves the
+        // slot's color as it is. A printer slot (AMS or CFS) picked from the list still brings its own color.
+        if (wxGetApp().app_config->get_bool("keep_filament_slot_colour"))
+            return std::nullopt;
         // ORCA: The combo displays the preset alias while
         // the stored preset name usually carries a printer suffix. Resolving with the raw display
         // value via find_preset() fails for such presets, so this returned early and the
@@ -707,9 +608,7 @@ void PresetComboBox::update(std::string select_preset_name)
     {
         const Preset& preset = presets[i];
         const bool is_selected = preset.name == select_preset_name;
-        if (m_type == Preset::TYPE_PRINTER &&
-            !is_selected &&
-            !tinmanx_machine_preset_allowed(preset.name, preset.config.opt_string("printer_model")))
+        if (m_type == Preset::TYPE_PRINTER && !is_selected && !tinmanx_machine_preset_listed(preset))
             continue;
         if (m_type == Preset::TYPE_FILAMENT &&
             !tinmanx_filament_preset_allowed_for_slot(m_preset_bundle, m_filament_idx, preset))
@@ -1616,13 +1515,12 @@ void PlaterPresetComboBox::update()
                             m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection() ? false :
                             i == m_collection->get_selected_idx();
 
-        const bool canonical_machine_preset = m_type != Preset::TYPE_PRINTER ||
-            tinmanx_machine_preset_allowed(preset.name, preset.config.opt_string("printer_model"));
-        // A host address is saved as a user preset derived from one of the four
+        const bool listed_machine_preset = m_type != Preset::TYPE_PRINTER || tinmanx_machine_preset_listed(preset);
+        // A host address used to be saved as a user preset derived from one of the four
         // curated nozzle profiles. Keep only the active derivative in the combo;
         // otherwise filtering it leaves the widget with no selection and it
         // paints the first unrelated model while the real config stays active.
-        if (!canonical_machine_preset && !is_selected)
+        if (!listed_machine_preset && !is_selected)
             continue;
 
         if (m_type == Preset::TYPE_FILAMENT &&
@@ -1642,7 +1540,7 @@ void PlaterPresetComboBox::update()
         bool single_bar = false;
         wxString name = from_u8(preset.name);
         preset_aliases[name] = get_preset_name(preset).utf8_string(); // ORCA
-        if (m_type == Preset::TYPE_PRINTER && is_selected && !canonical_machine_preset) {
+        if (m_type == Preset::TYPE_PRINTER && is_selected && !listed_machine_preset) {
             const std::string printer_model = preset.config.opt_string("printer_model");
             if (!tinmanx_canonical_machine_preset_name(
                     preset.name, printer_model, preset.config.opt_string("printer_variant")).empty())

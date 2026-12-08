@@ -1,14 +1,20 @@
 #include "TinManMachineProfileContract.hpp"
 
 #include "AppConfig.hpp"
+#include "Config.hpp"
+#include "LocalesUtils.hpp"
+#include "Preset.hpp"
 #include "PrintConfig.hpp"
 #include "TinManHardwareCatalog.hpp"
+#include "libslic3r.h"
 
 #include <algorithm>
 #include <array>
 #include <boost/log/trivial.hpp>
+#include <cmath>
 #include <map>
 #include <string_view>
+#include <vector>
 
 namespace Slic3r {
 
@@ -16,6 +22,7 @@ namespace {
 
 constexpr std::string_view connection_section = "tinman_machine_connections";
 constexpr std::string_view nozzle_volume_section = "nozzle_volume_types";
+constexpr std::string_view machine_nozzle_section = "tinman_machine_nozzles";
 constexpr std::array<std::string_view, 13> connection_options {{
     "bbl_use_printhost",
     "host_type",
@@ -64,6 +71,15 @@ std::string_view matched_model(std::string_view preset_name, std::string_view ma
 {
     const auto *definition = tinmanx_hardware_catalog().match(preset_name, machine_hint);
     return definition ? std::string_view(definition->model) : std::string_view();
+}
+
+// An empty printer agent is the default one, which is Orca for every non-Bambu machine (the agent
+// picker stores Orca that way), so it is the same agent as "orca", and replacing one with the other
+// would only show up as an unsaved change.
+bool same_printer_agent(std::string_view lhs, std::string_view rhs)
+{
+    const auto agent = [](std::string_view id) { return id.empty() ? std::string_view("orca") : id; };
+    return agent(lhs) == agent(rhs);
 }
 
 bool is_canonical_machine_name(std::string_view name, std::string_view model, std::string_view nozzle)
@@ -176,6 +192,14 @@ bool is_prusalink_model(std::string_view model)
     return definition && definition->connection_mode == TinManConnectionMode::PrusaLink;
 }
 
+// The Seeker 3 is a Moonraker printer, but it must use the FibreSeek host so
+// every send runs its pre-send checks (src/slic3r/Utils/FibreSeek.hpp).
+bool is_fibreseek_model(std::string_view model)
+{
+    const auto *definition = family_for_model(model);
+    return definition && definition->connection_mode == TinManConnectionMode::FibreSeek;
+}
+
 // Prusa Buddy firmware is reached through PrusaLink on the LAN or PrusaConnect
 // in the cloud. It has no Moonraker API.
 bool is_prusa_buddy_host_type(std::string_view host_type)
@@ -211,6 +235,24 @@ bool tinmanx_machine_preset_allowed(const std::string &preset_name, const std::s
     return tinmanx_managed_machine_preset(preset_name, machine_hint);
 }
 
+bool tinmanx_machine_preset_listed(const Preset &preset)
+{
+    const std::string &machine_hint = preset.config.opt_string("printer_model");
+    if (tinmanx_machine_preset_allowed(preset.name, machine_hint))
+        return true;
+    if (!preset.is_user())
+        return false;
+
+    const std::string_view name = bare_preset_name(preset.name);
+    const auto named_after = [name](std::string_view source) {
+        source = bare_preset_name(source);
+        return !source.empty() && name.size() > source.size() && name.substr(0, source.size()) == source;
+    };
+    return !named_after(preset.inherits()) &&
+           !named_after(tinmanx_canonical_machine_preset_name(preset.name, machine_hint,
+                                                              preset.config.opt_string("printer_variant")));
+}
+
 bool tinmanx_managed_machine_preset(const std::string &preset_name, const std::string &machine_hint)
 {
     const std::string_view model = matched_model(preset_name, machine_hint);
@@ -226,6 +268,11 @@ bool tinmanx_managed_machine_preset(const std::string &preset_name, const std::s
         if (is_canonical_machine_name(bare_name, model, nozzle))
             return true;
     return false;
+}
+
+bool tinmanx_runtime_connection_machine(const std::string &preset_name, const std::string &machine_hint)
+{
+    return !matched_model(preset_name, machine_hint).empty();
 }
 
 bool tinmanx_runtime_connection_option(const std::string &option_name)
@@ -250,7 +297,7 @@ bool tinmanx_enforce_machine_connection_contract(const std::string &preset_name,
 
     bool changed = false;
     if (!expected_agent.empty() && printer_config.has("printer_agent") &&
-        printer_config.opt_string("printer_agent") != expected_agent) {
+        !same_printer_agent(printer_config.opt_string("printer_agent"), expected_agent)) {
         printer_config.set_key_value("printer_agent", new ConfigOptionString(expected_agent));
         changed = true;
     }
@@ -268,6 +315,14 @@ bool tinmanx_enforce_machine_connection_contract(const std::string &preset_name,
     if (is_prusalink_model(model) && printer_config.has("host_type") &&
         !is_prusa_buddy_host_type(printer_config.option("host_type")->serialize())) {
         printer_config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htPrusaLink));
+        changed = true;
+    }
+
+    // A Seeker 3 saved or restored with plain Moonraker (or Orca's OctoPrint
+    // default) would skip the FibreSeek checks.
+    if (is_fibreseek_model(model) && printer_config.has("host_type") &&
+        printer_config.opt_enum<PrintHostType>("host_type") != htFibreSeek) {
+        printer_config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htFibreSeek));
         changed = true;
     }
 
@@ -329,8 +384,10 @@ bool tinmanx_prepare_connection_for_save(const std::string &preset_name,
     if (agent != "snapmaker" && agent != "moonraker")
         return changed;
 
+    // FibreSeek is Moonraker plus pre-send checks; keep it.
     if (printer_config.has("host_type") &&
-        printer_config.opt_enum<PrintHostType>("host_type") != htMoonraker) {
+        printer_config.opt_enum<PrintHostType>("host_type") != htMoonraker &&
+        printer_config.opt_enum<PrintHostType>("host_type") != htFibreSeek) {
         printer_config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htMoonraker));
         changed = true;
     }
@@ -488,6 +545,51 @@ std::string tinmanx_canonical_machine_preset_name(const std::string &preset_name
     return std::string(model) + " " + std::string(nozzle) + " nozzle - TinMan Codex";
 }
 
+void tinmanx_remember_machine_nozzle(AppConfig &config, const std::string &preset_name, const std::string &machine_hint)
+{
+    const std::string_view model = matched_model(preset_name, machine_hint);
+    if (model.empty())
+        return;
+    const std::string_view bare_name = bare_preset_name(preset_name);
+    for (const std::string &nozzle : tinmanx_hardware_catalog().nozzle_variants)
+        if (is_canonical_machine_name(bare_name, model, nozzle)) {
+            config.set_str(std::string(machine_nozzle_section), std::string(model), nozzle);
+            return;
+        }
+}
+
+std::string tinmanx_model_pick_machine_preset_name(const AppConfig *config, const std::string &model,
+                                                   const std::string &current_model,
+                                                   const std::string &current_variant)
+{
+    const std::string_view machine = matched_model(model, model);
+    if (machine.empty())
+        return {};
+    const auto &nozzles = tinmanx_hardware_catalog().nozzle_variants;
+    const auto supported = [&nozzles](const std::string &nozzle) {
+        return std::find(nozzles.begin(), nozzles.end(), nozzle) != nozzles.end();
+    };
+    std::string nozzle = nozzles.front();
+    if (matched_model(current_model, current_model) == machine && supported(current_variant))
+        nozzle = current_variant;
+    else if (const std::string remembered = config ? config->get(std::string(machine_nozzle_section), std::string(machine)) : std::string();
+             supported(remembered))
+        nozzle = remembered;
+    return tinmanx_canonical_machine_preset_name(model, model, nozzle);
+}
+
+std::string tinmanx_uniform_tool_nozzle_preset_name(const std::string &model, const std::vector<double> &nozzle_diameters)
+{
+    if (nozzle_diameters.empty() ||
+        std::any_of(nozzle_diameters.begin(), nozzle_diameters.end(),
+                    [&nozzle_diameters](double diameter) { return std::fabs(diameter - nozzle_diameters.front()) > EPSILON; }))
+        return {};
+    for (const std::string &nozzle : tinmanx_hardware_catalog().nozzle_variants)
+        if (std::fabs(string_to_double_decimal_point(nozzle) - nozzle_diameters.front()) < EPSILON)
+            return tinmanx_canonical_machine_preset_name(model, model, nozzle);
+    return {};
+}
+
 bool tinmanx_process_preset_allowed(const std::string &preset_name, const std::string &active_printer_name)
 {
     const std::string_view model = matched_model(active_printer_name, {});
@@ -600,6 +702,8 @@ bool tinmanx_remember_machine_connection(AppConfig &app_config,
                 value = "moonraker";
             else if (is_prusalink_model(model) && !is_prusa_buddy_host_type(value))
                 value = "prusalink";
+            else if (is_fibreseek_model(model))
+                value = "fibreseek";
         } else if (option == "print_host" && !k2_host.empty()) {
             value = print_host;
         } else if (option == "print_host_webui" && !k2_host.empty()) {
@@ -655,7 +759,8 @@ bool tinmanx_restore_machine_connection(const AppConfig &app_config,
         const std::string value = app_config.get(std::string(connection_section), key);
         if (value.empty())
             continue;
-        if (current_option->serialize() == value) {
+        if (current_option->serialize() == value ||
+            (option_name == "printer_agent" && same_printer_agent(printer_config.opt_string(option_name), value))) {
             restored = true;
             continue;
         }
@@ -679,6 +784,15 @@ bool tinmanx_restore_machine_connection(const AppConfig &app_config,
         }
     }
     return tinmanx_enforce_machine_connection_contract(preset_name, printer_config) || restored;
+}
+
+void tinmanx_restore_selected_printer_connection(const AppConfig &app_config, PresetCollection &printers)
+{
+    Preset &edited = printers.get_edited_preset();
+    tinmanx_restore_machine_connection(app_config, edited.name, edited.config);
+    Preset &saved = printers.get_selected_preset();
+    if (saved.name == edited.name && !saved.is_system && !saved.is_default)
+        tinmanx_enforce_machine_connection_contract(saved.name, saved.config);
 }
 
 } // namespace Slic3r

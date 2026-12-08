@@ -64,6 +64,9 @@ public:
     static std::string set_temperature(unsigned int temperature, GCodeFlavor flavor, bool wait = false, int tool = -1, std::string comment = std::string());
 
     std::string set_temperature(unsigned int temperature, bool wait = false, int tool = -1) const;
+    // Tinman: the heater every nozzle temperature names, whatever the filament; -1 (the default)
+    // keeps the rule above. A plastic-only job on a FibreSeek printer sets the firmware's plastic tool, T1.
+    void set_fixed_heater_tool(int tool) { m_fixed_heater_tool = tool; }
     std::string set_bed_temperature(int temperature, bool wait = false);
     std::string set_chamber_temperature(int temperature, bool wait = false);
     std::string set_print_acceleration(unsigned int acceleration)   { return set_acceleration_internal(Acceleration::Print, acceleration); }
@@ -138,10 +141,13 @@ public:
     // To be called by the CoolingBuffer from another thread.
     // ORCA: `part_cooling_fan_min_pwm` (0-100, default 0) is a floor applied only when `speed` is non-zero, used to overcome
     // PWM start-up thresholds on fans that won't spool below a certain duty cycle. A `speed` of 0 is always honoured.
-    static std::string set_fan(const GCodeFlavor gcode_flavor, unsigned int speed, unsigned int part_cooling_fan_min_pwm = 0);
+    // Tinman: a `fan_index` of 0 or more writes M106 P<fan_index>, for a printer whose M106 without P drives more
+    // than one fan (continuous_fiber_part_cooling_fan_index()). The default -1 writes the plain command. The index
+    // rides on this one writer so the PWM floor and each flavor's form stay in one place.
+    static std::string set_fan(const GCodeFlavor gcode_flavor, unsigned int speed, unsigned int part_cooling_fan_min_pwm = 0, int fan_index = -1);
     // To be called by the main thread. It always emits the G-code, it does not remember the previous state.
     // Keeping the state is left to the CoolingBuffer, which runs asynchronously on another thread.
-    std::string set_fan(unsigned int speed) const;
+    std::string set_fan(unsigned int speed, int fan_index = -1) const;
     //BBS: set additional fan speed for BBS machine only
     static std::string set_additional_fan(unsigned int speed);
     static std::string set_exhaust_fan(int speed);
@@ -261,6 +267,7 @@ private:
 	// Extruders are sorted by their ID, so that binary search is possible.
     std::vector<Extruder> m_filament_extruders;
     bool            m_single_extruder_multi_material;
+    int             m_fixed_heater_tool { -1 };
     std::vector<Extruder*> m_curr_filament_extruder;
     int        m_curr_extruder_id;
     unsigned int              m_last_acceleration;

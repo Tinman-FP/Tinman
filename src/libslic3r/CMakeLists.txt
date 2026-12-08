@@ -159,8 +159,6 @@ set(lisbslic3r_sources
     ExtrusionSimulator.hpp
     FaceDetector.cpp
     FaceDetector.hpp
-    FiberseekCompositePlanner.cpp
-    FiberseekCompositePlanner.hpp
     Feature/FuzzySkin/FuzzySkin.cpp
     Feature/FuzzySkin/FuzzySkin.hpp
     Feature/Interlocking/InterlockingGenerator.cpp
@@ -439,6 +437,8 @@ set(lisbslic3r_sources
     PrinterBedAssets.hpp
     PresetCacheFormat.cpp
     PresetCacheFormat.hpp
+    LocalVendorPresets.cpp
+    LocalVendorPresets.hpp
     Preset.cpp
     Preset.hpp
     TinManMachineProfileContract.cpp
@@ -449,6 +449,8 @@ set(lisbslic3r_sources
     ConfigResolutionTrace.hpp
     CloudProfileSnapshot.cpp
     CloudProfileSnapshot.hpp
+    FibreSeekMaterials.cpp
+    FibreSeekMaterials.hpp
     FilamentSelection.cpp
     FilamentSelection.hpp
     ProfileScopeMigration.cpp

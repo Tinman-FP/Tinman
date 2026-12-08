@@ -250,7 +250,7 @@ ArrangePolygon ArrangeJob::prepare_arrange_polygon(void *model_instance, const P
 {
     ModelInstance* instance = (ModelInstance*)model_instance;
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
-    ArrangePolygon polygon = get_instance_arrange_poly(instance, config);
+    ArrangePolygon polygon = get_instance_arrange_poly(instance, config, &m_overhangs);
     if (mapping_plate != nullptr)
         set_arrange_polygon_bed_exclusion_extruders(polygon, *instance->get_object(), *mapping_plate, config);
     return polygon;
@@ -636,6 +636,7 @@ void ArrangeJob::prepare()
     m_plater->get_notification_manager()->bbl_close_plateinfo_notification();
 
     params = init_arrange_params(m_plater);
+    m_overhangs = overhang_lookup(params);
 
     //BBS update extruder params and speed table before arranging
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();

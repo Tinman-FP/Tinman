@@ -96,6 +96,7 @@
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/FibreSeekMaterials.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/Geometry.hpp"
@@ -499,9 +500,19 @@ static std::vector<NozzleVolumeType> nozzle_volume_types_per_nozzle(const Dynami
     return result;
 }
 
+// The "found error" line alone doesn't say what went wrong, so print the reason first when the
+// exit code has one: a caller reading stdout then sees it without the log or result.json.
+static void print_cli_error_reason(int code)
+{
+    const auto it = cli_errors.find(code);
+    if (code != CLI_SUCCESS && it != cli_errors.end() && !it->second.empty())
+        boost::nowide::cout << "error " << code << ": " << it->second << std::endl;
+}
+
 //BBS: add flush and exit
 #if defined(__linux__) || defined(__LINUX__)
-#define flush_and_exit(ret)     { boost::nowide::cout << __FUNCTION__ << " found error, return "<<ret<<", exit..." << std::endl;\
+#define flush_and_exit(ret)     { print_cli_error_reason(ret);\
+    boost::nowide::cout << __FUNCTION__ << " found error, return "<<ret<<", exit..." << std::endl;\
     g_cli_callback_mgr.stop();\
     boost::nowide::cout.flush();\
     boost::nowide::cerr.flush();\
@@ -510,7 +521,8 @@ static std::vector<NozzleVolumeType> nozzle_volume_types_per_nozzle(const Dynami
     }\
     return(ret);}
 #else
-#define flush_and_exit(ret)     { boost::nowide::cout << __FUNCTION__ << " found error, exit" << std::endl;\
+#define flush_and_exit(ret)     { print_cli_error_reason(ret);\
+    boost::nowide::cout << __FUNCTION__ << " found error, exit" << std::endl;\
     boost::nowide::cout.flush();\
     boost::nowide::cerr.flush();\
     for (Model &model : m_models) {\
@@ -2211,8 +2223,15 @@ int CLI::run(int argc, char **argv)
         return Slic3r::escape_strings_cstyle(keys);
     };
 
-    auto load_config_file = [&resolve_preset, &sliced_info](const std::string& file, DynamicPrintConfig& config, std::string& config_type,
+    // Tinman: why the last load_config_file() failed, for result.json. Its callers record only the generic
+    // "invalid preset file" message otherwise, and the reason reaches stderr alone.
+    std::string config_file_error;
+    auto config_file_error_message = [&config_file_error](int code) {
+        return config_file_error.empty() ? cli_errors[code] : cli_errors[code] + " " + config_file_error;
+    };
+    auto load_config_file = [&resolve_preset, &sliced_info, &config_file_error](const std::string& file, DynamicPrintConfig& config, std::string& config_type,
                                 std::string& config_name, std::string& filament_id, std::string& config_from) {
+        config_file_error.clear();
         if (! boost::filesystem::exists(file)) {
             boost::nowide::cerr << __FUNCTION__<< ": can not find setting file: " << file << std::endl;
             return CLI_FILE_NOTFOUND;
@@ -2226,6 +2245,7 @@ int CLI::run(int argc, char **argv)
             config_substitutions = config.load_from_json(file, config_substitution_rule, key_values, reason);
             if (!reason.empty()) {
                 BOOST_LOG_TRIVIAL(error) <<__FUNCTION__<<  ":Can not load config from file "<<file<<"\n";
+                config_file_error = file + ": " + reason;
                 return CLI_CONFIG_FILE_ERROR;
             }
 
@@ -2236,6 +2256,7 @@ int CLI::run(int argc, char **argv)
             }
             if ((config_from != "system")&&(config_from != "User")&&(config_from != "user")) {
                 boost::nowide::cerr <<__FUNCTION__ << boost::format(":file %1%'s from %2% unsupported") % file % config_from;
+                config_file_error = (boost::format("%1%: \"from\" is \"%2%\", not \"system\" or \"User\".") % file % config_from).str();
                 return CLI_CONFIG_FILE_ERROR;
             }
 
@@ -2246,6 +2267,15 @@ int CLI::run(int argc, char **argv)
 
             if (!resolve_preset(file, config, config_type, config_from, probe_type, reason)) {
                 boost::nowide::cerr << __FUNCTION__ << boost::format(": can not resolve preset %1%: %2%") % file % reason << std::endl;
+                // Name the parent and where it was looked for: a user preset's parent comes from the presets
+                // loaded from the data folder, a system preset's from the vendor profiles around its file.
+                const auto       *inherits = config.option<ConfigOptionString>(BBL_JSON_KEY_INHERITS);
+                const std::string where    = config_from == "system" ? std::string("the vendor profiles around it") :
+                                                                       "the data folder " + data_dir();
+                config_file_error = inherits != nullptr && !inherits->value.empty() ?
+                    (boost::format("%1% names the parent preset \"%2%\", which could not be resolved from %3%: %4%") %
+                     file % inherits->value % where % reason).str() :
+                    (boost::format("%1% has no \"type\", and its type could not be resolved from %2%: %3%") % file % where % reason).str();
                 return CLI_CONFIG_FILE_ERROR;
             }
 
@@ -2264,6 +2294,7 @@ int CLI::run(int argc, char **argv)
             }
             else {
                 boost::nowide::cerr <<__FUNCTION__ << boost::format(": unknown config type %1% of file %2% in load-settings") % config_type % file;
+                config_file_error = (boost::format("%1%: unknown preset type \"%2%\".") % file % config_type).str();
                 return CLI_CONFIG_FILE_ERROR;
             }
             config.normalize_fdm();
@@ -2279,6 +2310,7 @@ int CLI::run(int argc, char **argv)
             //BOOST_LOG_TRIVIAL(info) << "got printable_area "<< config.option("printable_area")->serialize() << std::endl;
         } catch (std::exception &ex) {
             boost::nowide::cerr << __FUNCTION__<< ":Loading setting file \"" << file << "\" failed: " << ex.what() << std::endl;
+            config_file_error = file + ": " + ex.what();
             return CLI_CONFIG_FILE_ERROR;
         }
         return 0;
@@ -2291,7 +2323,7 @@ int CLI::run(int argc, char **argv)
         std::string config_type, config_name, filament_id, config_from;
         int ret = load_config_file(file, config, config_type, config_name, filament_id, config_from);
         if (ret) {
-            record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+            record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
             flush_and_exit(ret);
         }
 
@@ -2394,7 +2426,7 @@ int CLI::run(int argc, char **argv)
                 std::string config_type, config_name, filament_id, config_from;
                 int ret = load_config_file(file, config, config_type, config_name, filament_id, config_from);
                 if (ret) {
-                    record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                    record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                     flush_and_exit(ret);
                 }
 
@@ -2432,7 +2464,7 @@ int CLI::run(int argc, char **argv)
             std::string config_type, config_name, filament_id, config_from;
             int ret = load_config_file(file, config, config_type, config_name, filament_id, config_from);
             if (ret) {
-                record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                 flush_and_exit(ret);
             }
 
@@ -2553,7 +2585,7 @@ int CLI::run(int argc, char **argv)
                 std::string config_type, config_name, filament_id, config_from;
                 int ret = load_config_file(file, config, config_type, config_name, filament_id, config_from);
                 if (ret) {
-                    record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                    record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                     flush_and_exit(ret);
                 }
 
@@ -2645,7 +2677,7 @@ int CLI::run(int argc, char **argv)
                     std::string config_type, config_name, filament_id, config_from;
                     int ret = load_config_file(system_printer_path, config, config_type, config_name, filament_id, config_from);
                     if (ret) {
-                        record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                        record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                         flush_and_exit(ret);
                     }
 
@@ -2686,7 +2718,7 @@ int CLI::run(int argc, char **argv)
                     std::string config_type, config_name, filament_id, config_from;
                     int ret = load_config_file(system_process_path, config, config_type, config_name, filament_id, config_from);
                     if (ret) {
-                        record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                        record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                         flush_and_exit(ret);
                     }
                     current_print_compatible_printers  = config.option<ConfigOptionStrings>("compatible_printers", true)->values;
@@ -2717,7 +2749,7 @@ int CLI::run(int argc, char **argv)
                     int ret = load_config_file(file, config, config_type, config_name, filament_id, config_from);
                     if (ret) {
                         BOOST_LOG_TRIVIAL(error) << boost::format("load uptodate_filaments %1% fail, index %2%!")%file %index;
-                        record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                        record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                         flush_and_exit(ret);
                     }
 
@@ -2756,7 +2788,7 @@ int CLI::run(int argc, char **argv)
                     std::string config_type, config_name, filament_id, config_from;
                     int ret = load_config_file(system_filament_path, config, config_type, config_name, filament_id, config_from);
                     if (ret) {
-                        record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                        record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                         flush_and_exit(ret);
                     }
 
@@ -2840,7 +2872,7 @@ int CLI::run(int argc, char **argv)
                 std::string config_type, config_name, filament_id, config_from;
                 int ret = load_config_file(system_printer_path, config, config_type, config_name, filament_id, config_from);
                 if (ret) {
-                    record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                    record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                     flush_and_exit(ret);
                 }
                 upward_compatible_printers = config.option<ConfigOptionStrings>("upward_compatible_machine", true)->values;
@@ -2864,7 +2896,7 @@ int CLI::run(int argc, char **argv)
                 std::string config_type, config_name, filament_id, config_from;
                 int ret = load_config_file(system_process_path, config, config_type, config_name, filament_id, config_from);
                 if (ret) {
-                    record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                    record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                     flush_and_exit(ret);
                 }
                 current_print_compatible_printers  = config.option<ConfigOptionStrings>("compatible_printers", true)->values;
@@ -2896,11 +2928,20 @@ int CLI::run(int argc, char **argv)
     //      same pair. Behaviour is unchanged where an explicit list exists: is_compatible_with_printer
     //      does the same name match, and returns true when both list and condition are empty (which
     //      matches the "old 3mf, no compatible printers" path below).
+    //      Tinman: each printer goes in by its own name with its system parent, as the GUI checks it.
+    //      Passing the parent as the name refused a user printer that the process lists by its own
+    //      name, and let a detached printer (no parent, so an empty name) through whatever the list.
     auto check_compat = [](const DynamicPrintConfig &process_cfg,
                            const DynamicPrintConfig &printer_cfg,
-                           const std::string        &printer_name) -> bool {
-        return is_compatible_with_printer(process_cfg, Preset::TYPE_PRINT, printer_cfg, printer_name);
+                           const std::string        &printer_name,
+                           const std::string        &printer_parent) -> bool {
+        return is_compatible_with_printer(process_cfg, Preset::TYPE_PRINT, printer_cfg, printer_name, printer_parent);
     };
+    const std::string new_printer_parent = new_printer_config_is_system ? std::string() : new_printer_system_name;
+    // A 3MF names its printer in printer_settings_id and its parent in inherits_group, which is the
+    // printer's own name (or missing) for a system preset.
+    const std::string &current_printer_own_name = current_printer_name.empty() ? current_printer_system_name : current_printer_name;
+    const std::string current_printer_parent = current_printer_system_name != current_printer_own_name ? current_printer_system_name : std::string();
 
     //ORCA: a 3MF's project config does not carry compatible_printers / compatible_printers_condition.
     //      PresetBundle::construct_full_config() erases both and re-emits them as
@@ -2931,7 +2972,7 @@ int CLI::run(int argc, char **argv)
     if (!new_printer_name.empty()) {
         if (!new_process_name.empty()) {
             //new process + new printer: both configs came from --load-settings
-            process_compatible = check_compat(load_process_config, load_machine_config, new_printer_system_name);
+            process_compatible = check_compat(load_process_config, load_machine_config, new_printer_name, new_printer_parent);
             BOOST_LOG_TRIVIAL(info) << boost::format("new printer %1%, inherited from %2%, new process %3%, inherited from %4% ,compatible %5%")
                 %new_printer_name %new_printer_system_name %new_process_name %new_process_system_name %process_compatible;
         }
@@ -2947,7 +2988,7 @@ int CLI::run(int argc, char **argv)
                 const DynamicPrintConfig process_cfg = current_process_full_config.empty()
                                                            ? cli_process_compat_config(m_print_config)
                                                            : current_process_full_config;
-                process_compatible = check_compat(process_cfg, load_machine_config, new_printer_system_name);
+                process_compatible = check_compat(process_cfg, load_machine_config, new_printer_name, new_printer_parent);
             }
             BOOST_LOG_TRIVIAL(info) << boost::format("new printer %1%, inherited from %2%, old process %3%, inherited from %4% ,compatible %5%")
                 %new_printer_name %new_printer_system_name %current_process_name %current_process_system_name %process_compatible;
@@ -2959,7 +3000,7 @@ int CLI::run(int argc, char **argv)
         //holds the embedded printer's printer_notes / nozzle_diameter.
         {
             const DynamicPrintConfig &printer_cfg = current_printer_full_config.empty() ? m_print_config : current_printer_full_config;
-            process_compatible = check_compat(load_process_config, printer_cfg, current_printer_system_name);
+            process_compatible = check_compat(load_process_config, printer_cfg, current_printer_own_name, current_printer_parent);
         }
         BOOST_LOG_TRIVIAL(info) << boost::format("old printer %1%, inherited from %2%, new process %3%, inherited from %4% ,compatible %5%")
             %current_printer_name %current_printer_system_name %new_process_name %new_process_system_name %process_compatible;
@@ -2967,9 +3008,13 @@ int CLI::run(int argc, char **argv)
     else {
         //both sides 3MF-embedded (pure reprocess)
         if (!current_process_full_config.empty() && !current_printer_full_config.empty())
-            process_compatible = check_compat(current_process_full_config, current_printer_full_config, current_printer_system_name);
-        else
-            process_compatible = std::find(current_print_compatible_printers.begin(), current_print_compatible_printers.end(), current_printer_system_name) != current_print_compatible_printers.end();
+            process_compatible = check_compat(current_process_full_config, current_printer_full_config, current_printer_own_name, current_printer_parent);
+        else {
+            // The 3MF's compatible list alone, by the same name rule.
+            DynamicPrintConfig listed;
+            listed.set_key_value("compatible_printers", new ConfigOptionStrings(current_print_compatible_printers));
+            process_compatible = check_compat(listed, m_print_config, current_printer_own_name, current_printer_parent);
+        }
         if (!process_compatible && current_print_compatible_printers.empty())
         {
             BOOST_LOG_TRIVIAL(info) << boost::format("old 3mf, no compatible printers, set to compatible");
@@ -3490,7 +3535,7 @@ int CLI::run(int argc, char **argv)
                 std::string config_type, config_name, filament_id, config_from, downward_printer;
                 int ret = load_config_file(file_path, config, config_type, config_name, filament_id, config_from);
                 if (ret) {
-                    record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                    record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                     flush_and_exit(ret);
                 }
                 if ((config_type != "process") || (config_from != "system")) {
@@ -4278,6 +4323,11 @@ int CLI::run(int argc, char **argv)
         // exporting the merged configuration in JSON or 3MF.
         const auto *filaments = m_print_config.option<ConfigOptionStrings>("filament_settings_id");
         tinmanx_normalize_multitool_config(m_print_config, filaments ? filaments->values.size() : 1);
+        // FibreSeek: the fibre writers read the strand data (diameter, linear density) from
+        // continuous_fiber_*. PresetBundle::full_fff_config takes it from the effective CFC
+        // composite for the GUI; do the same here, or a CLI fibre slice stops with "diameter
+        // is not set" although the composite profile sets it.
+        apply_continuous_fiber_strand_data(m_print_config);
     } else {
         boost::nowide::cerr << "invalid printer_technology " << std::endl;
         record_exit_reson(outfile_dir, CLI_INVALID_PRINTER_TECH, 0, cli_errors[CLI_INVALID_PRINTER_TECH], sliced_info);
@@ -4760,7 +4810,7 @@ int CLI::run(int argc, char **argv)
             std::string file_path = use_default?(default_path+file+".json"):file;
             int ret = load_config_file(file_path, config, config_type, config_name, filament_id, config_from);
             if (ret) {
-                record_exit_reson(outfile_dir, ret, 0, cli_errors[ret], sliced_info);
+                record_exit_reson(outfile_dir, ret, 0, config_file_error_message(ret), sliced_info);
                 flush_and_exit(ret);
             }
             if ((config_type != "machine") || (config_from != "system")) {
@@ -5430,6 +5480,7 @@ int CLI::run(int argc, char **argv)
                 partplate_list.select_plate(i);
                 BOOST_LOG_TRIVIAL(info) << boost::format("plate %1% set to selected") % i;
                 size_t plate_obj_count = assemble_plate.loaded_obj_list.size();
+                OverhangLookup overhangs = overhang_lookup(arrange_cfg);
                 for (size_t oidx = 0; oidx < plate_obj_count; ++oidx)
                 {
                     ModelObject* mo = assemble_plate.loaded_obj_list[oidx];
@@ -5437,7 +5488,7 @@ int CLI::run(int argc, char **argv)
                     for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx)
                     {
                         ModelInstance* minst = mo->instances[inst_idx];
-                        ArrangePolygon   ap = get_instance_arrange_poly(minst, m_print_config);
+                        ArrangePolygon   ap = get_instance_arrange_poly(minst, m_print_config, &overhangs);
                         ap.itemid = selected.size();
                         selected.emplace_back(std::move(ap));
                         BOOST_LOG_TRIVIAL(debug) << boost::format("plate %1%: add object %2%  object index %3%, into selected") % (i+1) % ap.name %(oidx+1);
@@ -7161,42 +7212,48 @@ int CLI::run(int argc, char **argv)
                                        flush_and_exit(CLI_GCODE_PATH_CONFLICTS);
                                     }
 
+                                    // Reports one slicing warning of this plate; returns the exit code to stop with, or 0.
+                                    // flush_and_exit() returns from CLI::run, so the callers call it.
+                                    auto report_slicing_warning = [&](const PrintBase::SlicingStatus &status) -> int {
+                                        if ((status.warning_step == -1) || (status.message_type == PrintStateBase::SlicingDefaultNotification))
+                                            return 0;
+                                        sliced_plate_info.warning_message = status.text;
+
+                                        if (status.warning_level == PrintStateBase::WarningLevel::NON_CRITICAL) {
+                                            BOOST_LOG_TRIVIAL(warning) << "plate "<< index+1<< ": found NON_CRITICAL slicing warnings: "<<status.text <<std::endl;
+                                            // Always record for AI/CI consumers; under --strict, elevate to a
+                                            // non-zero exit so scripted pipelines don't ship a "warning OK" slice.
+                                            cli_record_warning(sliced_info, "slicing_warning_non_critical",
+                                                               nlohmann::json{{"plate_id", index+1}, {"text", status.text}});
+                                            if (sliced_info.strict_mode) {
+                                                sliced_info.sliced_plates.push_back(sliced_plate_info);
+                                                record_exit_reson(outfile_dir, CLI_SLICING_ERROR, index+1, cli_errors[CLI_SLICING_ERROR], sliced_info);
+                                                return CLI_SLICING_ERROR;
+                                            }
+                                        }
+                                        else {
+                                            BOOST_LOG_TRIVIAL(warning) << boost::format("plate %1%: found slicing warnings: %2%, no_check=%3%")%(index+1) %status.text %no_check;
+                                            if (!no_check) {
+                                                //only following message will be reported under import mode
+                                                if (status.message_type == PrintStateBase::SlicingEmptyGcodeLayers
+                                                    || status.message_type == PrintStateBase::SlicingGcodeOverlap)
+                                                {
+                                                    sliced_info.sliced_plates.push_back(sliced_plate_info);
+                                                    record_exit_reson(outfile_dir, CLI_SLICING_ERROR, index+1, cli_errors[CLI_SLICING_ERROR], sliced_info);
+                                                    return CLI_SLICING_ERROR;
+                                                }
+                                            }
+                                        }
+                                        return 0;
+                                    };
+
                                     //check the warnings
                                     if (!g_slicing_warnings.empty())
                                     {
                                         for (unsigned int i = 0; i < g_slicing_warnings.size(); i++)
                                         {
-                                            PrintBase::SlicingStatus& status = g_slicing_warnings[i];
-                                            if ((status.warning_step != -1) && (status.message_type != PrintStateBase::SlicingDefaultNotification))
-                                            {
-                                                sliced_plate_info.warning_message = status.text;
-
-                                                if (status.warning_level == PrintStateBase::WarningLevel::NON_CRITICAL) {
-                                                    BOOST_LOG_TRIVIAL(warning) << "plate "<< index+1<< ": found NON_CRITICAL slicing warnings: "<<status.text <<std::endl;
-                                                    // Always record for AI/CI consumers; under --strict, elevate to a
-                                                    // non-zero exit so scripted pipelines don't ship a "warning OK" slice.
-                                                    cli_record_warning(sliced_info, "slicing_warning_non_critical",
-                                                                       nlohmann::json{{"plate_id", index+1}, {"text", status.text}});
-                                                    if (sliced_info.strict_mode) {
-                                                        sliced_info.sliced_plates.push_back(sliced_plate_info);
-                                                        record_exit_reson(outfile_dir, CLI_SLICING_ERROR, index+1, cli_errors[CLI_SLICING_ERROR], sliced_info);
-                                                        flush_and_exit(CLI_SLICING_ERROR);
-                                                    }
-                                                }
-                                                else {
-                                                    BOOST_LOG_TRIVIAL(warning) << boost::format("plate %1%: found slicing warnings: %2%, no_check=%3%")%(index+1) %status.text %no_check;
-                                                    if (!no_check) {
-                                                        //only following message will be reported under import mode
-                                                        if (status.message_type == PrintStateBase::SlicingEmptyGcodeLayers
-                                                            || status.message_type == PrintStateBase::SlicingGcodeOverlap)
-                                                        {
-                                                            sliced_info.sliced_plates.push_back(sliced_plate_info);
-                                                            record_exit_reson(outfile_dir, CLI_SLICING_ERROR, index+1, cli_errors[CLI_SLICING_ERROR], sliced_info);
-                                                            flush_and_exit(CLI_SLICING_ERROR);
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            if (const int warning_exit = report_slicing_warning(g_slicing_warnings[i]))
+                                                flush_and_exit(warning_exit);
                                         }
                                         g_slicing_warnings.clear();
                                     }
@@ -7214,6 +7271,13 @@ int CLI::run(int argc, char **argv)
                                     BOOST_LOG_TRIVIAL(info) << "process finished, will export gcode temporarily to " << outfile << std::endl;
                                     temp_time = (long long)Slic3r::Utils::get_current_time_utc();
                                     outfile = print_fff->export_gcode(outfile, gcode_result, nullptr);
+                                    // Warnings raised during the export (the native fibre planner's, the composite writer's,
+                                    // Precise Seam's) arrive after the check above: report this plate's the same way, so
+                                    // none is left for the next plate.
+                                    for (const PrintBase::SlicingStatus &status : g_slicing_warnings)
+                                        if (const int warning_exit = report_slicing_warning(status))
+                                            flush_and_exit(warning_exit);
+                                    g_slicing_warnings.clear();
                                     time_using_cache = time_using_cache + ((long long)Slic3r::Utils::get_current_time_utc() - temp_time);
                                     BOOST_LOG_TRIVIAL(info) << "export_gcode finished: time_using_cache update to " << time_using_cache << " secs.";
                                     if (gcode_result && gcode_result->gcode_check_result.error_code) {

@@ -1,7 +1,10 @@
 #ifndef MODELARRANGE_HPP
 #define MODELARRANGE_HPP
 
+#include <array>
 #include <functional>
+#include <map>
+#include <utility>
 #include <cstddef>
 #include <libslic3r/Arrange.hpp>
 #include <vector>
@@ -97,7 +100,19 @@ arrangement::ArrangePolygon get_arrange_poly(T obj, const DynamicPrintConfig &co
 template<>
 arrangement::ArrangePolygon get_arrange_poly(ModelInstance* inst, const DynamicPrintConfig& config);
 
-ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const DynamicPrintConfig& config);
+// Tinman: get_instance_arrange_poly() looks for an instance's overhangs, for auto spacing beside tree
+// support, only when the arrange uses them, and once per object and rotation. One lookup serves one
+// arrange, while the model stays as it is.
+struct OverhangLookup
+{
+    explicit OverhangLookup(bool wanted = true) : wanted(wanted) {}
+    bool                                                                     wanted;
+    std::map<std::pair<const ModelObject *, std::array<double, 10>>, bool> seen;
+};
+// Overhangs are used by auto spacing when printing by layer.
+inline OverhangLookup overhang_lookup(const ArrangeParams &params) { return OverhangLookup(params.min_obj_distance == 0 && !params.is_seq_print); }
+
+ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const DynamicPrintConfig& config, OverhangLookup *overhangs = nullptr);
 }
 
 #endif // MODELARRANGE_HPP

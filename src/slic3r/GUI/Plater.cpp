@@ -136,6 +136,7 @@
 #include <wx/spinctrl.h>
 #include <wx/stattext.h>
 #include <wx/button.h>
+#include <wx/choice.h>
 #include <wx/bmpcbox.h>
 #include <wx/display.h>
 #include <wx/statbox.h>
@@ -145,6 +146,7 @@
 #include <wx/progdlg.h>
 #include <wx/strconv.h>
 #include <wx/string.h>
+#include <wx/translation.h>
 #include <wx/types.h>
 #include <wx/utils.h>
 #include <wx/toplevel.h>
@@ -184,6 +186,7 @@
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/FibreSeekMaterials.hpp"
 #include "libslic3r/TinManMachineProfileContract.hpp"
 #include "libslic3r/IMEXHelpers.hpp"
 #include "libslic3r/PublishSettings.hpp"
@@ -206,6 +209,7 @@
 #include "GUI_Utils.hpp"
 #include "GUI_Factories.hpp"
 #include "wxExtensions.hpp"
+#include "../Utils/FibreSeekSendChecks.hpp"
 #include "../Utils/PrintHost.hpp"
 #include "MainFrame.hpp"
 #ifdef SLIC3R_CAD
@@ -1121,6 +1125,8 @@ struct ExtruderGroup : StaticBox
 
 struct Sidebar::priv
 {
+    // The composite and missing fibre settings last named in a notification.
+    std::string continuous_fiber_missing_notice;
     Plater *plater;
 
     wxPanel *scrolled = nullptr;
@@ -1219,7 +1225,7 @@ struct Sidebar::priv
     wxPanel* m_continuous_fiber_swatch = nullptr;
     wxStaticText* m_staticText_continuous_fiber_title = nullptr;
     wxStaticText* m_staticText_continuous_fiber_detail = nullptr;
-    ComboBox* m_combo_continuous_fiber = nullptr;
+    wxChoice* m_combo_continuous_fiber = nullptr;
     wxStaticLine* m_staticline2;
     wxPanel* m_panel_project_title;
     ScalableButton* m_filament_icon = nullptr;
@@ -1479,6 +1485,16 @@ void Sidebar::priv::apply_tool_nozzle_diameter(size_t tool_index, double diamete
     std::vector<double> nozzle_diameters = current_nozzles->values;
     nozzle_diameters[tool_index] = diameter;
 
+    // Tinman: four equal nozzles are one of the model's own nozzle profiles, with its start G-code,
+    // not the tooling profile (setting the last tool to 0.4 used to save "Tooling" as an all-0.4 set).
+    const std::string canonical = tinmanx_uniform_tool_nozzle_preset_name(edited.config.opt_string("printer_model"), nozzle_diameters);
+    if (Preset *preset = canonical.empty() ? nullptr : preset_bundle->printers.find_preset(canonical, false, true); preset != nullptr) {
+        preset->is_visible = true;
+        printer_tab->select_preset(canonical);
+        update_tool_nozzle_controls();
+        return;
+    }
+
     std::vector<double> min_layer_heights;
     std::vector<double> max_layer_heights;
     min_layer_heights.reserve(nozzle_diameters.size());
@@ -1676,26 +1692,26 @@ std::vector<int> get_min_flush_volumes(const DynamicPrintConfig &full_config, si
 
 // Sidebar / public
 
+// Fibre products the panel offers, by identity only. Diameter and linear density
+// are material data: they come from the matched composite filament profile
+// (fiber_diameter, fiber_linear_density), never from this table.
 struct SidebarContinuousFiberMaterial
 {
     const char *label;
     const char *name;
-    const char *profile_suffix;
     const char *type;
     const char *material_kind;
     const char *source_material_id;
     const char *color;
-    double      diameter_mm;
-    double      linear_density_g_per_km;
 };
 
 static const std::vector<SidebarContinuousFiberMaterial>& sidebar_continuous_fiber_materials()
 {
     static const std::vector<SidebarContinuousFiberMaterial> materials = {
-        { "X-CCF Carbon fiber 0.25 mm", "X-CCF Carbon fiber 0.25 mm", "X-CCF", "carbon_fiber", "continuous_fiber", "tinmanx1-x-ccf-025", "#111111", 0.25, 102.0 },
-        { "CGF Glass fiber 0.35 mm",    "CGF Glass fiber 0.35 mm",    "CGF",   "glass_fiber",  "continuous_fiber", "tinmanx1-cgf-035",   "#E8F4FF", 0.35, 170.0 },
-        { "CKF Kevlar fiber 0.25 mm",   "CKF Kevlar fiber 0.25 mm",   "CKF",   "aramid_fiber", "continuous_fiber", "tinmanx1-ckf-025",   "#D8A300", 0.25, 72.0 },
-        { "CBF Basalt fiber 0.25 mm",   "CBF Basalt fiber 0.25 mm",   "CBF",   "basalt_fiber", "continuous_fiber", "tinmanx1-cbf-025",   "#3F3530", 0.25, 95.0 }
+        { "X-CCF Carbon fiber 0.25 mm", "X-CCF Carbon fiber 0.25 mm", "carbon_fiber", "continuous_fiber", "tinmanx1-x-ccf-025", "#111111" },
+        { "CGF Glass fiber 0.35 mm",    "CGF Glass fiber 0.35 mm",    "glass_fiber",  "continuous_fiber", "tinmanx1-cgf-035",   "#E8F4FF" },
+        { "CKF Kevlar fiber 0.25 mm",   "CKF Kevlar fiber 0.25 mm",   "aramid_fiber", "continuous_fiber", "tinmanx1-ckf-025",   "#D8A300" },
+        { "CBF Basalt fiber 0.25 mm",   "CBF Basalt fiber 0.25 mm",   "basalt_fiber", "continuous_fiber", "tinmanx1-cbf-025",   "#3F3530" }
     };
     return materials;
 }
@@ -1747,16 +1763,6 @@ static std::string sidebar_material_from_filament_preset(const Preset* preset)
     return sidebar_material_from_tinmanx1_preset_name(preset->name);
 }
 
-static std::string sidebar_composite_filament_name(const std::string& matrix_material, const SidebarContinuousFiberMaterial& fiber)
-{
-    return (boost::format("CFC %1% + %2% @FibreSeek Seeker 3") % matrix_material % fiber.profile_suffix).str();
-}
-
-static std::string sidebar_composite_filament_alias(const std::string& matrix_material, const SidebarContinuousFiberMaterial& fiber)
-{
-    return (boost::format("CFC %1% + %2%") % matrix_material % fiber.profile_suffix).str();
-}
-
 static std::string sidebar_lower_string(std::string value);
 
 static std::string sidebar_first_string_option(const DynamicConfig& config, const char* key)
@@ -1783,9 +1789,11 @@ static Preset* sidebar_find_filament_preset_by_name_or_alias(PresetBundle *prese
                (!candidate_alias.empty() && candidate_alias == clean_name);
     };
 
+    // Return the effective preset (the edited copy when it is open in the
+    // editor): slicing uses that copy, so the sidebar must read it too.
     for (const Preset& preset : preset_bundle->filaments.get_presets()) {
         if (matches_loaded_preset(preset, preset_name))
-            return const_cast<Preset*>(&preset);
+            return preset_bundle->filaments.find_preset(preset.name, false);
     }
 
     if (Preset *preset = preset_bundle->filaments.find_preset(preset_name, false))
@@ -1801,7 +1809,7 @@ static Preset* sidebar_find_filament_preset_by_name_or_alias(PresetBundle *prese
     if (!resolved_name.empty() && resolved_name != clean_name) {
         for (const Preset& preset : preset_bundle->filaments.get_presets()) {
             if (matches_loaded_preset(preset, resolved_name))
-                return const_cast<Preset*>(&preset);
+                return preset_bundle->filaments.find_preset(preset.name, false);
         }
         if (Preset *preset = preset_bundle->filaments.find_preset(resolved_name, false))
             return preset;
@@ -1810,17 +1818,19 @@ static Preset* sidebar_find_filament_preset_by_name_or_alias(PresetBundle *prese
     return nullptr;
 }
 
-static int sidebar_continuous_fiber_material_index_for_filament_preset(const Preset* preset, const std::string& preset_name)
+static int sidebar_continuous_fiber_material_index_for_filament_preset(const Preset* preset)
 {
-    if (!preset)
+    if (!preset || !filament_is_cfc_slot_profile(*preset))
         return -1;
 
     const std::string source_id = sidebar_lower_string(sidebar_first_string_option(preset->config, "fiber_source_material_id"));
     const std::string fiber_name = sidebar_lower_string(sidebar_first_string_option(preset->config, "fiber_name"));
     const std::string fiber_type = sidebar_lower_string(sidebar_first_string_option(preset->config, "fiber_type"));
-    const std::string searchable = sidebar_lower_string(Preset::remove_suffix_modified(preset_name) + " " +
-        Preset::remove_suffix_modified(preset->name) + " " +
-        Preset::remove_suffix_modified(preset->alias));
+    const std::string material_kind = sidebar_lower_string(sidebar_first_string_option(preset->config, "fiber_material_kind"));
+    // A composite_matrix profile's source ID names its recipe, not the strand.
+    const bool recipe = material_kind == "composite_matrix";
+    if (!recipe && !material_kind.empty() && material_kind != "continuous_fiber")
+        return -1;
 
     const auto& materials = sidebar_continuous_fiber_materials();
     for (size_t i = 0; i < materials.size(); ++i) {
@@ -1828,59 +1838,13 @@ static int sidebar_continuous_fiber_material_index_for_filament_preset(const Pre
         const std::string material_source = sidebar_lower_string(material.source_material_id);
         const std::string material_name = sidebar_lower_string(material.name);
         const std::string material_type = sidebar_lower_string(material.type);
-        const std::string material_suffix = sidebar_lower_string(material.profile_suffix);
-
-        if ((!source_id.empty() && source_id == material_source) ||
-            (!fiber_name.empty() && fiber_name == material_name) ||
-            (!fiber_type.empty() && fiber_type == material_type) ||
-            searchable.find(" + " + material_suffix) != std::string::npos)
+        // Fiber type alone (carbon, glass) does not name a product, and neither does the profile name.
+        if (fiber_name == material_name && fiber_type == material_type &&
+            (recipe || source_id.empty() || source_id == material_source))
             return static_cast<int>(i);
     }
 
     return -1;
-}
-
-static std::string sidebar_resolve_loaded_composite_filament_name(PresetBundle *preset_bundle, const std::string& target_name, const std::string& target_alias)
-{
-    if (!preset_bundle)
-        return {};
-
-    if (Preset *preset = preset_bundle->filaments.find_preset(target_name, false, true))
-        return preset->name;
-
-    const std::string alias_match = preset_bundle->filaments.get_preset_name_by_alias(target_alias);
-    if (!alias_match.empty() && alias_match != target_alias) {
-        if (Preset *preset = preset_bundle->filaments.find_preset(alias_match, false, true))
-            return preset->name;
-        return alias_match;
-    }
-
-    for (const Preset& preset : preset_bundle->filaments.get_presets()) {
-        const std::string preset_name = Preset::remove_suffix_modified(preset.name);
-        const std::string preset_alias = Preset::remove_suffix_modified(preset.alias);
-        if (preset_name == target_name || preset_alias == target_name ||
-            preset_name == target_alias || preset_alias == target_alias)
-            return preset.name;
-    }
-
-    return {};
-}
-
-static bool sidebar_composite_filament_profile_exists(const std::string& target_name)
-{
-    const fs::path data_dir = Slic3r::data_dir();
-    const std::array<fs::path, 2> roots = {
-        data_dir / "system" / "Tinman" / "filament",
-        fs::path(Slic3r::resources_dir()) / "profiles" / "Tinman" / "filament",
-    };
-
-    for (const fs::path& root : roots) {
-        boost::system::error_code ec;
-        if (fs::exists(root / (target_name + ".json"), ec))
-            return true;
-    }
-
-    return false;
 }
 
 static int sidebar_continuous_fiber_material_index()
@@ -1898,20 +1862,13 @@ static int sidebar_continuous_fiber_material_index()
     return std::max(0, std::min(selected, int(materials.size()) - 1));
 }
 
-static std::string sidebar_continuous_fiber_detail(const SidebarContinuousFiberMaterial& material)
+static wxString sidebar_continuous_fiber_detail(const PresetBundle *preset_bundle)
 {
-    return (boost::format("%.2f mm  %.0f g/km") % material.diameter_mm % material.linear_density_g_per_km).str();
-}
-
-static std::string sidebar_serialized_option(const DynamicConfig& config, const char* key)
-{
-    const ConfigOption* option = config.option(key);
-    if (option == nullptr)
-        return {};
-
-    std::string value = option->serialize();
-    boost::algorithm::trim(value);
-    return value;
+    const auto *diameter = preset_bundle ? preset_bundle->project_config.option<ConfigOptionFloat>("continuous_fiber_diameter") : nullptr;
+    const auto *density  = preset_bundle ? preset_bundle->project_config.option<ConfigOptionFloat>("continuous_fiber_linear_density") : nullptr;
+    if (!diameter || diameter->value <= 0.)
+        return _L("Set the fiber diameter in the composite filament profile");
+    return from_u8((boost::format("%.2f mm  %.0f g/km") % diameter->value % (density ? density->value : 0.)).str());
 }
 
 static std::string sidebar_lower_string(std::string value)
@@ -1921,73 +1878,9 @@ static std::string sidebar_lower_string(std::string value)
     return value;
 }
 
-static std::string sidebar_lower_option(const DynamicConfig& config, const char* key)
-{
-    return sidebar_lower_string(sidebar_serialized_option(config, key));
-}
-
-static bool sidebar_truthy_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = sidebar_lower_option(config, key);
-    if (value.empty() || value == "0" || value == "false" || value == "no" || value == "off" || value == "null")
-        return false;
-    if (value == "1" || value == "true" || value == "yes" || value == "on")
-        return true;
-
-    try {
-        size_t parsed = 0;
-        return std::stod(value, &parsed) != 0.0 && parsed > 0;
-    } catch (...) {
-        return false;
-    }
-}
-
-static bool sidebar_positive_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = sidebar_lower_option(config, key);
-    if (value.empty())
-        return false;
-
-    try {
-        size_t parsed = 0;
-        return std::stod(value, &parsed) > 0.0 && parsed > 0;
-    } catch (...) {
-        return false;
-    }
-}
-
-static bool sidebar_payload_option(const DynamicConfig& config, const char* key)
-{
-    const std::string value = sidebar_lower_option(config, key);
-    return !value.empty() && value != "{}" && value != "[]" && value != "null";
-}
-
-static bool sidebar_text_matches_fiberseek_seeker3(const std::string& text)
-{
-    const std::string value = sidebar_lower_string(text);
-    if (value.empty())
-        return false;
-
-    const bool has_fiberseek = value.find("fibreseek") != std::string::npos ||
-                               value.find("fiberseek") != std::string::npos;
-    const bool has_seeker3 = value.find("seeker 3") != std::string::npos;
-    return (has_fiberseek && has_seeker3) || value == "seeker 3";
-}
-
 static bool sidebar_selected_printer_supports_continuous_fiber(const PresetBundle* preset_bundle)
 {
-    if (!preset_bundle)
-        return false;
-
-    const Preset& printer = preset_bundle->printers.get_edited_preset();
-    const DynamicConfig& config = printer.config;
-    return sidebar_truthy_option(config, "fiber_enabled") ||
-           sidebar_payload_option(config, "fiber_cut_gcode") ||
-           (sidebar_positive_option(config, "fiber_cut_distance") &&
-            sidebar_positive_option(config, "composite_nozzle_diameter")) ||
-           sidebar_text_matches_fiberseek_seeker3(Preset::remove_suffix_modified(printer.name)) ||
-           sidebar_text_matches_fiberseek_seeker3(sidebar_serialized_option(config, "printer_model")) ||
-           sidebar_text_matches_fiberseek_seeker3(sidebar_serialized_option(config, "printer_settings_id"));
+    return preset_bundle != nullptr && selected_printer_supports_continuous_fiber(*preset_bundle);
 }
 
 static void sidebar_ensure_filament_preset_slot(PresetBundle *preset_bundle, size_t slot)
@@ -2004,20 +1897,6 @@ static void sidebar_ensure_filament_preset_slot(PresetBundle *preset_bundle, siz
 
     if (preset_bundle->filament_presets.size() <= slot)
         preset_bundle->set_num_filaments(static_cast<unsigned int>(slot + 1));
-}
-
-static void sidebar_apply_continuous_fiber_material(PresetBundle *preset_bundle, const SidebarContinuousFiberMaterial& material)
-{
-    if (!preset_bundle)
-        return;
-
-    DynamicPrintConfig& cfg = preset_bundle->project_config;
-    cfg.set_key_value("continuous_fiber_name", new ConfigOptionString(material.name));
-    cfg.set_key_value("continuous_fiber_type", new ConfigOptionString(material.type));
-    cfg.set_key_value("continuous_fiber_material_kind", new ConfigOptionString(material.material_kind));
-    cfg.set_key_value("continuous_fiber_source_material_id", new ConfigOptionString(material.source_material_id));
-    cfg.set_key_value("continuous_fiber_diameter", new ConfigOptionFloat(material.diameter_mm));
-    cfg.set_key_value("continuous_fiber_linear_density", new ConfigOptionFloat(material.linear_density_g_per_km));
 }
 
 struct DynamicFilamentList : DynamicList
@@ -4218,7 +4097,9 @@ Sidebar::Sidebar(Plater *parent)
     p->m_staticText_continuous_fiber_detail->SetFont(Label::Body_10);
     p->m_staticText_continuous_fiber_detail->SetForegroundColour(wxColour(86, 86, 86));
 
-    p->m_combo_continuous_fiber = new ComboBox(p->m_panel_continuous_fiber, wxID_ANY, wxString(""), wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
+    // A native choice exposes its name, value and options to screen readers and the keyboard.
+    p->m_combo_continuous_fiber = new wxChoice(p->m_panel_continuous_fiber, wxID_ANY);
+    p->m_combo_continuous_fiber->SetName(_L("Continuous fiber material"));
     p->m_combo_continuous_fiber->SetMinSize(FromDIP(wxSize(150, 28)));
     p->m_combo_continuous_fiber->SetFont(Label::Body_10);
 
@@ -4366,6 +4247,7 @@ Sidebar::Sidebar(Plater *parent)
     p->m_filament_area_wrapper->Layout();
     scrolled_sizer->Add(p->m_filament_area_wrapper, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(SidebarProps::ContentMarginV())); // ORCA use vertical margin on parent otherwise it shows scrollbar even on 1 filament
     scrolled_sizer->Add(p->m_panel_continuous_fiber, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
+    update_continuous_fiber_visibility();
     // ---- End filament area ----
     }
 
@@ -4449,7 +4331,9 @@ Sidebar::Sidebar(Plater *parent)
 #else
     if (params_panel) {
         params_panel->Reparent(p->scrolled);
-        scrolled_sizer->Add(params_panel, 3, wxEXPAND);
+        // Tinman: in Objects mode ParamsPanel hides while nothing is selected. Keep its share of the
+        // sidebar anyway, so selecting a row doesn't shrink and scroll the object list under the cursor.
+        scrolled_sizer->Add(params_panel, 3, wxEXPAND | wxRESERVE_SPACE_EVEN_IF_HIDDEN);
     }
 #endif
     }
@@ -4602,42 +4486,25 @@ bool Sidebar::apply_continuous_fiber_material_to_slot(const SidebarContinuousFib
         return false;
 
     constexpr size_t fiber_slot = 1; // FibreSeek lane #2: plastic + selected continuous fiber.
-    sidebar_ensure_filament_preset_slot(preset_bundle, fiber_slot);
-    if (preset_bundle->filament_presets.size() <= fiber_slot)
-        return false;
-
     std::string matrix_material;
     if (!preset_bundle->filament_presets.empty()) {
         if (Preset* current_plastic_slot = preset_bundle->filaments.find_preset(preset_bundle->filament_presets.front(), false))
             matrix_material = sidebar_material_from_filament_preset(current_plastic_slot);
     }
 
-    if (matrix_material.empty())
-        return false;
-
-    const std::string target_name = sidebar_composite_filament_name(matrix_material, material);
-    const std::string target_alias = sidebar_composite_filament_alias(matrix_material, material);
-    std::string selected_name = sidebar_resolve_loaded_composite_filament_name(preset_bundle, target_name, target_alias);
-    if (selected_name.empty() && sidebar_composite_filament_profile_exists(target_name))
-        selected_name = target_name;
-    if (selected_name.empty() && std::string(material.profile_suffix) == "X-CCF") {
-        const std::string legacy_carbon_name =
-            (boost::format("Tinman %1% + X-CCF @FibreSeek Seeker 3") % matrix_material).str();
-        const std::string legacy_carbon_alias =
-            (boost::format("Tinman %1% + X-CCF") % matrix_material).str();
-        selected_name = sidebar_resolve_loaded_composite_filament_name(preset_bundle, legacy_carbon_name, legacy_carbon_alias);
-    }
-    if (selected_name.empty()) {
-        BOOST_LOG_TRIVIAL(warning) << __FUNCTION__
-            << boost::format(": no Tinman composite filament found for material %1% and fiber %2%")
-            % matrix_material % material.profile_suffix;
+    // Material 2 and the project's fibre data change together, and only when exactly
+    // one composite profile matches; otherwise nothing changes.
+    std::string reason;
+    const bool committed = commit_continuous_fiber_choice(*preset_bundle,
+        {matrix_material, material.source_material_id, material.name, material.type}, reason);
+    if (p->m_combo_continuous_fiber)
+        p->m_combo_continuous_fiber->SetToolTip(committed ? wxString() : from_u8(reason));
+    if (!committed) {
+        BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": " << reason;
         return false;
     }
-
-    if (preset_bundle->filament_presets[fiber_slot] == selected_name)
-        return false;
-
-    preset_bundle->set_filament_preset(fiber_slot, selected_name);
+    if (p->m_staticText_continuous_fiber_detail)
+        p->m_staticText_continuous_fiber_detail->SetLabel(sidebar_continuous_fiber_detail(preset_bundle));
     preset_bundle->export_selections(*app_config);
     update_dynamic_filament_list();
 
@@ -4662,21 +4529,23 @@ bool Sidebar::sync_continuous_fiber_selector_from_filament_preset(const std::str
         return false;
 
     const Preset* preset = sidebar_find_filament_preset_by_name_or_alias(preset_bundle, preset_name);
-    const int selected = sidebar_continuous_fiber_material_index_for_filament_preset(preset, preset_name);
-    const auto& materials = sidebar_continuous_fiber_materials();
-    if (selected < 0 || selected >= static_cast<int>(materials.size()))
+    if (!preset || !filament_is_cfc_slot_profile(*preset))
         return false;
-
-    const SidebarContinuousFiberMaterial& material = materials[selected];
-    app_config->set("continuous_fiber_material_index", std::to_string(selected));
-    sidebar_apply_continuous_fiber_material(preset_bundle, material);
+    // Any composite, also one the fiber list does not name, brings its own
+    // identity and strand data; no other product's data stays behind.
+    copy_continuous_fiber_metadata(*preset, preset_bundle->project_config);
+    const int selected = sidebar_continuous_fiber_material_index_for_filament_preset(preset);
+    const auto& materials = sidebar_continuous_fiber_materials();
+    const bool listed = selected >= 0 && selected < static_cast<int>(materials.size());
+    if (listed)
+        app_config->set("continuous_fiber_material_index", std::to_string(selected));
 
     if (p->m_combo_continuous_fiber)
-        p->m_combo_continuous_fiber->SetSelection(selected);
+        p->m_combo_continuous_fiber->SetSelection(listed ? selected : wxNOT_FOUND);
     if (p->m_staticText_continuous_fiber_detail)
-        p->m_staticText_continuous_fiber_detail->SetLabel(from_u8(sidebar_continuous_fiber_detail(material)));
-    if (p->m_continuous_fiber_swatch)
-        p->m_continuous_fiber_swatch->SetBackgroundColour(wxColour(material.color));
+        p->m_staticText_continuous_fiber_detail->SetLabel(sidebar_continuous_fiber_detail(preset_bundle));
+    if (p->m_continuous_fiber_swatch && listed)
+        p->m_continuous_fiber_swatch->SetBackgroundColour(wxColour(materials[selected].color));
     if (p->m_panel_continuous_fiber)
         p->m_panel_continuous_fiber->Layout();
     if (p->m_panel_filament_content)
@@ -4707,10 +4576,9 @@ void Sidebar::init_continuous_fiber_combo()
     if (!materials.empty()) {
         const SidebarContinuousFiberMaterial& material = materials[selected];
         p->m_combo_continuous_fiber->SetSelection(selected);
-        p->m_staticText_continuous_fiber_detail->SetLabel(from_u8(sidebar_continuous_fiber_detail(material)));
         p->m_continuous_fiber_swatch->SetBackgroundColour(wxColour(material.color));
-        sidebar_apply_continuous_fiber_material(wxGetApp().preset_bundle, material);
         apply_continuous_fiber_material_to_slot(material, false);
+        p->m_staticText_continuous_fiber_detail->SetLabel(sidebar_continuous_fiber_detail(wxGetApp().preset_bundle));
         refresh_continuous_fiber_slot_choice();
     }
 
@@ -4723,31 +4591,94 @@ void Sidebar::init_continuous_fiber_combo()
         const SidebarContinuousFiberMaterial& material = materials[selected];
 
         PresetBundle *preset_bundle = wxGetApp().preset_bundle;
+        if (!sidebar_selected_printer_supports_continuous_fiber(preset_bundle))
+            return;
+        // Keep the previous fiber when no saved composite profile matches the new one.
+        if (!apply_continuous_fiber_material_to_slot(material, false)) {
+            p->m_combo_continuous_fiber->SetSelection(sidebar_continuous_fiber_material_index());
+            return;
+        }
         AppConfig *app_config = wxGetApp().app_config;
         if (app_config)
             app_config->set("continuous_fiber_material_index", std::to_string(selected));
         p->m_combo_continuous_fiber->SetSelection(selected);
-        sidebar_apply_continuous_fiber_material(preset_bundle, material);
-        apply_continuous_fiber_material_to_slot(material);
-
-        p->m_staticText_continuous_fiber_detail->SetLabel(from_u8(sidebar_continuous_fiber_detail(material)));
+        p->m_staticText_continuous_fiber_detail->SetLabel(sidebar_continuous_fiber_detail(preset_bundle));
         p->m_continuous_fiber_swatch->SetBackgroundColour(wxColour(material.color));
         p->m_panel_continuous_fiber->Layout();
         p->m_panel_filament_content->Layout();
         update_filaments_area_height();
         refresh_continuous_fiber_slot_choice();
 
-        if (preset_bundle && app_config)
+        if (app_config)
             preset_bundle->export_selections(*app_config);
         wxGetApp().plater()->update_project_dirty_from_presets();
-        if (preset_bundle && wxGetApp().mainframe)
+        wxGetApp().plater()->on_filament_change(1);
+        wxGetApp().plater()->on_config_change(preset_bundle->full_config());
+        if (wxGetApp().mainframe)
             wxGetApp().mainframe->on_config_changed(&preset_bundle->project_config);
         wxPostEvent(this, SimpleEvent(EVT_SCHEDULE_BACKGROUND_PROCESS, this));
     };
 
-    p->m_combo_continuous_fiber->Bind(wxEVT_COMBOBOX, [apply_selected_fiber](wxCommandEvent& e) {
+    p->m_combo_continuous_fiber->Bind(wxEVT_CHOICE, [apply_selected_fiber](wxCommandEvent& e) {
         apply_selected_fiber(e.GetInt());
     });
+}
+
+void Sidebar::update_continuous_fiber_visibility()
+{
+    if (!p->m_panel_continuous_fiber || !p->m_combo_continuous_fiber)
+        return;
+    const PresetBundle *bundle = wxGetApp().preset_bundle;
+    const bool visible = bundle != nullptr &&
+        bundle->printers.get_edited_preset().printer_technology() == ptFFF &&
+        sidebar_selected_printer_supports_continuous_fiber(bundle);
+    p->m_combo_continuous_fiber->Enable(visible);
+    if (p->m_panel_continuous_fiber->Show(visible)) {
+        m_scrolled_sizer->Layout();
+        p->scrolled->FitInside();
+    }
+}
+
+// Tinman has no built-in fibre data: say once per composite which settings a
+// fibre slice still needs, and where to enter them.
+void Sidebar::notify_missing_continuous_fiber_settings(const Preset &composite)
+{
+    const std::vector<std::string> missing = missing_continuous_fiber_settings(composite);
+    std::string key = composite.name;
+    for (const std::string &name : missing)
+        key += "|" + name;
+    if (missing.empty() || key == p->continuous_fiber_missing_notice)
+        return;
+    p->continuous_fiber_missing_notice = key;
+    wxString names;
+    for (const std::string &name : missing)
+        names += (names.empty() ? wxString() : wxString(", ")) + wxGetTranslation(from_u8(name));
+    if (p->plater && p->plater->get_notification_manager())
+        p->plater->get_notification_manager()->push_notification(
+            NotificationType::CustomNotification, NotificationManager::NotificationLevel::WarningNotificationLevel,
+            into_u8(GUI::format_wxstr(_L("The composite filament \"%1%\" needs %2% before it can be sliced with fiber. "
+                                         "Enter them in its filament settings, under the fiber settings."),
+                                      from_u8(composite.name), names)));
+}
+
+void Sidebar::refresh_continuous_fiber_choice()
+{
+    PresetBundle *preset_bundle = wxGetApp().preset_bundle;
+    if (!preset_bundle || preset_bundle->filament_presets.size() < 2 ||
+        !sidebar_selected_printer_supports_continuous_fiber(preset_bundle))
+        return;
+    const Preset *composite = preset_bundle->filaments.find_preset(preset_bundle->filament_presets[1], false);
+    if (composite && filament_is_cfc_slot_profile(*composite)) {
+        // A loaded project keeps its own composite; the panel follows it instead of
+        // the fiber remembered from another project.
+        sync_continuous_fiber_selector_from_filament_preset(composite->name, false);
+        notify_missing_continuous_fiber_settings(*composite);
+        return;
+    }
+    // Material 2 has no composite yet (a new project): try the remembered fiber.
+    const auto &materials = sidebar_continuous_fiber_materials();
+    if (!materials.empty())
+        apply_continuous_fiber_material_to_slot(materials[sidebar_continuous_fiber_material_index()], false);
 }
 
 void Sidebar::refresh_continuous_fiber_slot_choice()
@@ -4793,6 +4724,7 @@ void Sidebar::update_all_preset_comboboxes()
 {
     PresetBundle &preset_bundle = *wxGetApp().preset_bundle;
     const auto print_tech = preset_bundle.printers.get_edited_preset().printer_technology();
+    update_continuous_fiber_visibility();
 
     bool is_bbl_vendor = preset_bundle.is_bbl_vendor();
 
@@ -4801,10 +4733,9 @@ void Sidebar::update_all_preset_comboboxes()
     const bool use_printer_agents = wxGetApp().app_config->get_bool("use_printer_agents");
     const bool use_native_device_tab = preset_bundle.use_bbl_device_tab() || use_printer_agents;
 
-    if (print_tech == ptFFF && preset_bundle.filament_presets.size() > 1) {
-        const auto& materials = sidebar_continuous_fiber_materials();
-        if (!materials.empty())
-            apply_continuous_fiber_material_to_slot(materials[sidebar_continuous_fiber_material_index()], false);
+    if (print_tech == ptFFF && preset_bundle.filament_presets.size() > 1 &&
+        sidebar_selected_printer_supports_continuous_fiber(&preset_bundle)) {
+        refresh_continuous_fiber_choice();
     }
 
     if (preset_bundle.use_bbl_network()) {
@@ -4927,6 +4858,7 @@ void Sidebar::update_presets(Preset::Type preset_type)
 {
     PresetBundle &preset_bundle = *wxGetApp().preset_bundle;
     const auto print_tech = preset_bundle.printers.get_edited_preset().printer_technology();
+    update_continuous_fiber_visibility();
 
     BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": enter, preset_type %1%")%preset_type;
     switch (preset_type) {
@@ -4952,11 +4884,8 @@ void Sidebar::update_presets(Preset::Type preset_type)
 
         }
 
-        if (filament_cnt > 1) {
-            const auto& materials = sidebar_continuous_fiber_materials();
-            if (!materials.empty())
-                apply_continuous_fiber_material_to_slot(materials[sidebar_continuous_fiber_material_index()], false);
-        }
+        if (filament_cnt > 1)
+            refresh_continuous_fiber_choice();
 
         for (size_t i = 0; i < filament_cnt; i++)
             p->combos_filament[i]->update();
@@ -6774,11 +6703,8 @@ void Sidebar::on_filament_count_change(size_t num_filaments)
     // remove unused choices if any
     remove_unused_filament_combos(num_physical);
 
-    if (num_filaments > 1) {
-        const auto& materials = sidebar_continuous_fiber_materials();
-        if (!materials.empty())
-            apply_continuous_fiber_material_to_slot(materials[sidebar_continuous_fiber_material_index()], false);
-    }
+    if (num_filaments > 1)
+        refresh_continuous_fiber_choice();
     refresh_continuous_fiber_slot_choice();
 
     show_SEMM_buttons(); // ORCA
@@ -8689,6 +8615,9 @@ struct Plater::priv
     void on_action_slice_plate(SimpleEvent&);
     void on_action_slice_all(SimpleEvent&);
     void on_action_print_plate(SimpleEvent&);
+    // Tinman: before Print or Send, ask whether to go on when a plate it sends sliced with a G-code
+    // path conflict. plate_idx is a plate, PLATE_CURRENT_IDX or PLATE_ALL_IDX. True to go on.
+    bool confirm_send_despite_gcode_conflict(int plate_idx);
     void open_machine_select_dialog(int plate_idx, PrintFromType print_type = PrintFromType::FROM_NORMAL);
     void on_action_print_all(SimpleEvent&);
     void on_action_export_gcode(SimpleEvent&);
@@ -12728,6 +12657,8 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
 
     Print::ApplyStatus invalidated;
     const auto& preset_bundle = wxGetApp().preset_bundle;
+    // Material map edits since the last preset change must not move a FibreSeek lane.
+    normalize_fibreseek_material_mapping(*preset_bundle);
     if (preset_bundle->get_printer_extruder_count() > 1) {
         PartPlate* cur_plate = background_process.get_current_plate();
         std::vector<int> f_maps = cur_plate->get_real_filament_maps(preset_bundle->project_config);
@@ -14320,7 +14251,7 @@ void Plater::priv::on_select_preset(wxCommandEvent &evt)
                 physical_printers.unselect_printer();
 
             if (combo->is_selected_printer_model()) {
-                auto preset = wxGetApp().preset_bundle->get_similar_printer_preset(preset_name, {});
+                auto preset = wxGetApp().preset_bundle->get_similar_printer_preset(preset_name, {}, wxGetApp().app_config);
                 if (preset == nullptr) {
                     if (!previous_physical_printer.empty())
                         physical_printers.select_printer(previous_physical_printer);
@@ -14548,7 +14479,7 @@ void Plater::priv::on_slicing_update(SlicingStatusEvent &evt)
                 if (evt.status.message_type == PrintStateBase::SlicingNotificationType::SlicingReplaceInitEmptyLayers || evt.status.message_type == PrintStateBase::SlicingNotificationType::SlicingEmptyGcodeLayers) {
                     notif_level = NotificationManager::NotificationLevel::SeriousWarningNotificationLevel;
                 }
-                notification_manager->push_slicing_warning_notification(warning.message, false, model_object, object_id, warning_step, warning.message_id, notif_level);
+                notification_manager->push_slicing_warning_notification(warning.message, false, model_object, object_id, warning_step, warning.message_id, notif_level, warning.print_z);
                 add_warning(warning, object_id.id);
             }
         }
@@ -15172,6 +15103,9 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print plate event\n" ;
     }
 
+    if (!confirm_send_despite_gcode_conflict(PLATE_CURRENT_IDX))
+        return;
+
     ensure_tinman_auto_pa_visible_lane_for_current_plate();
 
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
@@ -15180,6 +15114,40 @@ void Plater::priv::on_action_print_plate(SimpleEvent&)
     } else {
         q->send_gcode_legacy(PLATE_CURRENT_IDX, nullptr);
     }
+}
+
+bool Plater::priv::confirm_send_despite_gcode_conflict(int plate_idx)
+{
+    // Upstream only warns about a conflict, and a print the nozzle runs into can fail hours in.
+    // Only the Print and Send buttons ask: an upload already queued and the CLI, which stops on a
+    // conflict, are left as they are.
+    std::vector<PartPlate *> plates;
+    if (plate_idx == PLATE_ALL_IDX)
+        plates = partplate_list.get_plate_list();
+    else
+        plates.push_back(plate_idx == PLATE_CURRENT_IDX ? partplate_list.get_curr_plate() : partplate_list.get_plate(plate_idx));
+
+    wxString conflicts;
+    for (PartPlate *plate : plates) {
+        const GCodeProcessorResult *result = plate != nullptr && plate->is_slice_result_valid() ? plate->get_slice_result() : nullptr;
+        if (result == nullptr || !result->conflict_result.has_value())
+            continue;
+        const ConflictResult &conflict = *result->conflict_result;
+        // The checker names the prime tower "WipeTower" and gives it no object.
+        const wxString first = conflict._obj1 == nullptr ? _L("the prime tower") : from_u8(conflict._objName1);
+        // TRN %1% is a plate number, %2% and %3% what crosses: an object's name or "the prime tower".
+        conflicts += "\n" + format_wxstr(_L("Plate %1%: %2% and %3%"), plate->get_index() + 1, first, from_u8(conflict._objName2));
+    }
+    if (conflicts.empty())
+        return true;
+
+    MessageDialog dlg(q,
+                      _L("Slicing found G-code paths that cross, so the nozzle can run into what it has already printed:") + "\n" + conflicts +
+                          "\n\n" + _L("Send to the printer anyway?"),
+                      _L("G-code path conflict"), wxICON_WARNING | wxOK | wxCANCEL);
+    dlg.SetButtonLabel(wxID_OK, _L("Send anyway"));
+    dlg.SetButtonLabel(wxID_CANCEL, _L("Cancel"), true); // the safe choice gets the focus
+    return dlg.ShowModal() == wxID_OK;
 }
 
 void Plater::priv::open_machine_select_dialog(int plate_idx, PrintFromType print_type)
@@ -15194,6 +15162,8 @@ void Plater::priv::open_machine_select_dialog(int plate_idx, PrintFromType print
 
 void Plater::priv::on_action_send_to_multi_machine(SimpleEvent&)
 {
+    if (!confirm_send_despite_gcode_conflict(PLATE_CURRENT_IDX))
+        return;
     if (!m_send_multi_dlg)
         m_send_multi_dlg = new SendMultiMachinePage(q);
     m_send_multi_dlg->prepare(partplate_list.get_curr_plate_index());
@@ -15270,6 +15240,9 @@ int Plater::priv::update_print_required_data(Slic3r::DynamicPrintConfig config, 
 
 void Plater::priv::on_action_send_to_printer(bool isall)
 {
+    if (!confirm_send_despite_gcode_conflict(isall ? PLATE_ALL_IDX : PLATE_CURRENT_IDX))
+        return;
+
     ensure_tinman_auto_pa_visible_lane_for_current_plate();
 
 	if (!m_send_to_sdcard_dlg) m_send_to_sdcard_dlg = new SendToPrinterDialog(q);
@@ -15299,6 +15272,9 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print all event\n" ;
     }
 
+    if (!confirm_send_despite_gcode_conflict(PLATE_ALL_IDX))
+        return;
+
     ensure_tinman_auto_pa_visible_lane_for_current_plate();
 
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
@@ -15321,7 +15297,8 @@ void Plater::priv::on_action_send_gcode(SimpleEvent&)
 {
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received export gcode event\n" ;
-        q->send_gcode_legacy();
+        if (confirm_send_despite_gcode_conflict(PLATE_CURRENT_IDX))
+            q->send_gcode_legacy();
     }
 }
 
@@ -18088,6 +18065,15 @@ static void belt_calib_flip_ringing_tower(Model &model)
         model.objects.front()->rotate(M_PI, Vec3d::UnitZ());
 }
 
+// Tinman: calibration objects print without support, whatever the process says. They inherited it, so the printing
+// chats unticked it on every test object by hand, and a profile's support filament joined the test (INDX reports).
+// Belt mode turns support back on afterwards for its wedge.
+static void disable_calibration_support(Model &model)
+{
+    for (ModelObject *obj : model.objects)
+        obj->config.set_key_value("enable_support", new ConfigOptionBool(false));
+}
+
 void Plater::_calib_apply_belt_mode()
 {
     double angle_rad = 0.;
@@ -18212,6 +18198,7 @@ void Plater::calib_pa(const Calib_Params& params)
     switch (params.mode) {
         case CalibMode::Calib_PA_Line:
             add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/pressure_advance_test.drc");
+            disable_calibration_support(model());
             break;
         case CalibMode::Calib_PA_Pattern:
             _calib_pa_pattern(params);
@@ -18421,6 +18408,7 @@ void Plater::_calib_pa_pattern(const Calib_Params& params)
     }
 
     model().calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
+    disable_calibration_support(model());
     changed_objects(object_idxs);
 }
 
@@ -18439,6 +18427,9 @@ void Plater::_calib_pa_pattern_gen_gcode()
     std::vector<CustomGCode::Info> mgc;
     PresetBundle *preset_bundle = wxGetApp().preset_bundle;
 
+    // Tinman: speeds the filament's max volumetric speed lowered, set -> printed (see speed_perimeter()).
+    std::map<double, double> lowered_speeds;
+
     /* iterate over all cubes on current plate and generate gcode for them */
     for (auto obj : cur_plate->get_objects_on_this_plate()) {
         auto gcode = model().calib_pa_pattern->generate_custom_gcodes(
@@ -18448,6 +18439,18 @@ void Plater::_calib_pa_pattern_gen_gcode()
                                 cur_plate->get_origin()
         );
         mgc.emplace_back(gcode);
+        const double requested = model().calib_pa_pattern->requested_speed_perimeter();
+        if (const double printed = model().calib_pa_pattern->speed_perimeter(); printed < requested)
+            lowered_speeds.emplace(requested, printed);
+    }
+    if (!lowered_speeds.empty()) {
+        std::string speeds;
+        for (const auto &[requested, printed] : lowered_speeds)
+            speeds += (speeds.empty() ? "" : ", ") + GUI::format(_u8L("%1% to %2% mm/s"), requested, printed);
+        const auto msg{_L("INFO:") + "\n" +
+                       format_wxstr(_L("The filament's max volumetric speed lowers these PA pattern speeds: %1%. "
+                                       "Speeds lowered to the same value print the same patterns."), speeds)};
+        get_notification_manager()->push_notification(msg.utf8_string());
     }
 
     // move first item into model custom gcode
@@ -18482,6 +18485,15 @@ void Plater::cut_horizontal(size_t obj_idx, size_t instance_idx, double z, Model
     apply_cut_object_to_model(obj_idx, new_objects);
 }
 
+// Gives a calibration object its brim (see calibration_brim()) and no gap to the object.
+static void set_calibration_brim(ModelConfig &obj_cfg, BrimType type, double width, const DynamicPrintConfig &print_config)
+{
+    const CalibrationBrim brim = calibration_brim(type, width, print_config);
+    obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(brim.type));
+    obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(brim.width));
+    obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(0.));
+}
+
 void Plater::_calib_pa_tower(const Calib_Params& params) {
     if (!add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/tower_with_seam.drc"))
         return;
@@ -18507,13 +18519,12 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
     obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
     obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
     obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
-    obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btEar));
-    obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(.0f));
+    set_calibration_brim(obj_cfg, btEar, 6., print_config);
     obj_cfg.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.f));
-    obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(6.f));
     obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
     print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18592,6 +18603,14 @@ void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, i
     const float infill_line_width = nozzle_diameter * 1.2f;
     std::vector<double> internal_solid_speeds = generate_max_speed_parameter_value("internal_solid_infill_speed", infill_line_width, layer_height, linear, pass);
     std::vector<double> top_surface_speeds = generate_max_speed_parameter_value("top_surface_speed", infill_line_width, layer_height, linear, pass);
+
+    // Tinman: the labels engraved in the coupons' tabs are drawn for a 0.4 mm nozzle and print shut from 0.6 mm (K2 Plus
+    // report, 2026-12-07). Engrave them again for the nozzle, in the coupons' own millimetres, which the scaling above
+    // enlarges, and never in strokes narrower than the lines of the tab's top.
+    const double coupon_scale = xyScale > 1.2 ? xyScale : 1.;
+    if (const double stroke = flow_coupon_label_stroke(nozzle_diameter, coupon_scale); stroke > 0.)
+        for (ModelObject *object : objects)
+            engrave_flow_coupon_label(*object, stroke, infill_line_width / coupon_scale);
 
     // adjust parameters
     for (auto _obj : objects) {
@@ -18711,6 +18730,7 @@ void Plater::calib_flowrate(bool is_linear, int pass, InfillPattern pattern) {
     auto printer_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
     printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
 
+    disable_calibration_support(model());
     _calib_apply_belt_mode();
 
     // Refresh object after scaling
@@ -18841,6 +18861,7 @@ void Plater::calib_temp(const Calib_Params& params) {
                     "M104 S" + std::to_string(temps[i]) + " ; belt temp zone " + std::to_string(temps[i]) });
             }
 
+            disable_calibration_support(model());
             changed_objects({ 0 });
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->reload_config();
@@ -18898,20 +18919,19 @@ void Plater::calib_temp(const Calib_Params& params) {
     // When resizing is disabled the 0.4 mm / 0.2 mm reference model is printed as-is (preset layer height kept).
     if (params.nozzle_based_resize)
         model().objects[0]->config.set_key_value("layer_height", new ConfigOptionFloat(nozzle_diameter/2));
-    model().objects[0]->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
-    model().objects[0]->config.set_key_value("brim_width", new ConfigOptionFloat(5.0));
-    model().objects[0]->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    auto print_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    set_calibration_brim(model().objects[0]->config, btOuterOnly, 5., *print_config);
     model().objects[0]->config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
     model().objects[0]->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
     model().objects[0]->config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
     model().objects[0]->config.set_key_value("precise_z_height", new ConfigOptionBool(false));
 
-    auto print_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
     print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
     if (params.nozzle_based_resize)
         print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter/2));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19013,6 +19033,7 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
     print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter / 2));
     print_config->set_key_value("skirt_loops", new ConfigOptionInt(0));
 
+    disable_calibration_support(model());
     changed_objects(obj_idxs);
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19068,15 +19089,14 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
     obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
     obj_cfg.set_key_value("outer_wall_line_width", new ConfigOptionFloatOrPercent(line_width, false));
     obj_cfg.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
-    obj_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterAndInner));
-    obj_cfg.set_key_value("brim_width", new ConfigOptionFloat(5.0));
-    obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    set_calibration_brim(obj_cfg, btOuterAndInner, 5., *print_config);
     obj_cfg.set_key_value("precise_z_height", new ConfigOptionBool(false));
     print_config->set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
     print_config->set_key_value("spiral_mode", new ConfigOptionBool(true));
     print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
     print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19153,6 +19173,7 @@ void Plater::calib_retraction(const Calib_Params& params)
     obj->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
 
     //  cut upper
@@ -19238,10 +19259,9 @@ void Plater::calib_VFA(const Calib_Params& params)
         print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer_height));
         model().objects[0]->config.set_key_value("layer_height", new ConfigOptionFloat(layer_height));
     }
-    model().objects[0]->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
-    model().objects[0]->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
-    model().objects[0]->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19254,6 +19274,47 @@ void Plater::calib_VFA(const Calib_Params& params)
     Calib_Params calib_params = params;
     calib_params.vfa_layer_height = params.nozzle_based_resize ? layer_height : 0.0;
     p->background_process.fff_print()->set_calib_params(calib_params);
+}
+
+void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project_name)
+{
+    if (new_project(false, false, project_name) == wxID_CANCEL)
+        return;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    const auto&        printer_config = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+    const auto&        print_config   = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    const BoundingBoxf bed            = get_extents(printer_config.option<ConfigOptionPoints>("printable_area")->values);
+    const Vec3d        origin         = p->partplate_list.get_curr_plate()->get_origin();
+    // The full-bed first layer is one first layer thick and keeps clear of the skirt and the excluded areas.
+    FullBedFirstLayerSetup full_bed;
+    full_bed.first_layer_height = print_config.opt_float("initial_layer_print_height");
+    if (const int loops = print_config.opt_int("skirt_loops"); loops > 0)
+        full_bed.edge_clearance += print_config.opt_float("skirt_distance") + loops * 1.5 * printer_config.opt_float("nozzle_diameter", 0);
+    if (const auto* excluded = printer_config.option<ConfigOptionPoints>("bed_exclude_area"); excluded && excluded->values.size() >= 3)
+        full_bed.excluded.push_back(get_extents(excluded->values));
+    std::vector<size_t> added;
+    for (const TuningGuidePart& part : tuning_guide_parts(test, bed, full_bed)) {
+        const size_t first_new = model().objects.size();
+        if (!add_model(false, Slic3r::resources_dir() + "/" + part.file))
+            break;
+        for (size_t idx = first_new; idx < model().objects.size(); ++idx) {
+            ModelObject* obj = model().objects[idx];
+            obj->name = part.name;
+            obj->config.apply(part.settings);
+            resize_tuning_guide_part(*obj, part);
+            // Move the part so its centre lands where the test puts it, whatever place loading gave it.
+            const Vec3d    bb_center = obj->instance_bounding_box(0).center();
+            ModelInstance* instance  = obj->instances.front();
+            instance->set_offset(instance->get_offset() + Vec3d(origin.x() + part.center.x() - bb_center.x(),
+                                                                 origin.y() + part.center.y() - bb_center.y(), 0.));
+            p->partplate_list.notify_instance_update(int(idx), 0);
+            ObjectDataViewModel* list = sidebar().obj_list()->GetModel();
+            list->SetName(from_u8(part.name), list->GetItemById(int(idx)));
+            added.push_back(idx);
+        }
+    }
+    changed_objects(added);
 }
 
 void Plater::calib_input_shaping_freq(const Calib_Params& params)
@@ -19310,10 +19371,9 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_acceleration", machine_max_acceleration);
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "outer_wall_acceleration", machine_max_acceleration);
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
-    model().objects[0]->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
-    model().objects[0]->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
-    model().objects[0]->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19377,10 +19437,9 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_acceleration", machine_max_acceleration);
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "outer_wall_acceleration", machine_max_acceleration);
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
-    model().objects[0]->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
-    model().objects[0]->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
-    model().objects[0]->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19445,10 +19504,9 @@ void Plater::Calib_Cornering(const Calib_Params& params)
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "default_acceleration", machine_max_acceleration);
     set_config_values<double, ConfigOptionFloatsNullable>(print_config, "outer_wall_acceleration", machine_max_acceleration);
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
-    model().objects[0]->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
-    model().objects[0]->config.set_key_value("brim_width", new ConfigOptionFloat(3.0));
-    model().objects[0]->config.set_key_value("brim_object_gap", new ConfigOptionFloat(0.0));
+    set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -20554,6 +20612,7 @@ void Plater::reset_with_confirm()
 int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
 {
     if (up_to_date(false, false)) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project up to date, no dialog";
         if (second_check && !second_check(false)) return wxID_CANCEL;
         model().set_backup_path("");
         return wxID_NO;
@@ -20564,13 +20623,19 @@ int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
     dlg.show_dsa_button(_L("Remember my choice."));
     auto choise = wxGetApp().app_config->get("save_project_choise");
     auto result = choise.empty() ? dlg.ShowModal() : choise == "yes" ? wxID_YES : wxID_NO;
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": "
+                            << (choise.empty() ? std::string("dialog shown") : "not shown, applied remembered save_project_choise=" + choise)
+                            << ", result " << (result == wxID_YES ? "yes" : result == wxID_NO ? "no" : result == wxID_CANCEL ? "cancel" : "other");
     if (result == wxID_CANCEL)
         return result;
     else {
-        if (dlg.get_checkbox_state())
+        if (dlg.get_checkbox_state()) {
             wxGetApp().app_config->set("save_project_choise", result == wxID_YES ? "yes" : "no");
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": choice remembered";
+        }
         if (result == wxID_YES) {
             result = save_project();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project save " << (result == wxID_CANCEL ? "cancelled" : "done");
             if (result == wxID_CANCEL) {
                 if (choise.empty())
                     return result;
@@ -20913,6 +20978,17 @@ void Plater::export_gcode(bool prefer_removable)
                     break;
                 }
             }
+            // Tinman: a name typed with ".gcode" can come back as "<name>.gcode.gcode". The dialog only asked about
+            // replacing the file it returned, not the corrected name.
+            const fs::path chosen_path = output_path;
+            output_path = without_repeated_extension(chosen_path, ext);
+            boost::system::error_code ec;
+            if (output_path != chosen_path && fs::exists(output_path, ec)) {
+                MessageDialog replace_dlg(this, wxString::Format(_L("The file %s already exists.\nDo you want to replace it\?"), from_path(output_path)),
+                                          _L("Confirm Save As"), wxYES_NO | wxICON_WARNING);
+                if (replace_dlg.ShowModal() != wxID_YES)
+                    output_path.clear();
+            }
         }
     }
 
@@ -20994,7 +21070,6 @@ void Plater::export_gcode_3mf(bool export_all)
 
     fs::path output_path;
     {
-        std::string ext = default_output_file.extension().string();
         wxFileDialog dlg(this, _L("Save Sliced file as:"),
             start_dir,
             from_path(default_output_file.filename()),
@@ -21002,10 +21077,16 @@ void Plater::export_gcode_3mf(bool export_all)
             wxFD_SAVE | wxFD_OVERWRITE_PROMPT
         );
         if (dlg.ShowModal() == wxID_OK) {
-            output_path = into_path(dlg.GetPath());
-            ext = output_path.extension().string();
-            if (ext != ".3mf")
-                output_path = output_path.string() + ".3mf";
+            const fs::path chosen_path = into_path(dlg.GetPath());
+            output_path = with_gcode_3mf_extension(chosen_path);
+            // The dialog only asked about replacing the file it returned, not the corrected name.
+            boost::system::error_code ec;
+            if (output_path != chosen_path && fs::exists(output_path, ec)) {
+                MessageDialog replace_dlg(this, wxString::Format(_L("The file %s already exists.\nDo you want to replace it\?"), from_path(output_path)),
+                                          _L("Confirm Save As"), wxYES_NO | wxICON_WARNING);
+                if (replace_dlg.ShowModal() != wxID_YES)
+                    output_path.clear();
+            }
         }
     }
 
@@ -21844,6 +21925,8 @@ int Plater::export_3mf(const boost::filesystem::path& output_path, SaveStrategy 
     // modify model
     publish(p->model, strategy);
 
+    // Save a FibreSeek project with its role map.
+    normalize_fibreseek_material_mapping(*wxGetApp().preset_bundle);
     DynamicPrintConfig cfg = wxGetApp().preset_bundle->full_config_secure();
     const std::string path_u8 = into_u8(path);
     wxBusyCursor wait;
@@ -22384,6 +22467,19 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
     if (upload_job.empty())
         return;
 
+    // Tinman: uploads run one at a time, so a second send to a printer waits, unseen, behind the first
+    // one and may start a print long after the click. Ask before queueing it.
+    if (const std::string host = upload_job.printhost->get_host();
+        !host.empty() && p->main_frame->printhost_queue_dlg()->has_active_job(host)) {
+        const std::string &printer = wxGetApp().preset_bundle->printers.get_edited_preset().name;
+        MessageDialog      dlg(this,
+                               format_wxstr(_L("An upload to %1% is already in progress. Send another?"), from_u8(printer) + " (" + from_u8(host) + ")") +
+                                   "\n\n" + _L("View > Print Host Upload Queue shows the uploads and can cancel them."),
+                               _L("Upload in progress"), wxICON_QUESTION | wxYES_NO | wxNO_DEFAULT);
+        if (dlg.ShowModal() != wxID_YES)
+            return;
+    }
+
     // Orca: the use_3mf printer option makes us send a .gcode.3mf to the printer
     const auto* use_3mf_opt = physical_printer_config->option<ConfigOptionBool>("use_3mf");
     const bool  use_3mf     = use_3mf_opt != nullptr && use_3mf_opt->value;
@@ -22455,10 +22551,14 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                                storage_paths, storage_names,
                                                                config->get_bool("open_device_tab_post_upload"));
         } else if (host_type == htCrealityPrint) {
+            std::vector<int> used_filaments;
+            if (PartPlate* plate = get_partplate_list().get_plate(resolved_plate_idx); plate != nullptr)
+                for (const int filament : plate->get_used_filaments())
+                    used_filaments.push_back(filament - 1);
             pDlg = std::make_unique<CrealityPrintHostSendDialog>(default_output_file, upload_job.printhost->get_post_upload_actions(), groups,
                                                                  storage_paths, storage_names,
                                                                  config->get_bool("open_device_tab_post_upload"),
-                                                                 upload_job.printhost.get());
+                                                                 upload_job.printhost.get(), std::move(used_filaments));
         } else if (flashforge_local_api) {
             auto* flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
             if (flashforge_host == nullptr) {
@@ -22535,6 +22635,28 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                          storage_paths, storage_names, config->get_bool("open_device_tab_post_upload"));
         }
 
+        if (host_type == htFibreSeek) {
+            // Klipper does not report loaded materials, so the send cannot check them; say what the job needs.
+            // Material 1 prints on T1 and material 2 on T0. Only the tools the sliced G-code uses are named, so a
+            // plastic-only job doesn't ask for the composite; when the G-code can't be read, both are.
+            const auto             &materials = wxGetApp().preset_bundle->filament_presets;
+            FibreSeekSend::JobTools tools;
+            if (PartPlate *plate = get_partplate_list().get_plate(resolved_plate_idx); plate != nullptr && plate->is_slice_result_valid()) {
+                FibreSeekSend::JobInfo job;
+                std::string            reason;
+                if (FibreSeekSend::read_job(plate->get_tmp_gcode_path(), job, reason))
+                    tools = FibreSeekSend::job_tools(job);
+            }
+            wxString note;
+            if (tools.t1 && tools.t0 && materials.size() >= 2)
+                note = GUI::format_wxstr(_L("This job needs %1% on T1 and %2% on T0."), from_u8(materials[0]), from_u8(materials[1]));
+            else if (tools.t1 && !materials.empty())
+                note = GUI::format_wxstr(_L("This job needs %1% on T1."), from_u8(materials[0]));
+            else if (tools.t0 && materials.size() >= 2)
+                note = GUI::format_wxstr(_L("This job needs %1% on T0."), from_u8(materials[1]));
+            if (!note.empty())
+                pDlg->set_note(note + " " + _L("Tinman cannot see which materials are loaded: check them on the printer before printing."));
+        }
         pDlg->init();
         if (pDlg->ShowModal() != wxID_OK) {
             return;

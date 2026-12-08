@@ -58,6 +58,7 @@
 #endif /* L */
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
@@ -538,6 +539,15 @@ static std::string g_suffix_modified = " (modified)";
 const std::string& Preset::suffix_modified()
 {
     return g_suffix_modified;
+}
+
+const char* Preset::forbidden_name_chars()
+{
+#ifdef __APPLE__
+    return "<>[]:/\\?*\"";
+#else
+    return "<>[]:/\\|?*\"";
+#endif
 }
 
 void Preset::update_suffix_modified(const std::string& new_suffix_modified)
@@ -1090,12 +1100,16 @@ bool is_compatible_with_printer(const PresetWithVendorProfile &preset, const Pre
 // Preset objects to hand; without this it would have to reimplement the policy or build the shells
 // at every call site.
 bool is_compatible_with_printer(const DynamicPrintConfig &preset_config, Preset::Type preset_type,
-                                const DynamicPrintConfig &printer_config, const std::string &printer_name)
+                                const DynamicPrintConfig &printer_config, const std::string &printer_name,
+                                const std::string &printer_parent)
 {
     Preset preset(preset_type, std::string("__compat_check"));
     preset.config = preset_config;
     Preset printer(Preset::TYPE_PRINTER, printer_name);
     printer.config = printer_config;
+    // The parent-printer rule reads inherits; a 3MF's project config has none, and a system
+    // printer's own inherits (its vendor's base profile) is not a parent the GUI accepts.
+    printer.config.set_key_value("inherits", new ConfigOptionString(printer_parent));
     return is_compatible_with_printer(PresetWithVendorProfile(preset, nullptr),
                                       PresetWithVendorProfile(printer, nullptr));
 }
@@ -1200,13 +1214,10 @@ DynamicPrintConfig Preset::load_external_config(Type type, const DynamicPrintCon
     // Load the preset over a default preset, so that the missing fields are filled in from the default preset.
     DynamicPrintConfig cfg(default_config);
     // SoftFever: ignore print connection info from project
+    // TinMan: all of it. A project leaves out every connection key (tinmanx_portable_project_config), so taking
+    // any of them would put the default host type or agent over the user's printer and mark it modified.
     auto        cfg_keys = cfg.keys();
-    cfg_keys.erase(std::remove_if(cfg_keys.begin(), cfg_keys.end(),
-                              [](std::string &val) {
-                                return val == "print_host" || val == "print_host_webui" || val == "printhost_apikey" ||
-                                       val == "printhost_cafile" || val == "printhost_user" || val == "printhost_password" || val == "printhost_port";
-                              }),
-               cfg_keys.end());
+    cfg_keys.erase(std::remove_if(cfg_keys.begin(), cfg_keys.end(), tinmanx_runtime_connection_option), cfg_keys.end());
     cfg.apply_only(project_config, cfg_keys, true);
 
     //add different settings check logic, replace the old system preset's default value with new system preset's default values
@@ -1732,7 +1743,7 @@ static std::vector<std::string> s_Preset_filament_options {/*"filament_colour", 
     "filament_max_volumetric_speed", "filament_adaptive_volumetric_speed",
     "filament_flow_ratio", "filament_density", "filament_adhesiveness_category", "filament_cost", "filament_minimal_purge_on_wipe_tower",
     "plastic_spool_weight",
-    "composite_enabled", "fiber_name", "fiber_type", "fiber_manufacturer", "fiber_diameter", "fiber_linear_density",
+    "composite_enabled", "fiber_name", "fiber_type", "fiber_manufacturer", "fiber_diameter", "fiber_linear_density", "fiber_feed_factor", "fiber_composite_plastic_multiplier",
     "fiber_spool_length_km", "fiber_cost", "fiber_finish_ironing_distance",
     "fiber_priming_line_height", "fiber_material_kind", "fiber_source_material_id",
     "fiber_plastic_name", "fiber_plastic_type", "fiber_plastic_manufacturer", "fiber_plastic_diameter",
@@ -2125,11 +2136,15 @@ PresetCollection::UserPresetLoad PresetCollection::resolve_user_preset(
 
         std::string version_str = key_values[BBL_JSON_KEY_VERSION];
         boost::optional<Semver> version = Semver::parse(version_str);
-        if (!version) {
+        // Tinman: a preset that states no version, as one written by hand or by another
+        // tool may not, takes its parent's below, or this build's. One that states a
+        // version that cannot be read is still refused.
+        if (!version && !version_str.empty()) {
             out.errors.push_back((boost::format("invalid version %1% in config %2%") % version_str % preset.file).str());
             return out;
         }
-        preset.version = *version;
+        if (version)
+            preset.version = *version;
 
         if (key_values.find(BBL_JSON_KEY_FILAMENT_ID) != key_values.end())
             preset.filament_id = key_values[BBL_JSON_KEY_FILAMENT_ID];
@@ -2157,6 +2172,8 @@ PresetCollection::UserPresetLoad PresetCollection::resolve_user_preset(
             return out;
         }
         const Preset& default_preset = this->default_preset_for(config);
+        if (!version)
+            preset.version = inherit_preset ? inherit_preset->version : Semver::parse(SoftFever_VERSION).value_or(Semver());
         if (inherit_preset) {
             preset.config = inherit_preset->config;
             preset.filament_id = inherit_preset->filament_id;
@@ -2169,6 +2186,7 @@ PresetCollection::UserPresetLoad PresetCollection::resolve_user_preset(
             auto inherits_config2 = dynamic_cast<ConfigOptionString *>(inherits_config);
             if ((inherits_config2 && !inherits_config2->value.empty())) {
                 out.errors.push_back((boost::format("can not find parent %1% for config %2%!") % inherits_config2->value % preset.file).str());
+                out.missing_parent = inherits_config2->value;
                 return out;
             }
             // We support custom root preset now
@@ -2318,48 +2336,81 @@ void PresetCollection::load_presets(
         }
     }
 
-    resolve_then_commit<CNumericLocalesSetter>(files.size(),
-        [&](size_t i) {
-            return this->resolve_user_preset(files[i].path, files[i].canonical_name, resolved_origin, substitution_rule,
-                                             extruder_id_name, extruder_variant_name, key_set1, key_set2, read_only);
-        },
-        [&](size_t i, UserPresetLoad &&loaded) {
-            // Resolve read the files without the lock, so another instance may have saved
-            // over them since. A file that changed is resolved again under the lock before
-            // commit removes or rewrites it, which also keeps its .json and .info from two
-            // different saves apart. Without the lock nothing is checked, so commit leaves
-            // the files alone.
-            const std::string lock_path = user_presets_lock_path(read_only);
-            InstanceLock      instance_lock(lock_path);
-            if (instance_lock.locked()) {
-                const PresetFilesOnDisk   on_disk = PresetFilesOnDisk::read(files[i].path);
-                boost::system::error_code ec;
-                // The link itself, and a stat error counts as present, so a file that is
-                // there but cannot be read is still counted and removed by commit.
-                if (! on_disk.json && fs::symlink_status(files[i].path, ec).type() == fs::file_not_found)
-                    return; // removed by another instance since it was read
-                if (! (on_disk == loaded.on_disk)) {
-                    CNumericLocalesSetter locales_setter;
-                    loaded = this->resolve_user_preset(files[i].path, files[i].canonical_name, resolved_origin, substitution_rule,
-                                                       extruder_id_name, extruder_variant_name, key_set1, key_set2, read_only);
-                }
+    auto resolve = [&](size_t i) {
+        return this->resolve_user_preset(files[i].path, files[i].canonical_name, resolved_origin, substitution_rule,
+                                         extruder_id_name, extruder_variant_name, key_set1, key_set2, read_only);
+    };
+    // Tinman: a preset whose parent is another preset of this directory waits for it, as
+    // one inheriting a preset in base/ would have been loaded after it.
+    std::set<std::string> names_here;
+    for (const UserPresetFile &file : files)
+        names_here.insert(file.canonical_name);
+    std::vector<size_t> waiting;
+    auto commit = [&](size_t i, UserPresetLoad &&loaded, bool may_wait) {
+        // Resolve read the files without the lock, so another instance may have saved
+        // over them since. A file that changed is resolved again under the lock before
+        // commit removes or rewrites it, which also keeps its .json and .info from two
+        // different saves apart. Without the lock nothing is checked, so commit leaves
+        // the files alone.
+        const std::string lock_path = user_presets_lock_path(read_only);
+        InstanceLock      instance_lock(lock_path);
+        if (instance_lock.locked()) {
+            const PresetFilesOnDisk   on_disk = PresetFilesOnDisk::read(files[i].path);
+            boost::system::error_code ec;
+            // The link itself, and a stat error counts as present, so a file that is
+            // there but cannot be read is still counted and removed by commit.
+            if (! on_disk.json && fs::symlink_status(files[i].path, ec).type() == fs::file_not_found)
+                return; // removed by another instance since it was read
+            if (! (on_disk == loaded.on_disk)) {
+                CNumericLocalesSetter locales_setter;
+                loaded = resolve(i);
             }
-            const bool leave_files = read_only || (! lock_path.empty() && ! instance_lock.locked());
-            // Committing can remove an unreadable preset's file, and a filesystem error
-            // there is reported without stopping the rest of the directory.
-            try {
-                this->commit_user_preset(std::move(loaded), presets_loaded, substitutions, preset_loaded_fn, leave_files);
-            } catch (const std::runtime_error &err) {
-                errors_cummulative += err.what();
-                errors_cummulative += "\n";
-            }
-        });
+        }
+        if (may_wait && names_here.count(loaded.missing_parent) != 0 && loaded.missing_parent != files[i].canonical_name) {
+            waiting.push_back(i);
+            return;
+        }
+        const bool leave_files = read_only || (! lock_path.empty() && ! instance_lock.locked());
+        // Committing can remove an unreadable preset's file, and a filesystem error
+        // there is reported without stopping the rest of the directory.
+        try {
+            this->commit_user_preset(std::move(loaded), presets_loaded, substitutions, preset_loaded_fn, leave_files);
+        } catch (const std::runtime_error &err) {
+            errors_cummulative += err.what();
+            errors_cummulative += "\n";
+        }
+    };
+    resolve_then_commit<CNumericLocalesSetter>(files.size(), resolve,
+        [&](size_t i, UserPresetLoad &&loaded) { commit(i, std::move(loaded), true); });
 
-    if (presets_loaded.size() > 0)
-        m_presets.insert(m_presets.end(), std::make_move_iterator(presets_loaded.begin()), std::make_move_iterator(presets_loaded.end()));
-    sort_presets();
+    size_t loaded_count = 0;
+    auto add_loaded = [&]() {
+        loaded_count += presets_loaded.size();
+        if (presets_loaded.size() > 0)
+            m_presets.insert(m_presets.end(), std::make_move_iterator(presets_loaded.begin()), std::make_move_iterator(presets_loaded.end()));
+        presets_loaded.clear();
+        sort_presets();
+    };
+    add_loaded();
+    // A round for each generation of user parents. The presets still waiting when a
+    // round loads nothing are committed as they are, with the error that says why.
+    while (! waiting.empty()) {
+        const std::vector<size_t> round = std::move(waiting);
+        waiting.clear();
+        CNumericLocalesSetter locales_setter;
+        for (size_t i : round)
+            commit(i, resolve(i), true);
+        const bool progressed = ! presets_loaded.empty();
+        add_loaded();
+        if (! progressed) {
+            for (size_t i : waiting)
+                commit(i, resolve(i), false);
+            waiting.clear();
+            add_loaded();
+        }
+    }
     //BBS: add config related logs
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": loaded %1% presets from %2%, type %3%")%presets_loaded.size() %dir %Preset::get_type_string(m_type);
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": loaded %1% presets from %2%, type %3%")%loaded_count %dir %Preset::get_type_string(m_type);
     //this->select_preset(first_visible_idx());
     if (! errors_cummulative.empty())
         throw Slic3r::RuntimeError(errors_cummulative);
@@ -2679,6 +2730,36 @@ bool PresetCollection::reset_project_embedded_presets()
     unlock();
 
     return re_select;
+}
+
+std::string PresetCollection::project_copy_source(const std::string &copy_name) const
+{
+    const Preset *copy = this->find_preset(copy_name, false);
+    if (copy == nullptr || !copy->is_project_embedded || copy_name.size() < 3 || copy_name.back() != ')')
+        return {};
+    const auto library = [this](const std::string &name) {
+        const Preset *preset = this->find_preset(name, false);
+        return preset != nullptr && preset->name == name && !preset->is_project_embedded;
+    };
+    // Either name may hold parentheses, so each "(" is tried from the right.
+    for (size_t open = copy_name.rfind('('); open != std::string::npos && open > 0;
+         open = copy_name.rfind('(', open - 1)) {
+        const std::string file = copy_name.substr(open + 1, copy_name.size() - open - 2);
+        if (!boost::algorithm::iends_with(file, ".3mf") && !is_gcode_file(file))
+            continue;
+        std::string source = copy_name.substr(0, open);
+        if (library(source))
+            return source;
+        // "-<n>" tells apart several copies of one preset from one project.
+        const size_t dash = source.rfind('-');
+        if (dash != std::string::npos && dash > 0 && dash + 1 < source.size() &&
+            std::all_of(source.begin() + dash + 1, source.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            source.erase(dash);
+            if (library(source))
+                return source;
+        }
+    }
+    return {};
 }
 
 void PresetCollection::set_sync_info_and_save(std::string name, std::string setting_id, std::string syncinfo, long long update_time, const std::string& user_id)
@@ -3273,6 +3354,8 @@ static bool profile_print_params_same(const DynamicPrintConfig &cfg_old, const D
                              "printer_model", "printer_variant", "default_print_profile", "default_filament_profile", "default_sla_print_profile", "default_sla_material_profile"
                              })
         diff.erase(std::remove(diff.begin(), diff.end(), key), diff.end());
+    // Connection keys never come from a project (see Preset::load_external_config).
+    diff.erase(std::remove_if(diff.begin(), diff.end(), tinmanx_runtime_connection_option), diff.end());
     // Preset with the same name as stored inside the config exists.
     return diff.empty();
 }
@@ -3304,6 +3387,10 @@ std::pair<Preset*, bool> PresetCollection::load_external_preset(
         it = this->find_preset_renamed(original_name);
         found = it != m_presets.end();
     }
+    // Tinman: an embedded preset is stored without its filament_id, and load_project_embedded_presets can only take
+    // a parent's, so a reopened project's copy of a parentless preset had none. The project names it for the slot.
+    if (found && it->is_project_embedded && it->filament_id.empty() && m_type == Preset::TYPE_FILAMENT)
+        it->filament_id = filament_id;
 
     t_config_option_keys keys;
     DynamicPrintConfig cfg = Preset::load_external_config(m_type, this->default_preset_for(combined_config).config, combined_config, different_settings_list,
@@ -3769,6 +3856,27 @@ bool PresetCollection::save_current_preset(const std::string &new_name, bool det
         }
         else
             preset.is_project_embedded = false;
+
+        // Tinman: a project's copy of a library preset has no compatible_printers, which a project file doesn't
+        // store (PresetBundle::full_fff_config), and once the project is reopened no filament_id unless the project
+        // named one for its slot (load_external_preset). Saved into the library, it takes both from the preset it
+        // replaces or was copied from, so it isn't offered for every printer and keeps its material id.
+        if (curr_preset.is_project_embedded && !save_to_project) {
+            const Preset *source = replaced ? &*replaced : nullptr;
+            if (source == nullptr) {
+                const std::string source_name = this->project_copy_source(curr_preset.name);
+                if (!source_name.empty())
+                    source = this->find_preset(source_name, false);
+            }
+            if (source != nullptr) {
+                auto *printers = preset.config.option<ConfigOptionStrings>("compatible_printers", true);
+                const auto *source_printers = source->config.option<ConfigOptionStrings>("compatible_printers");
+                if (printers->values.empty() && source_printers != nullptr)
+                    printers->values = source_printers->values;
+                if (preset.filament_id.empty())
+                    preset.filament_id = source->filament_id;
+            }
+        }
     }
     // The newly saved preset will be activated -> make it visible.
     preset.is_visible = true;
@@ -4491,8 +4599,8 @@ static bool tinmanx_uses_runtime_connection_overlay(const Preset *edited, const 
         edited->config.opt_string("printer_model") : std::string();
     const std::string reference_model = reference->config.has("printer_model") ?
         reference->config.opt_string("printer_model") : std::string();
-    return tinmanx_managed_machine_preset(edited->name, edited_model) &&
-           tinmanx_managed_machine_preset(reference->name, reference_model);
+    return tinmanx_runtime_connection_machine(edited->name, edited_model) &&
+           tinmanx_runtime_connection_machine(reference->name, reference_model);
 }
 
 static void tinmanx_filter_runtime_connection_options(std::vector<std::string> &options,

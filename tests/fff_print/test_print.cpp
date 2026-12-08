@@ -16,6 +16,8 @@
 #include <catch2/catch_message.hpp>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/libslic3r.h"
+#include "libslic3r/calib.hpp"
+#include "libslic3r_version.h"
 #include <cstddef>
 #include "libslic3r/Surface.hpp"
 #include "libslic3r/Config.hpp"
@@ -58,6 +60,8 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem/operations.hpp>
+#include <cstdio>
 #include <cstdlib>
 #include <sstream>
 #include <limits>
@@ -682,6 +686,38 @@ TEST_CASE("Output filenames with numeric statistics fail before slicing finishes
     init_print({cube(20)}, print, model, config);
 
     CHECK_THROWS_AS(print.output_filename(), PlaceholderParserError);
+}
+
+// The 2026-11-17 Snapmaker U1 print report: an object printing with filament 4 (ABS) got the default
+// upload name "retraction_tower_ASA_31m10s.gcode", the type of filament 1. That is the U1 file name of
+// Snapmaker profiles before 02.04.00.15, still installed in that Tinman Test under a newer version; the
+// U1 process Tinman ships names the filament that prints.
+TEST_CASE("Snapmaker U1 file names name the filament the object prints with", "[Print][Regression]")
+{
+    const std::string profile_path = std::string(PROFILES_DIR) + "/Snapmaker/process/fdm_process_U1_common.json";
+    // CI test artifacts may omit the shipped profiles.
+    if (!boost::filesystem::exists(profile_path))
+        SKIP("shipped profile not present: " << profile_path);
+    DynamicPrintConfig process;
+    ConfigSubstitutionContext substitutions{ForwardCompatibilitySubstitutionRule::Enable};
+    std::map<std::string, std::string> metadata;
+    std::string reason;
+    process.load_from_json(profile_path, substitutions, false, metadata, reason);
+    INFO("profile: " << profile_path << "\nload reason: " << reason);
+    REQUIRE(process.has("filename_format"));
+
+    const auto file_name = [](const std::string &format) {
+        DynamicPrintConfig config = multifilament_config(4, {{"filament_type", "ASA;PLA;PETG;ABS"}});
+        config.set_key_value("filename_format", new ConfigOptionString(format));
+        Print print;
+        Model model;
+        const std::vector<std::vector<ConfigBase::SetDeserializeItem>> on_filament_4{{{"extruder", "4"}}};
+        init_print({cube(10)}, print, model, config, &on_filament_4);
+        gcode(print);
+        return print.output_filename("retraction_tower");
+    };
+    CHECK(boost::starts_with(file_name("{input_filename_base}_{filament_type[0]}_{print_time}.gcode"), "retraction_tower_ASA_"));
+    CHECK(boost::starts_with(file_name(process.opt_string("filename_format")), "retraction_tower_ABS_"));
 }
 
 TEST_CASE("Print: {first_object_name} names the first printable object on the plate", "[Print]")
@@ -1336,6 +1372,120 @@ TEST_CASE("Exporting a sliced print again gives the same G-code", "[Print][expor
     INFO("second export: " << second.substr(line_start, second.find('\n', diff) - line_start));
     CHECK(diff == first.size());
     CHECK(first.size() == second.size());
+}
+
+// A two-tool changer whose filaments may override the printer's z_hop and retraction_length, as the
+// CORE One+ INDX profiles do. Custom G-code reads the overrides through the placeholder parser, which
+// Print::apply rebuilds whenever the config changes.
+static DynamicPrintConfig tool_changer_retract_config(bool filaments_override)
+{
+    DynamicPrintConfig config = multifilament_config(2);
+    config.set_num_extruders(2);
+    config.set_deserialize_strict({
+        { "single_extruder_multi_material", false },
+        { "nozzle_diameter",                "0.4,0.4" },
+        { "printer_extruder_id",            "1,2" },
+        // A string list: ';' separates the entries, so each tool keeps its own z_hop and retraction.
+        { "printer_extruder_variant",       "Direct Drive Standard;Direct Drive Standard" },
+        { "extruder_printable_height",      "0,0" },
+        { "filament_map_mode",              "Manual" },
+        { "filament_map",                   "1,2" },
+        { "filament_self_index",            "1,2" },
+        { "filament_extruder_variant",      "Direct Drive Standard;Direct Drive Standard" },
+        { "z_hop",                          "1.5,2" },
+        { "retraction_length",              "0.8,0.9" },
+        { "filament_z_hop",                 filaments_override ? "1,0.7" : "nil,nil" },
+        { "filament_retraction_length",     filaments_override ? "1.6,1.2" : "nil,nil" },
+        { "change_filament_gcode",
+          "; TOOLCHANGE {current_extruder}->{next_extruder} park_z={z_hop[current_extruder]} retract={retraction_length[next_extruder]}\n" },
+        { "wipe_tower_x",                   "30" },
+        { "wipe_tower_y",                   "30" },
+        { "gcode_comments",                 true },
+    });
+    size_flush_to_nozzles(config);
+    return config;
+}
+
+// The rendered tool-change lines (the first tool selection renders as "0->0"), each checked against
+// the values the filaments (or, without overrides, the printer) give for that change.
+static std::vector<std::string> checked_toolchange_lines(const std::string &gcode, bool filaments_override)
+{
+    const std::array<const char *, 2> z_hop   = filaments_override ? std::array{ "1", "0.7" } : std::array{ "1.5", "2" };
+    const std::array<const char *, 2> retract = filaments_override ? std::array{ "1.6", "1.2" } : std::array{ "0.8", "0.9" };
+    std::vector<std::string> lines;
+    bool                     changed_tool = false;
+    std::istringstream       in(gcode);
+    for (std::string line; std::getline(in, line);) {
+        int from = -1, to = -1;
+        if (std::sscanf(line.c_str(), "; TOOLCHANGE %d->%d", &from, &to) != 2)
+            continue;
+        INFO(line);
+        REQUIRE((from >= 0 && from < 2 && to >= 0 && to < 2));
+        CHECK(line == "; TOOLCHANGE " + std::to_string(from) + "->" + std::to_string(to) + " park_z=" + z_hop[from] +
+                          " retract=" + retract[to]);
+        changed_tool |= from != to;
+        lines.push_back(std::move(line));
+    }
+    REQUIRE(changed_tool);
+    return lines;
+}
+
+static std::vector<TriangleMesh> two_tool_changer_cubes()
+{
+    std::vector<TriangleMesh> meshes { make_cube(10., 10., 2.), make_cube(10., 10., 2.) };
+    meshes[0].translate(120.f, 120.f, 0.f);
+    meshes[1].translate(150.f, 120.f, 0.f);
+    return meshes;
+}
+
+// Print::apply used to rebuild the placeholder parser with only the overrides whose value had changed,
+// so after an unrelated process edit the tool-change template read the printer's z_hop and retraction
+// until the project was reopened (Tinman Test, CORE One+ INDX, 2026-11-23 and 2026-11-25).
+TEST_CASE("Filament retract overrides reach the tool-change G-code after a process-only edit", "[Print][Regression]")
+{
+    const bool filaments_override = GENERATE(true, false);
+    const bool prime_tower        = GENERATE(false, true);
+    CAPTURE(filaments_override, prime_tower);
+    DynamicPrintConfig config = tool_changer_retract_config(filaments_override);
+    config.set_key_value("enable_prime_tower", new ConfigOptionBool(prime_tower));
+    DynamicPrintConfig edited = config;
+    edited.set_key_value("staggered_inner_seams", new ConfigOptionBool(true));
+    const std::vector<std::vector<ConfigBase::SetDeserializeItem>> per_object = { {}, { { "extruder", 2 } } };
+
+    Print print;
+    Model model;
+    init_print(two_tool_changer_cubes(), print, model, config, &per_object, false);
+    checked_toolchange_lines(gcode(print), filaments_override);
+
+    print.apply(model, edited);
+    const std::vector<std::string> after_edit = checked_toolchange_lines(gcode(print), filaments_override);
+
+    Print reopened;
+    Model reopened_model;
+    init_print(two_tool_changer_cubes(), reopened, reopened_model, edited, &per_object, false);
+    CHECK(after_edit == checked_toolchange_lines(gcode(reopened), filaments_override));
+}
+
+// A plate that prints one filament has its prime tower turned off. Giving an object the second filament
+// turns it back on in Print::apply's late normalization pass, with no config edit; that pass cleared the
+// placeholder parser without putting the filament overrides back.
+TEST_CASE("Filament retract overrides reach the tool-change G-code after a second filament is assigned", "[Print][Regression]")
+{
+    const bool filaments_override = GENERATE(true, false);
+    CAPTURE(filaments_override);
+    DynamicPrintConfig config = tool_changer_retract_config(filaments_override);
+    config.set_key_value("enable_prime_tower", new ConfigOptionBool(true));
+
+    Print print;
+    Model model;
+    init_print(two_tool_changer_cubes(), print, model, config, nullptr, false);
+    REQUIRE_FALSE(print.config().enable_prime_tower.value);
+    REQUIRE_FALSE(gcode(print).empty());
+
+    model.objects[1]->config.set_key_value("extruder", new ConfigOptionInt(2));
+    print.apply(model, config);
+    REQUIRE(print.config().enable_prime_tower.value);
+    checked_toolchange_lines(gcode(print), filaments_override);
 }
 
 TEST_CASE("Sequential printing follows model order", "[Print]")
@@ -2443,6 +2593,65 @@ TEST_CASE("Filament shrinkage compensation follows the filaments the object prin
     CHECK(mismatch_warning == (wall_filament == 2));
 }
 
+TEST_CASE("Filament shrinkage compensation counts the support filaments only when support may print", "[Print][Regression]")
+{
+    // Filament 1 shrinks to 90 %, the support filament 2 not at all. Manual support prints only at enforcers and on
+    // the enforced first layers, a raft always prints, and auto support may find overhangs: only then filament 2 counts.
+    const auto [support_type, key, value, support_counts] = GENERATE(table<std::string, std::string, std::string, bool>({
+        { "normal(manual)", "raft_layers",            "0", false },
+        { "tree(manual)",   "raft_layers",            "0", false },
+        { "normal(manual)", "raft_layers",            "2", true  },
+        { "tree(manual)",   "enforce_support_layers", "2", true  },
+        { "normal(auto)",   "raft_layers",            "0", true  },
+    }));
+    CAPTURE(support_type, key, value);
+
+    Print print;
+    Model model;
+    init_print({ cube(20.) }, print, model, multifilament_config(2, {
+        { "filament_shrink", "90%,100%" },
+        { "enable_support", true },
+        { "support_type", support_type },
+        { "support_filament", 2 },
+        { "support_interface_filament", 2 },
+        { key, value },
+        { "xy_contour_compensation", 0. },
+    }));
+    CHECK(print.has_same_shrinkage_compensations() == ! support_counts);
+    CHECK_THAT(print.shrinkage_compensation().x(), Catch::Matchers::WithinAbs(support_counts ? 1. : 100. / 90., 1e-9));
+}
+
+TEST_CASE("A support enforcer makes the manual support filament count for the shrinkage compensation", "[Print][Regression]")
+{
+    const DynamicPrintConfig config = multifilament_config(2, {
+        { "filament_shrink", "90%,100%" },
+        { "enable_support", true },
+        { "support_type", "normal(manual)" },
+        { "support_filament", 2 },
+        { "support_interface_filament", 2 },
+        { "xy_contour_compensation", 0. },
+        { "layer_change_gcode", "G92 E0\n" }, // validate() relative-E reset
+    });
+    Print print;
+    Model model;
+    init_print({ cube(20.) }, print, model, config);
+    CHECK(print.has_same_shrinkage_compensations());
+
+    // Adding the enforcer later reaches the print through apply(), which also has to switch the compensation off.
+    model.objects.front()->add_volume(cube(5.), ModelVolumeType::SUPPORT_ENFORCER);
+    print.apply(model, config);
+    CHECK_FALSE(print.has_same_shrinkage_compensations());
+    CHECK(print.shrinkage_compensation() == Vec3d::Ones());
+
+    // The notice names the filaments it compared.
+    std::vector<StringObjectException> warnings;
+    CHECK(print.validate(&warnings).string.empty());
+    CHECK(std::any_of(warnings.begin(), warnings.end(), [](const StringObjectException &w) {
+        return w.string.find("Filament shrinkage will not be used") != std::string::npos &&
+               w.string.find("Filaments compared: 1 (XY 90%, Z 100%), 2 (XY 100%, Z 100%)") != std::string::npos;
+    }));
+}
+
 TEST_CASE("Applying the same model again keeps the filament shrinkage compensation", "[Print][Regression]")
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
@@ -2900,4 +3109,175 @@ TEST_CASE("Height range settings follow a Z shrinkage change that comes with a m
     print.process();
 
     check_thin_dense_height_range(*print.objects().front(), 95.);
+}
+
+// Tinman: the config block lists the global presets only, while Calibration menu objects carry their own
+// walls, infill and brim (Plater::calib_*). The G-code records those overrides in a comment-only section
+// between the executable block and the trailing config block.
+static DynamicPrintConfig object_override_test_config(std::initializer_list<ConfigBase::SetDeserializeItem> extra = {})
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "wall_loops", 4 },
+        { "bottom_shell_layers", 3 },
+        { "sparse_infill_density", "25%" },
+        { "brim_type", "outer_only" },
+        { "brim_width", 30 },
+        { "layer_height", 0.2 },
+    });
+    config.set_deserialize_strict(extra);
+    return config;
+}
+
+// The PA tower's object overrides (Plater::_calib_pa_tower), plus the filament and a key equal to the global value.
+static const std::vector<ConfigBase::SetDeserializeItem> pa_tower_overrides {
+    { "extruder", 1 },
+    { "wall_loops", 2 },
+    { "bottom_shell_layers", 3 },
+    { "sparse_infill_density", "0%" },
+    { "brim_type", "brim_ears" },
+    { "brim_width", 6 },
+};
+
+static const std::string object_overrides_header =
+    "; TINMAN_OBJECT_OVERRIDES_START\n"
+    "; Settings that objects, parts, modifiers and layer ranges replace. The config block\n"
+    "; lists the global values only; where named, the values below were used instead.\n"
+    "; Each line reads: key: used value (global or object: the value it replaces).\n";
+
+static std::string config_block(const std::string &gcode)
+{
+    const size_t start = gcode.find("; CONFIG_BLOCK_START");
+    const size_t end   = gcode.find("; CONFIG_BLOCK_END", start);
+    return start == std::string::npos || end == std::string::npos ? std::string() : gcode.substr(start, end - start);
+}
+
+TEST_CASE("G-code lists a calibration object's overrides ahead of the config block", "[Print][GCode]")
+{
+    const std::string gcode = slice_with_object_overrides({ cube(20) }, object_override_test_config(), { pa_tower_overrides });
+
+    const std::string expected = "; EXECUTABLE_BLOCK_END\n\n" + object_overrides_header +
+        "; object id:0 \"object.stl\" (1 instance)\n"
+        ";   brim_type: brim_ears (global: outer_only)\n"
+        ";   brim_width: 6 (global: 30)\n"
+        ";   sparse_infill_density: 0% (global: 25%)\n"
+        ";   wall_loops: 2 (global: 4)\n"
+        "; TINMAN_OBJECT_OVERRIDES_END\n\n"
+        "; CONFIG_BLOCK_START\n";
+    CHECK(gcode.find(expected) != std::string::npos);
+
+    // The config block still lists the global values, byte for byte as without the overrides.
+    const std::string plain = slice_with_object_overrides({ cube(20) }, object_override_test_config(), {});
+    REQUIRE_FALSE(config_block(gcode).empty());
+    CHECK(config_block(gcode) == config_block(plain));
+    CHECK(config_block(gcode).find("; wall_loops = 4\n") != std::string::npos);
+}
+
+TEST_CASE("G-code without object overrides has no override section", "[Print][GCode]")
+{
+    // The filament the GUI sets on every object, and a key set to the global value, are not overrides.
+    const std::string gcode = slice_with_object_overrides({ cube(20), cube(20) }, object_override_test_config(),
+        { { { "extruder", 1 }, { "wall_loops", 4 } }, {} });
+    CHECK(gcode.find("TINMAN_OBJECT_OVERRIDES") == std::string::npos);
+    CHECK(gcode.find("; EXECUTABLE_BLOCK_END\n\n; CONFIG_BLOCK_START\n") != std::string::npos);
+
+    // gcode_skip_config_block leaves the overrides out with the config block.
+    const std::string skipped = slice_with_object_overrides({ cube(20) },
+        object_override_test_config({ { "gcode_skip_config_block", true } }), { pa_tower_overrides });
+    CHECK(skipped.find("TINMAN_OBJECT_OVERRIDES") == std::string::npos);
+}
+
+TEST_CASE("Importing the config from G-code with object overrides reads the global values", "[Print][GCode]")
+{
+    ScopedTemporaryFile with_overrides(".gcode"), without_overrides(".gcode");
+    std::ofstream(with_overrides.string(), std::ios::binary)
+        << slice_with_object_overrides({ cube(20) }, object_override_test_config(), { pa_tower_overrides });
+    std::ofstream(without_overrides.string(), std::ios::binary)
+        << slice_with_object_overrides({ cube(20) }, object_override_test_config(), {});
+
+    // ConfigBase::load_from_gcode_file is what Import config from G-code and the G-code viewer read.
+    DynamicPrintConfig imported, imported_plain;
+    imported.load_from_gcode_file(with_overrides.string(), ForwardCompatibilitySubstitutionRule::EnableSilent);
+    imported_plain.load_from_gcode_file(without_overrides.string(), ForwardCompatibilitySubstitutionRule::EnableSilent);
+    CHECK(imported.opt_int("wall_loops") == 4);
+    CHECK(imported.opt_serialize("sparse_infill_density") == "25%");
+    CHECK(imported.opt_serialize("brim_type") == "outer_only");
+    CHECK(imported.diff(imported_plain).empty());
+
+    // Opening the G-code in the viewer processes the whole file, the override section included.
+    GCodeProcessor processor;
+    REQUIRE_NOTHROW(processor.process_file(with_overrides.string()));
+    CHECK_FALSE(processor.extract_result().moves.empty());
+}
+
+TEST_CASE("Object overrides list parts, modifiers and layer ranges against the object", "[Print][GCode]")
+{
+    auto settings = [](std::initializer_list<ConfigBase::SetDeserializeItem> items) {
+        DynamicPrintConfig config;
+        config.set_deserialize_strict(items);
+        return config;
+    };
+    Model model;
+    ModelObject *object = model.add_object();
+    object->name = "tower";
+    object->config.apply(settings({ { "extruder", 1 }, { "wall_loops", 2 } }));
+    ModelVolume *body = object->add_volume(cube(20.));
+    body->name = "body";
+    body->config.apply(settings({ { "extruder", 1 } }));
+    // Equal to the object's value, or "0 = inherit": not listed.
+    ModelVolume *modifier = object->add_volume(cube(5.), ModelVolumeType::PARAMETER_MODIFIER, false);
+    modifier->name = "dense";
+    modifier->config.apply(settings({ { "extruder", 0 }, { "sparse_infill_density", "50%" }, { "wall_loops", 2 } }));
+    // A negative volume's settings are never used.
+    ModelVolume *hole = object->add_volume(cube(3.), ModelVolumeType::NEGATIVE_VOLUME, false);
+    hole->name = "hole";
+    hole->config.apply(settings({ { "wall_loops", 7 } }));
+    // A layer range inherits the object's 2 walls, so its 4 walls are listed though they equal the global value.
+    object->layer_config_ranges[{ 5., 10. }].assign_config(settings({ { "layer_height", 0.1 }, { "wall_loops", 4 } }));
+    object->add_instance()->set_offset(Vec3d(60., 60., 0.));
+    object->add_instance()->set_offset(Vec3d(120., 120., 0.));
+    object->ensure_on_bed();
+
+    Print print;
+    print.apply(model, object_override_test_config());
+    std::string overrides;
+    GCode::append_object_overrides(print, overrides);
+    CHECK(overrides == object_overrides_header +
+        "; object id:0 \"tower\" (2 instances)\n"
+        ";   wall_loops: 2 (global: 4)\n"
+        "; object id:0 \"tower\" modifier \"dense\"\n"
+        ";   sparse_infill_density: 50% (object: 25%)\n"
+        "; object id:0 \"tower\" layers 5.00-10.00 mm\n"
+        ";   layer_height: 0.1 (object: 0.2)\n"
+        ";   wall_loops: 4 (object: 2)\n"
+        "; TINMAN_OBJECT_OVERRIDES_END\n\n");
+
+    // The exported file carries the same section.
+    print.validate();
+    CHECK(gcode(print).find("; EXECUTABLE_BLOCK_END\n\n" + overrides + "; CONFIG_BLOCK_START\n") != std::string::npos);
+}
+
+TEST_CASE("Object overrides list an object's filament when it is not the first", "[Print][GCode]")
+{
+    DynamicPrintConfig config = multifilament_config(2);
+    Print print;
+    Model model;
+    init_print({ cube(20), cube(20) }, print, model, config);
+    model.objects.front()->config.set("extruder", 1);
+    model.objects.back()->config.set("extruder", 2);
+    print.apply(model, config);
+
+    std::string overrides;
+    GCode::append_object_overrides(print, overrides);
+    CHECK(overrides == object_overrides_header +
+        "; object id:1 \"object.stl\" (1 instance)\n"
+        ";   extruder: 2 (global: 1)\n"
+        "; TINMAN_OBJECT_OVERRIDES_END\n\n");
+
+    // A filament the printer does not have falls back to the first one.
+    model.objects.back()->config.set("extruder", 3);
+    print.apply(model, config);
+    overrides.clear();
+    GCode::append_object_overrides(print, overrides);
+    CHECK(overrides.empty());
 }

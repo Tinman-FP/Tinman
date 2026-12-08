@@ -414,6 +414,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/MsgDialog.hpp
     GUI/MultiChoiceDialog.hpp
     GUI/MultiChoiceDialog.cpp
+    GUI/MultiDeviceFleet.cpp
+    GUI/MultiDeviceFleet.hpp
     GUI/MultiMachine.cpp
     GUI/MultiMachine.hpp
     GUI/MultiMachineManagerPage.cpp
@@ -481,6 +483,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/Printer/PrinterFileSystem.cpp
     GUI/Printer/PrinterFileSystem.h
     GUI/PrinterWebView.cpp
+    GUI/PrinterWebViewAuth.cpp
+    GUI/PrinterWebViewAuth.hpp
+    GUI/PrinterWebViewCamera.cpp
+    GUI/PrinterWebViewCamera.hpp
     GUI/PrinterWebViewHandler.cpp
     GUI/PrinterWebViewHandler.hpp
     GUI/PrinterWebView.hpp
@@ -785,8 +791,6 @@ set(SLIC3R_GUI_SOURCES
     Utils/HexFile.hpp
     Utils/Http.cpp
     Utils/Http.hpp
-    Utils/InstanceID.cpp
-    Utils/InstanceID.hpp
     Utils/json_diff.cpp
     Utils/json_diff.hpp
     Utils/minilzo_extension.cpp
@@ -812,6 +816,10 @@ set(SLIC3R_GUI_SOURCES
     Utils/MoonrakerPrinterAgent.hpp
     Utils/Moonraker.cpp
     Utils/Moonraker.hpp
+    Utils/FibreSeek.cpp
+    Utils/FibreSeek.hpp
+    Utils/FibreSeekSendChecks.cpp
+    Utils/FibreSeekSendChecks.hpp
     Utils/BBLCloudServiceAgent.cpp
     Utils/BBLCloudServiceAgent.hpp
     Utils/BBLPrinterAgent.cpp
@@ -840,6 +848,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/SimplyPrint.hpp
     Utils/TCPConsole.cpp
     Utils/TCPConsole.hpp
+    Utils/TinmanUpdateCheck.cpp
+    Utils/TinmanUpdateCheck.hpp
     Utils/UltiMaker.cpp
     Utils/UltiMaker.hpp
     Utils/UndoRedo.cpp
@@ -908,6 +918,7 @@ if (APPLE)
             GUI/GUI_UtilsMac.mm
             GUI/MacIME.mm
             GUI/MacIME.hpp
+            GUI/PrinterWebViewAuthMac.mm
         )
     FIND_LIBRARY(DISKARBITRATION_LIBRARY DiskArbitration)
 endif ()

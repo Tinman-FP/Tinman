@@ -110,6 +110,8 @@ struct PrintHostJob
     std::unique_ptr<PrintHost> printhost;
     bool switch_to_device_tab{false};
     bool cancelled = false;
+    // Set by PrintHostJobQueue::enqueue(): the job's row in the queue dialog, counted from 0.
+    size_t id = 0;
 
     PrintHostJob() {}
     PrintHostJob(const PrintHostJob&) = delete;
@@ -118,6 +120,7 @@ struct PrintHostJob
         , printhost(std::move(other.printhost))
         , switch_to_device_tab(other.switch_to_device_tab)
         , cancelled(other.cancelled)
+        , id(other.id)
     {}
 
     PrintHostJob(DynamicPrintConfig *config)
@@ -131,6 +134,7 @@ struct PrintHostJob
         printhost   = std::move(other.printhost);
         switch_to_device_tab = other.switch_to_device_tab;
         cancelled = other.cancelled;
+        id = other.id;
         return *this;
     }
 
@@ -144,7 +148,28 @@ namespace GUI { class PrintHostQueueDialog; }
 class PrintHostJobQueue
 {
 public:
+    // Info tag a host sends right before an action it cannot take back (for
+    // example a print start). From then on the job's outcome, an error or a
+    // warning included, is always reported and never replaced by "Canceled",
+    // however many Cancels are pending or arrive later.
+    static constexpr const wchar_t *DispatchedInfoTag = L"dispatched";
+    // Info tag for a host's own status line on a running job, such as "printer preparing" while
+    // it waits for a print to start. The queue and the notification show it until the job ends.
+    static constexpr const wchar_t *StatusInfoTag = L"status";
+
+    // Where a queue without a dialog reports the job events (tests).
+    struct Events
+    {
+        std::function<void(size_t job, int progress)>                      progress;
+        std::function<void(size_t job, wxString error)>                    error;
+        std::function<void(size_t job)>                                    cancel;
+        std::function<void(size_t job, wxString tag, wxString status)>    info;
+        // A job with switch_to_device_tab set finished successfully.
+        std::function<void(size_t job)>                                    device_tab;
+    };
+
     PrintHostJobQueue(GUI::PrintHostQueueDialog *queue_dialog);
+    explicit PrintHostJobQueue(Events events);
     PrintHostJobQueue(const PrintHostJobQueue &) = delete;
     PrintHostJobQueue(PrintHostJobQueue &&other) = delete;
     ~PrintHostJobQueue();
@@ -153,6 +178,8 @@ public:
     PrintHostJobQueue& operator=(PrintHostJobQueue &&other) = delete;
 
     void enqueue(PrintHostJob job);
+    // A job that is still waiting is dropped at once and reports Canceled: it never starts.
+    // The running job stops at its next progress callback.
     void cancel(size_t id);
 
     // Uploads the job, firing UploadStarted and a matching UploadFinished. An exception thrown by

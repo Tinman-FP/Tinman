@@ -1550,6 +1550,86 @@ TEST_CASE("Installed slot filaments keep their slots when selections reload", "[
     CHECK(restarted.filament_presets == slots);
 }
 
+namespace {
+
+// An open project as the Add/Remove filament page finds it. Only system Filament A is listed. The project's
+// printer copy is selected with an unsaved edit, the process has an unsaved edit, and the slots hold a
+// project copy of A, A itself, and system Filament B, which the project brought in without listing it.
+struct OpenProject
+{
+    VendorProfile vendor{"TestVendor"};
+    PresetBundle  bundle;
+    AppConfig     app_config;
+
+    OpenProject()
+    {
+        for (const char *name : {"Filament A", "Filament B", "Filament C"}) {
+            Preset &filament   = add_inmemory_preset(bundle.filaments, name);
+            filament.is_system = true;
+            filament.vendor    = &vendor;
+        }
+        bundle.filaments.find_preset("Filament C", false, true)->is_visible = false;
+        app_config.set(AppConfig::SECTION_FILAMENTS, "Filament A", "true");
+
+        Preset printer(Preset::TYPE_PRINTER, "Test Printer(job.3mf)", false);
+        printer.config              = bundle.printers.default_preset().config;
+        printer.is_project_embedded = true;
+        Preset filament(Preset::TYPE_FILAMENT, "Filament A(job.3mf)", false);
+        filament.config              = bundle.filaments.default_preset().config;
+        filament.is_project_embedded = true;
+        bundle.load_project_embedded_presets({&printer, &filament}, ForwardCompatibilitySubstitutionRule::Disable);
+        REQUIRE(bundle.printers.select_preset_by_name(printer.name, true));
+        bundle.printers.get_edited_preset().config.option<ConfigOptionString>("printer_notes", true)->value = "unsaved";
+        bundle.prints.get_edited_preset().config.option<ConfigOptionFloat>("layer_height", true)->value = 0.28;
+        REQUIRE(bundle.filaments.select_preset_by_name("Filament A", true));
+        bundle.filament_presets = {filament.name, "Filament A", "Filament B"};
+    }
+
+    bool visible(const std::string &name)
+    {
+        const Preset *filament = bundle.filaments.find_preset(name, false, true);
+        REQUIRE(filament != nullptr);
+        return filament->is_visible;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Listing another filament keeps the open project's presets, slots and edits", "[Preset][Bundle]")
+{
+    OpenProject   project;
+    PresetBundle &bundle = project.bundle;
+    bundle.apply_filament_config({{"Filament A", "true"}, {"Filament C", "true"}}, project.app_config);
+
+    CHECK(bundle.printers.get_selected_preset_name() == "Test Printer(job.3mf)");
+    CHECK(bundle.printers.get_edited_preset().config.opt_string("printer_notes") == "unsaved");
+    CHECK_THAT(bundle.prints.get_edited_preset().config.opt_float("layer_height"), Catch::Matchers::WithinAbs(0.28, 1e-6));
+    CHECK(bundle.filament_presets == std::vector<std::string>{"Filament A(job.3mf)", "Filament A", "Filament B"});
+    CHECK(bundle.filaments.get_selected_preset_name() == "Filament A");
+    CHECK(project.app_config.get(AppConfig::SECTION_FILAMENTS, "Filament C") == "true");
+    CHECK(project.visible("Filament C"));
+    CHECK(project.visible("Filament B"));
+}
+
+TEST_CASE("Taking a filament off the list moves only the slots that hold it", "[Preset][Bundle]")
+{
+    OpenProject   project;
+    PresetBundle &bundle = project.bundle;
+    bundle.apply_filament_config({{"Filament C", "true"}}, project.app_config);
+
+    CHECK(bundle.printers.get_selected_preset_name() == "Test Printer(job.3mf)");
+    CHECK(bundle.printers.get_edited_preset().config.opt_string("printer_notes") == "unsaved");
+    REQUIRE(bundle.filament_presets.size() == 3);
+    CHECK(bundle.filament_presets[0] == "Filament A(job.3mf)");
+    CHECK(bundle.filament_presets[1] != "Filament A");
+    CHECK(bundle.filament_presets[2] == "Filament B");
+    // The filament editor leaves A for the first slot's filament.
+    CHECK(bundle.filaments.get_selected_preset_name() == "Filament A(job.3mf)");
+    CHECK_FALSE(project.visible("Filament A"));
+    CHECK(project.visible(bundle.filament_presets[1]));
+    CHECK(project.visible("Filament B"));
+}
+
 TEST_CASE("A directory of user presets loads with each one resolved against its parent", "[Preset][Bundle]")
 {
     ScopedTemporaryDir   temp_dir;
@@ -3216,6 +3296,45 @@ TEST_CASE("Filaments offered for a machine follow the app's compatibility rule",
 
         CHECK_FALSE(f.offers("My PLA", /*include_user_presets=*/false));
         CHECK(f.offers("My PLA", /*include_user_presets=*/true));
+    }
+}
+
+TEST_CASE("A process and printer held as raw configs follow the app's compatibility rule", "[Preset][Compatibility]")
+{
+    // As the CLI checks --load-settings: the printer goes in by its own name and, for a user
+    // printer, with the system printer it inherits from.
+    DynamicPrintConfig printer;
+    printer.set_key_value("printer_notes", new ConfigOptionString("SEEKER"));
+    const auto process_for = [](std::vector<std::string> printers, const std::string &condition = {}) {
+        DynamicPrintConfig process;
+        process.set_key_value("compatible_printers", new ConfigOptionStrings(std::move(printers)));
+        process.set_key_value("compatible_printers_condition", new ConfigOptionString(condition));
+        return process;
+    };
+    const auto compatible = [&printer](const DynamicPrintConfig &process, const std::string &name, const std::string &parent) {
+        return is_compatible_with_printer(process, Preset::TYPE_PRINT, printer, name, parent);
+    };
+
+    SECTION("a detached user printer that the process lists by its own name") {
+        CHECK(compatible(process_for({"Seeker - Copy"}), "Seeker - Copy", ""));
+        CHECK_FALSE(compatible(process_for({"Another printer"}), "Seeker - Copy", ""));
+    }
+    SECTION("a user printer that the process lists by its own name or by its parent") {
+        CHECK(compatible(process_for({"My Seeker"}), "My Seeker", "Seeker"));
+        CHECK(compatible(process_for({"Seeker"}), "My Seeker", "Seeker"));
+        CHECK_FALSE(compatible(process_for({"Another printer"}), "My Seeker", "Seeker"));
+    }
+    SECTION("a system printer is not matched by its vendor's base profile") {
+        printer.set_key_value("inherits", new ConfigOptionString("Seeker common"));
+        CHECK_FALSE(compatible(process_for({"Seeker common"}), "Seeker", ""));
+        CHECK(compatible(process_for({"Seeker"}), "Seeker", ""));
+    }
+    SECTION("an empty list with no condition takes any printer") {
+        CHECK(compatible(process_for({}), "Seeker - Copy", ""));
+    }
+    SECTION("without a list, the condition decides") {
+        CHECK(compatible(process_for({}, "printer_notes=~/.*SEEKER.*/"), "Seeker - Copy", ""));
+        CHECK_FALSE(compatible(process_for({}, "printer_notes=~/.*OTHER.*/"), "Seeker - Copy", ""));
     }
 }
 

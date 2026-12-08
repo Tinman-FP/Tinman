@@ -662,14 +662,20 @@ jobs:
         if: runner.os == 'Windows' && !vars.SELF_HOSTED
         working-directory: ${{ github.workspace }}
         shell: pwsh
+        # Tinman's Partner Center identity. Unset variables get sideload-only placeholders
+        # from build_msix.ps1, and the job summary says which identity the package used.
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.ORCA_MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.ORCA_MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.ORCA_MSIX_PUBLISHER_DISPLAY_NAME }}
         run: |
           ./scripts/msix/build_msix.ps1 `
             -InstallDir "${{ github.workspace }}/${{ env.BUILD_DIR }}/OrcaSlicer" `
             -OutputPath "${{ github.workspace }}/${{ env.BUILD_DIR }}/Tinman_Windows_MSIX_${{ env.ver }}${{ env.ARCH_SUFFIX }}.msix" `
             -Architecture "${{ inputs.arch }}" `
-            -IdentityName "${{ vars.ORCA_MSIX_IDENTITY_NAME || 'Tinman.Tinman' }}" `
-            -Publisher "${{ vars.ORCA_MSIX_PUBLISHER || 'CN=38F7EA55-C73B-4072-B3B2-C8E0EA15BB82' }}" `
-            -PublisherDisplayName "${{ vars.ORCA_MSIX_PUBLISHER_DISPLAY_NAME || 'Tinman' }}"
+            -IdentityName "$env:MSIX_IDENTITY_NAME" `
+            -Publisher "$env:MSIX_PUBLISHER" `
+            -PublisherDisplayName "$env:MSIX_PUBLISHER_DISPLAY_NAME"
 
       - name: Upload artifacts Win MSIX
         if: runner.os == 'Windows' && !vars.SELF_HOSTED && github.event_name == 'workflow_dispatch'

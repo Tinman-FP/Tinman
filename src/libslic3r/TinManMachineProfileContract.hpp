@@ -3,21 +3,34 @@
 
 #include <string>
 #include <cstddef>
+#include <vector>
 
 namespace Slic3r {
 
 class AppConfig;
 class DynamicPrintConfig;
+class Preset;
+class PresetCollection;
 
 // Non-curated machines are unaffected. Curated machines expose only the four
 // generated "TinMan Codex" nozzle profiles plus declared mixed-tool profiles,
 // regardless of local/cloud copies.
 bool tinmanx_machine_preset_allowed(const std::string &preset_name, const std::string &machine_hint = {});
 
+// Whether the printer lists offer this machine profile, and a restart keeps it selected. Besides the
+// profiles allowed above, that is the user's own profile of a curated machine: a user profile with a
+// name of its own, such as "Prusa CORE One L 0.4 HT". A user profile named after the profile it copies
+// ("Snapmaker U1 0.4 nozzle - TinMan Codex - Copy", which connection saves used to make) stays hidden,
+// as do stock vendor profiles: the machine's model entry opens its canonical profile.
+bool tinmanx_machine_preset_listed(const Preset &preset);
+
 // True only for a canonical TinMan machine/nozzle preset or a declared mixed-
-// tool preset. Runtime connection values on these presets are maintained
-// separately from the printable profile and must not make it appear modified.
+// tool preset.
 bool tinmanx_managed_machine_preset(const std::string &preset_name, const std::string &machine_hint = {});
+// True for every printer preset of a catalog machine, whatever its name (for example a user's
+// "Qidi Plus4 0.4mm - ABS r1"). Selecting such a preset fills in the machine's saved connection
+// (tinmanx_restore_selected_printer_connection), so its connection values must not make it appear modified.
+bool tinmanx_runtime_connection_machine(const std::string &preset_name, const std::string &machine_hint = {});
 bool tinmanx_runtime_connection_option(const std::string &option_name);
 
 // Shareable project exports must not carry local printer connections.
@@ -62,6 +75,23 @@ std::string tinmanx_canonical_machine_preset_name(const std::string &preset_name
                                                   const std::string &machine_hint = {},
                                                   const std::string &nozzle_variant = {});
 
+// Records, per curated machine, the nozzle of a canonical profile when it is selected. Other
+// profiles (tooling, copies, a physical printer's own) are not recorded.
+void tinmanx_remember_machine_nozzle(AppConfig &config, const std::string &preset_name,
+                                     const std::string &machine_hint = {});
+
+// The canonical profile that choosing a curated machine's model opens: the current printer's
+// nozzle when it is that machine, else the nozzle recorded above, else the catalog's first (0.4).
+// Another printer's nozzle says nothing about this machine. Empty outside the catalog.
+std::string tinmanx_model_pick_machine_preset_name(const AppConfig *config, const std::string &model,
+                                                   const std::string &current_model,
+                                                   const std::string &current_variant);
+
+// The canonical profile that a per-tool nozzle change of a curated tool changer lands on when every
+// tool then has the same supported nozzle. Empty for a mixed set, which stays in the tooling profile.
+std::string tinmanx_uniform_tool_nozzle_preset_name(const std::string &model,
+                                                    const std::vector<double> &nozzle_diameters);
+
 // Curated machines use only processes that explicitly name the selected
 // canonical machine. This prevents inherited vendor conditions from leaking
 // stock process profiles back into the TinMan selector.
@@ -82,6 +112,12 @@ bool tinmanx_remember_machine_connection(AppConfig &app_config,
 bool tinmanx_restore_machine_connection(const AppConfig &app_config,
                                         const std::string &preset_name,
                                         DynamicPrintConfig &printer_config);
+
+// Restores the selected printer's connection onto its edited copy, as above. The contract's routing
+// repairs (for example the catalog moving a printer to another agent) go to the saved preset too, so
+// on a user copy that the connection overlay doesn't cover ("... - TinMan Codex - Copy") they don't
+// show up as the user's own unsaved changes.
+void tinmanx_restore_selected_printer_connection(const AppConfig &app_config, PresetCollection &printers);
 
 } // namespace Slic3r
 

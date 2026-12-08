@@ -88,6 +88,7 @@ struct ObjState
     std::string     dev_id;
     std::string     state_dev_name;
     int             state_device{ 0 };
+    bool            offline{ false }; // listed after the printers that answer
 };
 
 struct SortItem

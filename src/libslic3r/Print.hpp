@@ -92,6 +92,15 @@ enum SupportNecessaryType {
     LargeOverhang,
 };
 
+// Where PrintObject::is_support_necessary() found its reason: the object's lowest layer with a floating region, or
+// with a cantilever past the limit, and the centre of that region on the plate (first instance).
+struct SupportNecessityLocation {
+    // Layer::id(), which counts raft layers as the Preview's layer numbers do; -1 when unknown.
+    int    layer_id { -1 };
+    double print_z { 0. };
+    Vec2d  position { Vec2d::Zero() };
+};
+
 namespace FillAdaptive {
     struct Octree;
     struct OctreeDeleter;
@@ -551,7 +560,6 @@ public:
     // SoftFever
     size_t get_id() const { return m_id; }
     void set_id(size_t id) { m_id = id; }
-    void ensure_fiberseek_composite_diagnostics_for_export();
 
   private:
     // to be called from Print only.
@@ -580,7 +588,9 @@ private:
     void make_perimeters();
     void prepare_infill();
     void infill();
-    void generate_fiberseek_composite_diagnostics();
+    // Composite-only FibreSeek mode: plans the continuous-fibre routes of every fibre layer
+    // and trims the plastic infill under them. The last part of infill().
+    void plan_fibreseek_routes();
     void ironing();
     bool need_z_contouring() const;
     void contour_z();
@@ -665,7 +675,7 @@ private:
     AdaptiveInfillFields prepare_adaptive_infill_fields() const;
 
     // BBS
-    SupportNecessaryType is_support_necessary();
+    SupportNecessaryType is_support_necessary(SupportNecessityLocation *where = nullptr);
 
     // XYZ in scaled coordinates
     Vec3crd									m_size;
@@ -1540,6 +1550,8 @@ private:
     PrintRegionPtrs                         m_print_regions;
     bool                                    m_same_shrinkage_compensations { false };
     Vec3d                                   m_shrinkage_compensation { Vec3d::Ones() };
+    // 0-based filaments compared when their shrinkage disagreed, for the validate() warning; empty while they agree.
+    std::vector<unsigned int>               m_shrinkage_filaments;
     
     //SoftFever
     bool m_isBBLPrinter = false;

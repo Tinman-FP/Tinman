@@ -1,5 +1,6 @@
 #include "MainFrame.hpp"
 #include "libslic3r/TuningGuide.hpp"
+#include "libslic3r/calib.hpp"
 
 #include <wx/event.h>
 #include "slic3r/GUI/Event.hpp"
@@ -28,6 +29,7 @@
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <vector>
+#include <map>
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/Config.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
@@ -3410,6 +3412,33 @@ void MainFrame::add_common_view_menu_items(wxMenu* view_menu, std::function<bool
         "", nullptr, [can_change_view]() { return can_change_view(); }, this);
 }
 
+// Tinman: Tinmans Tuning Guide's own tests, in the guide's order, so the chats tuning a filament no
+// longer build them by hand. A new filament starts with 3DBenchy and ends with VAL01 v2.
+static wxMenu* create_tuning_guide_menu(MainFrame* frame)
+{
+    struct Item { TuningGuideTest test; wxString label; wxString help; };
+    const Item items[] = {
+        {TuningGuideTest::Benchy, _L("3DBenchy"), _L("Tuning Guide chapter 24: the first test of a new filament")},
+        {TuningGuideTest::FirstLayer, _L("First layer"), _L("Tuning Guide chapter 01: five squares across the bed, measured with calipers")},
+        {TuningGuideTest::FullBedFirstLayer, _L("Full-bed first layer"), _L("One first layer over 95% of the bed, to check levelling and adhesion across the whole plate")},
+        {TuningGuideTest::BondCheck, _L("Bond check"), _L("Tuning Guide chapter 02: three bars to break, one setting per print")},
+        {TuningGuideTest::Cooling, _L("Cooling and bridges"), _L("Tuning Guide chapter 06: bridges, overhang fins and pins")},
+        {TuningGuideTest::Dimensional, _L("Dimensional accuracy"), _L("Tuning Guide chapter 07: DIMS01 frames and hole bar")},
+        {TuningGuideTest::Seams, _L("Seams"), _L("Tuning Guide chapter 08: five shapes for seams and travel")},
+        {TuningGuideTest::TopSurface, _L("Top surface A/B"), _L("Tuning Guide chapter 08: Monotonic Line against Monotonic")},
+        {TuningGuideTest::VAL01, _L("VAL01 v2"), _L("Tuning Guide chapter 09: the last test before a filament is tuned, printed without support")},
+    };
+    auto* menu = new wxMenu();
+    for (const Item& item : items) {
+        const TuningGuideTest test  = item.test;
+        const wxString        label = item.label;
+        append_menu_item(menu, wxID_ANY, item.label, item.help,
+            [frame, test, label](wxCommandEvent&) { frame->plater()->add_tuning_guide_test(test, label); }, "", nullptr,
+            [frame]() { return frame->plater()->is_view3D_shown(); }, frame);
+    }
+    return menu;
+}
+
 void MainFrame::init_menubar_as_editor()
 {
 #ifdef __APPLE__
@@ -3929,6 +3958,11 @@ void MainFrame::init_menubar_as_editor()
             [this]() { return m_plater->get_mouse3d_controller().is_settings_dialog_shown(); }, this);
         m_shortcut_menu_items.push_back({ mouse3d_settings, Shortcut::Mouse3DSettings, _L("Show 3Dconnexion Settings"), true });
 
+        // Tinman: the upload queue had no menu item, so a waiting upload could not be seen or canceled from there.
+        append_shortcut_item(viewMenu, Shortcut::PrintHostQueue, true, _L("Print Host Upload Queue"),
+            _L("Show the uploads to printers, waiting or under way, and cancel them"),
+            [this](wxCommandEvent&) { m_printhost_queue_dlg->Show(); }, "", nullptr, []() { return true; }, this);
+
         viewMenu->AppendSeparator();
         wxMenuItem* show_labels = append_menu_check_item(viewMenu, wxID_ANY, shortcut_label(_L("Show &Labels"), Shortcut::ShowLabels, true), _L("Show object labels in 3D scene."),
             [this](wxCommandEvent&) { m_plater->show_view3D_labels(!m_plater->are_view3D_labels_shown()); m_plater->get_current_canvas3D()->post_event(SimpleEvent(wxEVT_PAINT)); }, this,
@@ -4123,6 +4157,8 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
 
+    m_topbar->GetCalibMenu()->AppendSubMenu(create_tuning_guide_menu(this), _L("Tuning Guide tests"));
+
     // help
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Calibration Guide"), _L("Calibration Guide"), [](wxCommandEvent &)
                      { wxLaunchDefaultBrowser(from_u8(Slic3r::tuning_guide_url("calibration_guide")), wxBROWSER_NEW_WINDOW); }, "", nullptr, [this]()
@@ -4228,6 +4264,7 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("VFA"), _L("VFA"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
+    calib_menu->AppendSubMenu(create_tuning_guide_menu(this), _L("Tuning Guide tests"));
     // help
     append_menu_item(calib_menu, wxID_ANY, _L("Calibration Guide"), _L("Calibration Guide"),
         [](wxCommandEvent&) { wxLaunchDefaultBrowser(from_u8(Slic3r::tuning_guide_url("calibration_guide")), wxBROWSER_NEW_WINDOW); }, "", nullptr,
@@ -4831,6 +4868,20 @@ void MainFrame::request_select_tab(const wxString& id)
     wxCommandEvent* evt = new wxCommandEvent(EVT_SELECT_TAB);
     evt->SetString(id);
     wxQueueEvent(this, evt);
+}
+
+void MainFrame::request_device_tab_after_upload()
+{
+    request_select_tab(TAB_ID_MONITOR);
+    // The printer's page may have been hidden since it loaded, and its live connection can drop
+    // meanwhile; selecting the tab only shows it again (PrinterWebView::load_url ignores the same
+    // address). Queued after the tab switch, so the page is shown when this runs.
+    CallAfter([] {
+        if (wxGetApp().is_closing())
+            return;
+        if (PrinterWebView* view = PrinterWebView::if_built())
+            view->reload_after_upload();
+    });
 }
 
 int MainFrame::get_calibration_curr_tab() {

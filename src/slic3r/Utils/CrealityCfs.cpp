@@ -1,6 +1,9 @@
 #include "CrealityCfs.hpp"
 #include "MoonrakerPrinterAgent.hpp"
 
+#include "libslic3r/Color.hpp"
+
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -84,6 +87,51 @@ bool parse_creality_cfs_response(const std::string& response, std::vector<Creali
         }
     }
     return true;
+}
+
+int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots, const std::string& type,
+                                  const std::string& color, int position, bool used)
+{
+    ColorRGB wanted;
+    const bool has_color = decode_color(color, wanted);
+    auto distance = [&](const CrealityMappingSlot& slot) {
+        ColorRGB have;
+        if (!has_color || !decode_color(slot.color, have))
+            return std::numeric_limits<float>::max();
+        const float dr = wanted.r() - have.r(), dg = wanted.g() - have.g(), db = wanted.b() - have.b();
+        return dr * dr + dg * dg + db * db;
+    };
+    for (const bool external : {false, true}) {
+        if (external && !used)
+            break;
+        int   best          = -1;
+        float best_distance = std::numeric_limits<float>::max();
+        for (int i = 0; i < int(slots.size()); ++i) {
+            if (slots[i].external != external || slots[i].type != type)
+                continue;
+            const float d = distance(slots[i]);
+            if (best < 0 || d < best_distance) {
+                best          = i;
+                best_distance = d;
+            }
+        }
+        if (best >= 0)
+            return best;
+    }
+    // Position counts CFS slots only, since the printer may list its spool holder first.
+    int first_cfs = -1;
+    int cfs_index = 0;
+    for (int i = 0; i < int(slots.size()); ++i) {
+        if (slots[i].external)
+            continue;
+        if (cfs_index++ == position)
+            return i;
+        if (first_cfs < 0)
+            first_cfs = i;
+    }
+    if (first_cfs >= 0)
+        return first_cfs;
+    return slots.empty() ? -1 : 0;
 }
 
 } // namespace Slic3r

@@ -23,6 +23,7 @@
 #include <ostream>
 #include <memory>
 #include "libslic3r/Polygon.hpp"
+#include "libslic3r/Point.hpp"
 #include <wx/app.h>
 #include <wx/event.h>
 #include <wx/panel.h>
@@ -39,6 +40,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/FibreSeekMaterials.hpp"
 #include "PostProcessor.hpp"
 #include "libslic3r/Format/SL1.hpp"
 #include "libslic3r/Thread.hpp"
@@ -793,6 +795,10 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     // TODO: add partplate config
     DynamicPrintConfig new_config = config;
     new_config.apply(*m_current_plate->config());
+    // A plate set up for another printer may still ask for automatic mapping;
+    // the FibreSeek role map applies after the plate settings.
+    if (const PresetBundle *bundle = GUI::wxGetApp().preset_bundle)
+        apply_fibreseek_material_tool_map(*bundle, new_config);
     Print::ApplyStatus invalidated = m_print->apply(model, new_config);
 
     // Orca: prevent resetting under gcode viewer mode
@@ -1141,7 +1147,7 @@ void BackgroundSlicingProcess::prepare_upload()
         zipper.finalize();
     }
 
-    m_print->set_status(100, (boost::format(_utf8(L("Scheduling upload to `%1%`. See Window -> Print Host Upload Queue"))) %
+    m_print->set_status(100, (boost::format(_utf8(L("Scheduling upload to `%1%`. See View > Print Host Upload Queue"))) %
                               m_upload_job.printhost->get_host())
                                  .str());
 

@@ -211,7 +211,8 @@ static t_config_enum_values s_keys_map_PrintHostType {
     { "simplyprint",    htSimplyPrint },
     { "elegoolink",     htElegooLink },
     { "3dprinteros",    ht3DPrinterOS },
-    { "moonraker",      htMoonraker }
+    { "moonraker",      htMoonraker },
+    { "fibreseek",      htFibreSeek }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(PrintHostType)
 
@@ -3674,8 +3675,30 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("fiber_linear_density", coFloats);
     def->label = L("Fiber linear density");
-    def->tooltip = L("Weight of the fiber per meter. This is used for estimates and planning.");
-    def->sidetext = L("g/m");
+    def->tooltip = L("Weight of the fiber per kilometer, from its datasheet. This is used for fiber weight estimates. 0 means not set.");
+    def->sidetext = L("g/km");
+    def->min = 0;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloats { 0.0 });
+
+    // FibreSeek: the legacy model, the composite plastic per mm of route is pi*(d/2)^2 times this
+    // factor. It applies only while Composite plastic multiplier is 0, so profiles made for it keep
+    // slicing the same.
+    def = this->add("fiber_feed_factor", coFloats);
+    def->label = L("Fiber feed factor");
+    def->tooltip = L("Legacy model, used only while Composite plastic multiplier is 0: fiber feed per millimeter of route, as a fraction "
+                     "of the strand's cross-section area (pi x (diameter / 2)^2).");
+    def->min = 0;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloats { 0.0 });
+
+    // FibreSeek's ExtrusionMultiplierP, with Rocket's bead-geometry model of the composite plastic.
+    def = this->add("fiber_composite_plastic_multiplier", coFloats);
+    def->label = L("Composite plastic multiplier");
+    def->tooltip = L("Multiplier for the plastic the composite nozzle extrudes around the fiber. The plastic per millimeter of fiber is "
+                     "this value times the fiber bead's cross-section (fiber line width x layer height) less the fiber's own, over the "
+                     "composite plastic filament's cross-section. FibreSeek uses 0.8 for CFC PETG + X-CCF. When it is 0, Fiber feed "
+                     "factor applies; continuous-fiber slicing stops until one of them is set.");
     def->min = 0;
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionFloats { 0.0 });
@@ -4685,7 +4708,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_infill_solid_payload", coString);
     def->label = L("Fiber solid infill payload");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Serialized solid fiber infill settings, including angle list, road width, extension, and minimum segment length for native composite-road planning.");
+    def->tooltip = L("Not used. Tinman's FibreSeek route planner reads the regular fiber settings instead; this is kept so older profiles still load.");
     def->mode = comExpert;
     def->set_default_value(new ConfigOptionString());
 
@@ -6708,7 +6731,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("fiber_cut_distance", coFloat);
     def->label = L("Fiber cut distance");
-    def->tooltip = L("Distance the printer uses to cut the fiber. This must match the hardware.");
+    def->tooltip = L("Length of fiber between the cutter and the nozzle tip. The cut fires this far, less the extended fiber contact radius, before the end of each route. This must match the hardware.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;
@@ -6739,7 +6762,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("fiber_nozzle_contact_radius_extended", coFloat);
     def->label = L("Extended fiber contact radius");
-    def->tooltip = L("Extra safety area around the nozzle for conservative fiber clearance checks.");
+    def->tooltip = L("Extra safety area around the nozzle for conservative fiber clearance checks. The cut fiber end stops this far short of the end of each route, under the nozzle.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;
@@ -6791,19 +6814,19 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("continuous_fiber_diameter", coFloat);
     def->label = L("Continuous fiber diameter");
-    def->tooltip = L("Thickness of the selected continuous-fiber strand.");
+    def->tooltip = L("Thickness of the selected continuous-fiber strand, copied from the composite filament profile's fiber diameter. 0 means not set.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(0.25));
+    def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("continuous_fiber_linear_density", coFloat);
     def->label = L("Continuous fiber linear density");
-    def->tooltip = L("Weight of the selected continuous fiber per kilometer.");
+    def->tooltip = L("Weight of the selected continuous fiber per kilometer, copied from the composite filament profile's fiber linear density. 0 means not set.");
     def->sidetext = L("g/km");
     def->min = 0;
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionFloat(102.0));
+    def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("fiber_postprocessor_type", coInt);
     def->label = L("Fiber postprocessor type");
@@ -6850,6 +6873,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_values.push_back("elegoolink");
     def->enum_values.push_back("3dprinteros");
     def->enum_values.push_back("moonraker");
+    def->enum_values.push_back("fibreseek");
     def->enum_labels.push_back("PrusaLink");
     def->enum_labels.push_back("PrusaConnect");
     def->enum_labels.push_back("Octo/Klipper");
@@ -6867,6 +6891,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back("Elegoo Link");
     def->enum_labels.push_back("3DPrinterOS");
     def->enum_labels.push_back("Moonraker (Klipper)");
+    def->enum_labels.push_back("FibreSeek Seeker 3");
     def->mode = comAdvanced;
     def->cli = ConfigOptionDef::nocli;
     def->set_default_value(new ConfigOptionEnum<PrintHostType>(htOctoPrint));
@@ -13187,6 +13212,10 @@ static void ensure_process_variant_columns(DynamicPrintConfig &config, const Dyn
 
 // Regathers a vector option's values through per-slot source indices (one input index per
 // output slot). Out-of-range indices keep the first value, matching get_at's fallback.
+// A single value is the normal layout of a process preset on a custom multi-extruder printer
+// (see ensure_process_variant_columns), so giving it to every slot is silent. Only a multi-value
+// option that is still too short is logged, once per call: the app expands every variant option
+// on each preset refresh, and a line per slot filled the log.
 template<typename OptType, typename ValueType>
 static void gather_option_values(const char *caller, const std::string &key, OptType *opt, const std::vector<int> &slot_param_indices)
 {
@@ -13196,14 +13225,21 @@ static void gather_option_values(const char *caller, const std::string &key, Opt
     }
     std::vector<ValueType> new_values;
     new_values.reserve(slot_param_indices.size());
+    bool out_of_range = false;
+    int  first_out_of_range = 0;
     for (int idx : slot_param_indices) {
         if (idx < 0 || static_cast<size_t>(idx) >= opt->values.size()) {
-            BOOST_LOG_TRIVIAL(warning) << caller << boost::format(", Line %1%: option %2% slot index %3% out of range, keeping first value")%__LINE__%key%idx;
+            if (!out_of_range)
+                first_out_of_range = idx;
+            out_of_range = true;
             new_values.emplace_back(opt->values.front());
         }
         else
             new_values.emplace_back(opt->values[idx]);
     }
+    if (out_of_range && opt->values.size() > 1)
+        BOOST_LOG_TRIVIAL(warning) << caller << boost::format(", Line %1%: option %2% has %3% values, slot index %4% is out of range, keeping first value")
+            %__LINE__%key%opt->values.size()%first_out_of_range;
     opt->values = std::move(new_values);
 }
 
@@ -13829,8 +13865,6 @@ void DynamicPrintConfig::update_diff_values_to_child_config(DynamicPrintConfig& 
 void compute_filament_override_value(const std::string& opt_key, const ConfigOption *opt_old_machine, const ConfigOption *opt_new_machine, const ConfigOption *opt_new_filament, const DynamicPrintConfig& new_full_config,
     t_config_option_keys& diff_keys, DynamicPrintConfig& filament_overrides, std::vector<int>& f_map_indices)
 {
-    bool is_nil = opt_new_filament->is_nil();
-
     // ugly code, for these params, we should ignore the value in filament params
     ConfigOptionBoolsNullable opt_long_retraction_default;
     if (opt_key == "long_retractions_when_cut" && new_full_config.option<ConfigOptionInt>("enable_long_retraction_when_cut")->value != LongRectrationLevel::EnableFilament) {
@@ -13852,10 +13886,14 @@ void compute_filament_override_value(const std::string& opt_key, const ConfigOpt
     opt_copy->apply_override(opt_new_filament, f_map_indices);
     bool changed = *opt_old_machine != *opt_copy;
 
-    if (changed) {
+    if (changed)
         diff_keys.emplace_back(opt_key);
+    // Tinman: keep a value a filament sets even when it has not changed, as PrusaSlicer does
+    // (changed || overridden). Print::apply rebuilds the placeholder parser from filament_overrides
+    // after any config change; keeping only the changed ones let custom G-code such as a tool-change
+    // template read the printer's z_hop and retraction_length after an unrelated edit.
+    if (changed || !opt_new_filament->is_nil())
         filament_overrides.set_key_value(opt_key, opt_copy);
-    }
     else
         delete opt_copy;
 }

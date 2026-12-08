@@ -13,6 +13,7 @@
 #include "PrintConfig.hpp"
 #include "BoundingBox.hpp"
 #include "CustomGCode.hpp"
+#include "ExPolygon.hpp"
 
 namespace Slic3r {
 
@@ -70,6 +71,72 @@ int calibration_step_count(double start, double end, double step);
 // belt printer's tower: the same bands as calibration_step_count(), clamped to the range.
 float calibration_value_for_ratio(float start, float end, float step, float ratio);
 float calibration_value_for_layer(float start, float end, float step, int layer_index, unsigned layer_count);
+// The retraction length of a retraction tower layer whose top is at z: a 0.4 mm base, then 1 mm per step.
+// The band comes from the middle of the layer, so a layer whose top sits on a band boundary stays in its band
+// whatever rounding its print_z carries.
+double retraction_tower_length(double start, double step, double z, double layer_height);
+// The brim a calibration object gets, so a calibration never narrows the brim a warping material needs.
+// A print profile asking for a wider outer brim widens the calibration's own; a wider full outer brim
+// (outer only, outer and inner) also replaces the calibration's ears, and a calibration's inner brim stays.
+struct CalibrationBrim
+{
+    BrimType type;
+    double   width;
+};
+CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const DynamicPrintConfig &print_config);
+// A calibration speed for lines of mm3_per_mm, lowered to the whole mm/s that keeps them within max_volumetric_speed
+// when it would exceed it. A zero max volumetric speed sets no limit, as for the slicer's own extrusions.
+double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double max_volumetric_speed);
+
+// Tinman: calibration labels are drawn for a 0.4 mm nozzle. From a 0.6 mm nozzle their gaps are narrower than the lines,
+// which fill them in (Creality K2 Plus 0.6 reports, 2026-12-06 and -07). From this nozzle diameter the PA pattern's
+// numbers and the flow-ratio coupons' labels are drawn for the nozzle; below it they stay exactly as they were.
+static constexpr double calib_label_resize_nozzle_diameter = 0.6;
+
+// The flow-ratio coupons (resources/calib/filament_flow) carry their value engraved one layer deep in the top of a tab,
+// in strokes about 0.6 mm wide. This is the value a coupon named flowrate_<value> carries, written as engraved:
+// "flowrate_m0.025" -> "-.025". Empty for any other name.
+std::string flow_coupon_label(const std::string &object_name);
+// The stroke width, in the coupon's own millimetres, of a label for nozzle_diameter on a coupon scaled by coupon_scale
+// in XY: 1.5 nozzle diameters, as the engraved labels have for a 0.4 mm nozzle. 0 below calib_label_resize_nozzle_diameter.
+double flow_coupon_label_stroke(double nozzle_diameter, double coupon_scale);
+// text in seven-segment digits whose strokes, and the gaps between them, are stroke mm wide, centred on the origin.
+// Digits, '-' and '.' only: empty for any other character.
+ExPolygons segment_digits(const std::string &text, double stroke);
+// Engraves the label of a flow-ratio coupon again, in segment digits with strokes stroke mm wide, where the old label
+// was and as deep. A label too long for its tab gets narrower strokes, down to min_stroke. Returns the stroke used, or 0
+// if the coupon stays as it was: another shape, painted, or a label that doesn't fit (logged as a warning).
+double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_stroke);
+
+// Tests from Tinmans Tuning Guide that Calibration > Tuning Guide tests adds to a new project, in the
+// guide's order. Unlike the calibrations above, they print with the profiles as they are: nothing
+// changes from layer to layer, and only the settings a test needs go on its objects. Like every
+// calibration object, though, they print without support.
+// FullBedFirstLayer is not in the guide yet: the Snapmaker U1 chat made it to check a new bed (2026-12-01).
+enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, Dimensional, Seams, TopSurface, VAL01 };
+
+struct TuningGuidePart
+{
+    std::string        file;     // relative to resources_dir()
+    std::string        name;     // object name
+    Vec2d              center;   // where the part's centre goes, in bed coordinates (mm)
+    DynamicPrintConfig settings; // object settings the test needs
+    Vec3d              size{Vec3d::Zero()}; // when set, the model is resized to this (mm); the file gives only its shape
+};
+
+// What the full-bed first layer takes from the printer and the process.
+struct FullBedFirstLayerSetup
+{
+    double                    first_layer_height{0.2}; // the slab prints as one layer
+    double                    edge_clearance{1.};      // mm kept clear of each bed edge, more where a skirt goes round the slab
+    std::vector<BoundingBoxf> excluded;                // the bed's excluded areas (bed_exclude_area)
+};
+
+// The parts of a test, placed on a bed whose printable area spans bed (mm).
+std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed,
+                                                const FullBedFirstLayerSetup &full_bed = {});
+// Resizes the object loaded from a part's file to the part's size, when it has one.
+void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part);
 
 struct VfaCalibrationPlan {
     double layer_height;
@@ -236,7 +303,9 @@ protected:
     double speed_adjust(int speed) const { return speed * 60; };
 
     std::string convert_number_to_string(double num, unsigned precision = 0) const;
-    double      number_spacing() const { return m_digit_segment_len + m_digit_gap_len; };
+    double      digit_segment_len() const { return m_digit_segment_len * m_glyph_scale; }
+    double      digit_gap_len() const { return m_digit_gap_len * m_glyph_scale; }
+    double      number_spacing() const { return digit_segment_len() + digit_gap_len(); };
     std::string draw_digit(double                              startx,
                            double                              starty,
                            char                                c,
@@ -272,6 +341,7 @@ protected:
     DrawDigitMode                m_draw_digit_mode{DrawDigitMode::Left_To_Right};
     const double                 m_digit_segment_len{2};
     const double                 m_digit_gap_len{1};
+    double                       m_glyph_scale{1.}; // Tinman: CalibPressureAdvancePattern draws larger digits for wide lines
     const std::string::size_type m_max_number_len{5};
     std::string::size_type       m_number_len{m_max_number_len}; /* Current length of number labels */
 };
@@ -343,8 +413,16 @@ public:
     double print_size_y() const { return object_size_y(); };
     double max_layer_z() const { return height_first_layer() + ((m_num_layers - 1) * height_layer()); };
     double flow_val() const;
+    // Tinman: how much larger than drawn for a 0.4 mm nozzle the numbers are: 1 below a 0.6 mm nozzle; from there,
+    // with the line width, as far as the gap between neighbouring numbers allows.
+    double glyph_scale() const;
 
     CustomGCode::Info generate_custom_gcodes(const DynamicPrintConfig &config, bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
+
+    // The outer wall speed set for the object last set up, and the speed its pattern prints at: the pattern writes its
+    // own G-code, so it caps that speed at the max volumetric speed of the object's filament itself.
+    double requested_speed_perimeter() const { return m_config.get_abs_value_at("outer_wall_speed", m_params.extruder_id); }
+    double speed_perimeter() const;
 
     void set_start_offset(const Vec3d &offset);
     Vec3d get_start_offset();
@@ -352,7 +430,6 @@ public:
 protected:
     // todo multi_extruders:
     double speed_first_layer() const { return m_config.get_abs_value_at("initial_layer_speed", m_params.extruder_id); };
-    double speed_perimeter() const { return m_config.get_abs_value_at("outer_wall_speed", m_params.extruder_id); };
     double accel_perimeter() const { return m_config.get_abs_value_at("outer_wall_acceleration", m_params.extruder_id); }
     double line_width_first_layer() const;
     double line_width() const;
@@ -396,6 +473,7 @@ private:
     // shared_ptr keeps the class copyable — the writer is rebuilt by
     // refresh_setup() before every use anyway.
     std::shared_ptr<GCodeWriter> m_writer{std::make_shared<GCodeWriter>()};
+    int                m_filament_idx{0}; // the filament of the object last set up
     Vec3d              m_starting_point;
     bool               m_is_start_point_fixed = false;
 
@@ -409,6 +487,7 @@ private:
 
     const double m_glyph_padding_horizontal{1};
     const double m_glyph_padding_vertical{1};
+    const double m_glyph_line_width{0.45}; // the digits' segments and gaps suit lines this wide: 112.5 % of a 0.4 mm nozzle
 };
 
 } // namespace Slic3r

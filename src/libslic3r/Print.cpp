@@ -35,6 +35,8 @@
 #include "FilamentGroupUtils.hpp"
 #include "MultiNozzleUtils.hpp"
 #include <chrono>
+#include <system_error>
+#include <thread>
 #include <optional>
 #include "GCode/GCodeProcessor.hpp"
 #include "GCode/ThumbnailData.hpp"
@@ -63,6 +65,7 @@
 #include "ClipperUtils.hpp"
 #include "ExclusionVolumeGeometry.hpp"
 #include "Extruder.hpp"
+#include "FibreSeekMaterials.hpp"
 #include "FilamentMixer.hpp"
 #include "Flow.hpp"
 #include "Geometry/ConvexHull.hpp"
@@ -93,6 +96,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <sstream>
+#include <boost/algorithm/string/join.hpp>
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/format.hpp>
 #include <boost/log/trivial.hpp>
@@ -174,26 +180,11 @@ static bool orcaslicer_codex_bool_option(const DynamicPrintConfig& config, const
     return false;
 }
 
-static bool orcaslicer_codex_nonempty_string_option(const DynamicPrintConfig& config, const char *key)
-{
-    if (const ConfigOptionString *option = config.opt<ConfigOptionString>(key))
-        return !option->value.empty();
-    return false;
-}
-
 static std::string orcaslicer_codex_config_string_value(const DynamicPrintConfig& config, const char *key)
 {
     if (const ConfigOptionString *option = config.opt<ConfigOptionString>(key))
         return option->value;
     return {};
-}
-
-static bool orcaslicer_codex_continuous_fiber_requested(const DynamicPrintConfig& config)
-{
-    return orcaslicer_codex_bool_option(config, "fiber_enabled") ||
-           orcaslicer_codex_bool_option(config, "fiber_generate_perimeters") ||
-           orcaslicer_codex_bool_option(config, "fiber_generate_infill") ||
-           orcaslicer_codex_nonempty_string_option(config, "fiber_reinforcement_payload");
 }
 
 static int orcaslicer_codex_config_int_value(const DynamicPrintConfig& config, const char *key, int default_value)
@@ -280,7 +271,7 @@ static bool orcaslicer_codex_native_fiber_planner_requested(const DynamicPrintCo
 {
     if (codex_truthy_env("ORCASLICER_CODEX_DISABLE_NATIVE_FIBER_PLANNER"))
         return false;
-    if (!orcaslicer_codex_continuous_fiber_requested(config))
+    if (!continuous_fiber_requested(config))
         return false;
     if (orcaslicer_codex_composite_only_requested(config))
         return false;
@@ -349,7 +340,8 @@ static int orcaslicer_codex_native_fiber_planner_timeout_seconds()
     return int(std::clamp(parsed, 1L, 24L * 60L * 60L));
 }
 
-static bool run_orcaslicer_codex_native_fiber_planner(const Print& print, const std::string& gcode_path)
+// `warnings` receives the planner's "warning: " lines from a successful run.
+static bool run_orcaslicer_codex_native_fiber_planner(const Print& print, const std::string& gcode_path, std::vector<std::string> &warnings)
 {
     const DynamicPrintConfig config = print.full_print_config();
     if (!orcaslicer_codex_native_fiber_planner_requested(config))
@@ -462,8 +454,23 @@ static bool run_orcaslicer_codex_native_fiber_planner(const Print& print, const 
         process::std_err > stderr_path.string());
 #endif
 
+    // Polls child.running() instead of child.wait_for(), as PluginLoader.cpp does: on macOS, which
+    // lacks sigtimedwait, boost.process v1 times its waits with sigwait(), and in a multi-threaded
+    // process SIGCHLD can reach another thread, so the wait misses the planner's exit and sits out
+    // the whole timeout. running() polls waitpid(WNOHANG), which is correct everywhere.
     const int timeout_seconds = orcaslicer_codex_native_fiber_planner_timeout_seconds();
-    const bool completed = child.wait_for(std::chrono::seconds(timeout_seconds));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+    bool completed = true;
+    std::error_code wait_error;
+    while (child.running(wait_error)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            completed = false;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (wait_error)
+        throw Slic3r::RuntimeError("FibreSeek native planner: could not query its process: " + wait_error.message());
     if (!completed) {
         std::error_code terminate_error;
         child.terminate(terminate_error);
@@ -495,6 +502,11 @@ static bool run_orcaslicer_codex_native_fiber_planner(const Print& print, const 
             message << ":\n" << std_err;
         throw Slic3r::RuntimeError(message.str());
     }
+
+    std::istringstream lines(std_err);
+    for (std::string line; std::getline(lines, line);)
+        if (boost::algorithm::istarts_with(line, "warning: "))
+            warnings.emplace_back(boost::algorithm::trim_copy(line.substr(9)));
 
     BOOST_LOG_TRIVIAL(info) << "Tinman FibreSeek native planner wrote " << gcode_path
                             << " and " << summary_path.string();
@@ -3110,16 +3122,8 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
 
             // Do we have custom support data that would not be used?
             // Notify the user in that case.
-            if (! object->has_support()) {
-                for (const ModelVolume* mv : object->model_object()->volumes) {
-                    bool has_enforcers = mv->is_support_enforcer() ||
-                        (mv->is_model_part() && mv->supported_facets.has_facets(*mv, EnforcerBlockerType::ENFORCER));
-                    if (has_enforcers) {
-                        warn(L("Support enforcers are used but support is not enabled. Please enable support."), "", object);
-                        break;
-                    }
-                }
-            }
+            if (! object->has_support() && object->model_object()->has_support_enforcers())
+                warn(L("Support enforcers are used but support is not enabled. Please enable support."), "", object);
 
             double initial_layer_print_height = m_config.initial_layer_print_height.value;
             double first_layer_min_nozzle_diameter;
@@ -3455,8 +3459,17 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         if (!motion_warning.string.empty())
             add_warning(motion_warning);
     }
-    if (!this->has_same_shrinkage_compensations())
-        warn(L("Filament shrinkage will not be used because filament shrinkage for the used filaments does not match."));
+    if (!this->has_same_shrinkage_compensations()) {
+        std::string msg = L("Filament shrinkage will not be used because filament shrinkage for the used filaments does not match.");
+        // Tinman: name the filaments that were compared, so the one that disagrees can be found.
+        std::string filaments;
+        for (unsigned int filament : m_shrinkage_filaments)
+            filaments += (filaments.empty() ? "" : ", ") + (boost::format("%1% (XY %2%%%, Z %3%%%)") % (filament + 1) %
+                m_config.filament_shrink.get_at(filament) % m_config.filament_shrinkage_compensation_z.get_at(filament)).str();
+        if (! filaments.empty())
+            msg += "\n" + (boost::format(L("Filaments compared: %1%")) % filaments).str();
+        warn(msg);
+    }
     return {};
 }
 
@@ -4492,11 +4505,29 @@ std::string Print::export_gcode(const std::string& path_template, GCodeProcessor
     this->update_imex_slice_offset();
     const Vec2d imex_off = this->get_imex_slice_offset();
     gcode->set_gcode_offset_with_imex_shift(origin(0), origin(1), imex_off.x(), imex_off.y());
+    // GCode::do_export() starts psGCodeExport, and the step is marked done below, once the native fibre
+    // planner has post-processed the file, so the planner's warnings land in the step like the
+    // writer's own. G-code already exported to this path is kept as it is, planned. A repeat export to
+    // another path, after the step is done, writes and plans the G-code outside the step; its warnings
+    // then go to the status callback only.
+    const bool already_exported = this->is_step_done(psGCodeExport) && boost::filesystem::exists(boost::filesystem::path(path));
     gcode->do_export(this, path.c_str(), result, thumbnail_cb);
-    const bool native_fiber_planner_ran = run_orcaslicer_codex_native_fiber_planner(*this, path);
-    if (native_fiber_planner_ran && result != nullptr) {
-        BOOST_LOG_TRIVIAL(info) << "Tinman FibreSeek native planner rewrote the G-code output after preview generation for " << path;
-        reload_orcaslicer_codex_native_fiber_preview_result(*this, path, result);
+    const bool in_export_step = gcode->export_step_started();
+    if (!already_exported) {
+        std::vector<std::string> native_fiber_planner_warnings;
+        const bool native_fiber_planner_ran = run_orcaslicer_codex_native_fiber_planner(*this, path, native_fiber_planner_warnings);
+        if (!native_fiber_planner_warnings.empty()) {
+            const std::string warning = boost::algorithm::join(native_fiber_planner_warnings, "\n");
+            if (in_export_step)
+                this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning, PrintStateBase::SlicingContinuousFiberWarning);
+            else
+                this->status_update_warnings(int(psGCodeExport), PrintStateBase::WarningLevel::NON_CRITICAL, warning, nullptr,
+                                             PrintStateBase::SlicingContinuousFiberWarning);
+        }
+        if (native_fiber_planner_ran && result != nullptr) {
+            BOOST_LOG_TRIVIAL(info) << "Tinman FibreSeek native planner rewrote the G-code output after preview generation for " << path;
+            reload_orcaslicer_codex_native_fiber_preview_result(*this, path, result);
+        }
     }
     gcode->export_layer_filaments(result);
     //BBS
@@ -4508,6 +4539,8 @@ std::string Print::export_gcode(const std::string& path_template, GCodeProcessor
         // generation and read by no emitter, so it does not affect the emitted g-code.
         result->nozzle_group_result = this->get_layered_nozzle_group_result();
     }
+    if (in_export_step)
+        this->set_done(psGCodeExport);
     return path.c_str();
 }
 

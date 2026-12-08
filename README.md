@@ -69,6 +69,9 @@ Tinman uses its own application identity and user-data directory:
 
 It does not import TinManX1 or OrcaSlicer settings automatically.
 
+See [PRIVACY.md](PRIVACY.md) for what Tinman sends over the network and keeps
+on your computer.
+
 ## Upstream And License
 
 Tinman is based on [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer), with

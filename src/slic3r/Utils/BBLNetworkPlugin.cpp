@@ -18,6 +18,7 @@
 #include <boost/log/trivial.hpp>
 #include <boost/format.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/nowide/convert.hpp>
 #include "bambu_networking.hpp"
 #include <string>
 #include <vector>
@@ -458,15 +459,13 @@ std::string BBLNetworkPlugin::get_libpath_in_current_directory(const std::string
     if (!ret) {
         return lib_path;
     }
-    int size_needed = ::WideCharToMultiByte(0, 0, file_name, wcslen(file_name), nullptr, 0, nullptr, nullptr);
-    std::string file_name_string(size_needed, 0);
-    ::WideCharToMultiByte(0, 0, file_name, wcslen(file_name), file_name_string.data(), size_needed, nullptr, nullptr);
-
-    std::size_t found = file_name_string.find("orca-slicer.exe");
-    if (found == (file_name_string.size() - 16)) {
-        lib_path = library_name + ".dll";
-        lib_path = file_name_string.replace(found, 16, lib_path);
-    }
+    // Tinman: look next to the executable whatever it is called (upstream matched orca-slicer.exe, so
+    // Tinman.exe never looked), and only offer a library that is there, so a missing plug-in is still
+    // reported as not found. The callers read the path as UTF-8.
+    const boost::filesystem::path dll = boost::filesystem::path(file_name).parent_path() / (library_name + ".dll");
+    boost::system::error_code ec;
+    if (boost::filesystem::exists(dll, ec))
+        lib_path = boost::nowide::narrow(dll.wstring());
 #else
     (void)library_name;
 #endif

@@ -452,6 +452,8 @@ public:
     bool                    is_multiparts() const { return volumes.size() > 1; }
     // Checks if any of object volume is painted using the fdm support painting gizmo.
     bool                    is_fdm_support_painted() const;
+    // Checks if a support enforcer volume or enforcer painting on a part asks for support.
+    bool                    has_support_enforcers() const;
     // Checks if any of object volume is painted using the seam painting gizmo.
     bool                    is_seam_painted() const;
     // Checks if any of object volume is painted using the multi-material painting gizmo.
