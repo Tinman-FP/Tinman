@@ -200,3 +200,28 @@ TEST_CASE("Repairing a part replaces its mesh only when the repair changes it", 
     CHECK_FALSE(stats.modified);
     CHECK(valid->id() == valid_id);
 }
+
+// ObjectList::load_generic_subobject() and the emboss job drop an object after adding a volume to it.
+// For an object the user sank into the bed they pass allow_negative_z, which must keep the sink.
+TEST_CASE("Adding a volume to a sunk object keeps the sink when negative Z is allowed", "[Model]")
+{
+    Model model;
+    ModelObject *object = model.add_object();
+    object->add_volume(make_cube(20, 20, 20), ModelVolumeType::MODEL_PART, false);
+    object->add_instance();
+    object->translate_instances(-0.2 * Vec3d::UnitZ());
+    REQUIRE(object->min_z() < SINKING_Z_THRESHOLD);
+
+    const ModelVolumeType type = GENERATE(ModelVolumeType::SUPPORT_BLOCKER, ModelVolumeType::SUPPORT_ENFORCER,
+                                          ModelVolumeType::PARAMETER_MODIFIER, ModelVolumeType::NEGATIVE_VOLUME,
+                                          ModelVolumeType::MODEL_PART);
+    object->add_volume(make_cube(10, 10, 10), type, false);
+    object->invalidate_bounding_box();
+
+    object->ensure_on_bed(true);
+    CHECK_THAT(object->min_z(), Catch::Matchers::WithinAbs(-0.2, 1e-6));
+
+    // The default drop lifts it back onto the bed, which is what undid the sink.
+    object->ensure_on_bed();
+    CHECK_THAT(object->min_z(), Catch::Matchers::WithinAbs(0., 1e-6));
+}

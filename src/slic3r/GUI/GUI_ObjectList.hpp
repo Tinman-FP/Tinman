@@ -543,7 +543,8 @@ private:
     void OnEditingDone(wxDataViewEvent &event);
 
     // apply the instance transform to all volumes and reset instance transform except the offset
-    void apply_object_instance_transfrom_to_all_volumes(ModelObject *model_object, bool need_update_assemble_matrix = true);
+    // allow_negative_z keeps a sunk object below the bed, see ModelObject::ensure_on_bed().
+    void apply_object_instance_transfrom_to_all_volumes(ModelObject *model_object, bool need_update_assemble_matrix = true, bool allow_negative_z = false);
 
     std::vector<int> m_columns_width;
     wxSize           m_last_size;

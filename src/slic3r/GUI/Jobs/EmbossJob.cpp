@@ -1128,6 +1128,8 @@ void create_volume(TriangleMesh                    &&mesh,
         size_t instance_index = 0; // must exist
         instance_bb           = obj->instance_bounding_box(instance_index);
     }
+    // Adding a part must not lift an object the user sank into the bed (FFF only).
+    const bool sinking = plater->printer_technology() != ptSLA && obj->min_z() < SINKING_Z_THRESHOLD;
 
     // NOTE: be carefull add volume also center mesh !!!
     // So first add simple shape(convex hull is also calculated)
@@ -1167,7 +1169,7 @@ void create_volume(TriangleMesh                    &&mesh,
 
     // update printable state on canvas
     if (type == ModelVolumeType::MODEL_PART) {
-        volume->get_object()->ensure_on_bed();
+        volume->get_object()->ensure_on_bed(sinking);
         canvas->update_instance_printable_state_for_object(object_idx);
     }
 

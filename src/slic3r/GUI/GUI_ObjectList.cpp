@@ -2648,6 +2648,8 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
     ModelObject  &model_object = *(*m_objects)[obj_idx];
     // Bounding box of the selected instance in world coordinate system including the translation, without modifiers.
     BoundingBoxf3 instance_bb = model_object.instance_bounding_box(instance_idx);
+    // Adding a volume must not lift an object the user sank into the bed (FFF only).
+    const bool sinking = printer_technology() != ptSLA && model_object.min_z() < SINKING_Z_THRESHOLD;
 
     TriangleMesh mesh = create_mesh(type_name, *size, instance_bb);
 
@@ -2695,7 +2697,7 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
         wxGetApp().plater()->get_view3D_canvas3D()->update_instance_printable_state_for_object((size_t)obj_idx);
 
     // apply the instance transform to all volumes and reset instance transform except the offset
-    apply_object_instance_transfrom_to_all_volumes(&model_object);
+    apply_object_instance_transfrom_to_all_volumes(&model_object, true, sinking);
 
     selection_changed();
 
@@ -7307,7 +7309,7 @@ ModelObject* ObjectList::object(const int obj_idx) const
     return (*m_objects)[obj_idx];
 }
 
-void ObjectList::apply_object_instance_transfrom_to_all_volumes(ModelObject *model_object, bool need_update_assemble_matrix)
+void ObjectList::apply_object_instance_transfrom_to_all_volumes(ModelObject *model_object, bool need_update_assemble_matrix, bool allow_negative_z)
 {
     const Geometry::Transformation &instance_transformation  = model_object->instances[0]->get_transformation();
     Vec3d                           original_instance_center = instance_transformation.get_offset();
@@ -7331,7 +7333,7 @@ void ObjectList::apply_object_instance_transfrom_to_all_volumes(ModelObject *mod
     }
     model_object->instances[0]->set_transformation(Geometry::Transformation());
 
-    model_object->ensure_on_bed();
+    model_object->ensure_on_bed(allow_negative_z);
     // keep new instance center the same as the original center
     model_object->translate(-original_instance_center);
     model_object->translate_instances(original_instance_center);
