@@ -1,6 +1,11 @@
 #include "calib.hpp"
 #include "GCode/BeltKinematics.hpp"
 #include "BoundingBox.hpp"
+#include "ClipperUtils.hpp"
+#include "ExPolygon.hpp"
+#include "Polygon.hpp"
+#include "Triangulation.hpp"
+#include "admesh/stl.h"
 #include "Config.hpp"
 #include "Extruder.hpp"
 #include "Flow.hpp"
@@ -26,7 +31,11 @@
 #include <utility>
 #include "clonable_ptr.hpp"
 #include <limits>
+#include <map>
+#include <optional>
+#include <set>
 #include <stdexcept>
+#include <boost/log/trivial.hpp>
 
 namespace Slic3r {
 
@@ -188,6 +197,291 @@ void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part)
     object.ensure_on_bed();
 }
 
+std::string flow_coupon_label(const std::string &object_name)
+{
+    const std::string prefix = "flowrate_";
+    if (object_name.size() <= prefix.size() || object_name.compare(0, prefix.size(), prefix) != 0)
+        return {};
+    std::string label = object_name.substr(prefix.size());
+    if (label.front() == 'm')
+        label.front() = '-';
+    // As engraved, without a leading zero: -.025, .01.
+    const size_t first = label.front() == '-' ? 1 : 0;
+    if (label.compare(first, 2, "0.") == 0)
+        label.erase(first, 1);
+    return label;
+}
+
+double flow_coupon_label_stroke(double nozzle_diameter, double coupon_scale)
+{
+    if (nozzle_diameter < calib_label_resize_nozzle_diameter - EPSILON || coupon_scale <= 0.)
+        return 0.;
+    return 1.5 * nozzle_diameter / coupon_scale;
+}
+
+ExPolygons segment_digits(const std::string &text, double stroke)
+{
+    // In strokes: a digit is 3.5 wide and 7 high, a one is just its bar, and a gap of one stroke follows each character.
+    constexpr double height = 7., digit_width = 3.5, mid = height / 2.;
+    // Each digit's segments: a at the top, b and c down its right side, d at the bottom, e and f up its left, g in the middle.
+    static const char *const segments[] = {"abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"};
+    Polygons rects;
+    double   x    = 0.;
+    auto     rect = [&rects, &x, stroke](double x0, double y0, double x1, double y1) {
+        rects.push_back(Polygon{Point::new_scale((x + x0) * stroke, y0 * stroke), Point::new_scale((x + x1) * stroke, y0 * stroke),
+                                Point::new_scale((x + x1) * stroke, y1 * stroke), Point::new_scale((x + x0) * stroke, y1 * stroke)});
+    };
+    for (const char c : text) {
+        double width = 1.;
+        if (c >= '0' && c <= '9') {
+            width = c == '1' ? 1. : digit_width;
+            for (const char *segment = segments[c - '0']; *segment != 0; ++segment) {
+                switch (*segment) {
+                case 'a': rect(0., height - 1., width, height); break;
+                case 'b': rect(width - 1., mid - 0.5, width, height); break;
+                case 'c': rect(width - 1., 0., width, mid + 0.5); break;
+                case 'd': rect(0., 0., width, 1.); break;
+                case 'e': rect(0., 0., 1., mid + 0.5); break;
+                case 'f': rect(0., mid - 0.5, 1., height); break;
+                default: rect(0., mid - 0.5, width, mid + 0.5); break; // g
+                }
+            }
+        } else if (c == '-') {
+            width = 2.5;
+            rect(0., mid - 0.5, width, mid + 0.5);
+        } else if (c == '.') {
+            rect(0., 0., 1., 1.);
+        } else
+            return {};
+        x += width + 1.;
+    }
+    ExPolygons  label  = union_ex(rects);
+    const Point centre = get_extents(label).center();
+    translate(label, Point(-centre.x(), -centre.y()));
+    return label;
+}
+
+namespace {
+
+// A flow coupon's tab, whose top carries a label engraved one level deep: the faces touching the engraving's floor and
+// the tab's top round them make a patch whose only edge is the outline of the tab's top.
+struct EngravedTab
+{
+    indexed_triangle_set mesh;        // the coupon without that patch
+    float                floor_z{0.}; // the engraving's floor
+    float                top_z{0.};   // the tab's top
+    std::vector<int>     outline_ids; // the vertices of the patch's edge, counter-clockwise looking down
+    Polygon              outline;
+    Point                label_centre; // the old label's
+};
+
+// The tab of a mesh shaped like a flow coupon, or nothing for any other mesh.
+std::optional<EngravedTab> find_engraved_tab(const indexed_triangle_set &its)
+{
+    constexpr float eps = 1e-4f;
+    EngravedTab     tab;
+    tab.mesh = its;
+    its_merge_vertices(tab.mesh);
+    if (tab.mesh.indices.empty())
+        return std::nullopt;
+    const std::vector<stl_vertex> &v       = tab.mesh.vertices;
+    auto                           flat_up = [&v](const stl_triangle_vertex_indices &f) {
+        return std::abs(v[f(1)].z() - v[f(0)].z()) < eps && std::abs(v[f(2)].z() - v[f(0)].z()) < eps &&
+               (v[f(1)] - v[f(0)]).cross(v[f(2)] - v[f(0)]).z() > 0.f;
+    };
+    auto at = [&v](int i, float z) { return std::abs(v[i].z() - z) < eps; };
+
+    // The engraving's floor and the tab's top: the two lowest heights above the bottom with faces looking up.
+    float z_min = std::numeric_limits<float>::max();
+    for (const stl_vertex &p : v)
+        z_min = std::min(z_min, p.z());
+    std::vector<float> up;
+    for (const stl_triangle_vertex_indices &f : tab.mesh.indices)
+        if (flat_up(f) && v[f(0)].z() > z_min + eps)
+            up.push_back(v[f(0)].z());
+    std::sort(up.begin(), up.end());
+    up.erase(std::unique(up.begin(), up.end(), [](float a, float b) { return b - a < eps; }), up.end());
+    if (up.size() < 2)
+        return std::nullopt;
+    tab.floor_z = up[0];
+    tab.top_z   = up[1];
+
+    std::vector<stl_triangle_vertex_indices> kept, patch;
+    BoundingBoxf                             old_label;
+    for (const stl_triangle_vertex_indices &f : tab.mesh.indices) {
+        bool on_floor = false, in_engraving = true;
+        for (int k = 0; k < 3; ++k) {
+            on_floor     = on_floor || at(f(k), tab.floor_z);
+            in_engraving = in_engraving && (at(f(k), tab.floor_z) || at(f(k), tab.top_z));
+        }
+        if (on_floor) {
+            if (!in_engraving)
+                return std::nullopt; // deeper than one level
+            for (int k = 0; k < 3; ++k)
+                if (at(f(k), tab.floor_z))
+                    old_label.merge(Vec2d(v[f(k)].x(), v[f(k)].y()));
+            patch.push_back(f);
+        } else if (flat_up(f) && at(f(0), tab.top_z))
+            patch.push_back(f);
+        else
+            kept.push_back(f);
+    }
+    if (!old_label.defined)
+        return std::nullopt;
+    tab.label_centre = Point::new_scale(old_label.center());
+
+    // The patch's edges no other face of it shares: a single loop round the tab's top, looking up.
+    std::set<std::pair<int, int>> edges;
+    for (const stl_triangle_vertex_indices &f : patch)
+        for (int k = 0; k < 3; ++k)
+            edges.emplace(f(k), f((k + 1) % 3));
+    std::map<int, int> next;
+    for (const auto &[a, b] : edges)
+        if (edges.count({b, a}) == 0 && !next.emplace(a, b).second)
+            return std::nullopt;
+    if (next.size() < 3)
+        return std::nullopt;
+    tab.outline_ids = {next.begin()->first};
+    for (auto it = next.find(tab.outline_ids.back()); it->second != tab.outline_ids.front(); it = next.find(tab.outline_ids.back())) {
+        tab.outline_ids.push_back(it->second);
+        if (tab.outline_ids.size() > next.size() || next.count(tab.outline_ids.back()) == 0)
+            return std::nullopt;
+    }
+    if (tab.outline_ids.size() != next.size())
+        return std::nullopt;
+    for (const int i : tab.outline_ids) {
+        if (!at(i, tab.top_z))
+            return std::nullopt;
+        tab.outline.points.push_back(Point::new_scale(v[i].x(), v[i].y()));
+    }
+    if (!tab.outline.is_counter_clockwise())
+        return std::nullopt;
+    tab.mesh.indices = std::move(kept);
+    return tab;
+}
+
+// The coupon with label engraved in its tab instead: the tab's top round the label, the label's floor a level down, and
+// the walls between them. Nothing if that leaves the mesh open, or if the triangulation doesn't keep the outlines' points
+// and edges: where constrained edges cross, CGAL adds a point and gives it no index.
+std::optional<indexed_triangle_set> engrave(const EngravedTab &tab, const ExPolygons &label)
+{
+    indexed_triangle_set out      = tab.mesh;
+    auto                 add_ring = [&out](const Polygon &ring, float z) {
+        std::vector<int> ids;
+        for (const Point &p : ring.points) {
+            ids.push_back(int(out.vertices.size()));
+            out.vertices.emplace_back(float(unscale_(p.x())), float(unscale_(p.y())), z);
+        }
+        return ids;
+    };
+    // Faces looking up over area; ids are the vertices of its points in to_points() order.
+    auto add_area = [&out](const ExPolygon &area, const std::vector<int> &ids) {
+        const Points                  points = to_points(area);
+        std::set<std::pair<int, int>> edges;
+        for (const Vec3i32 &t : Triangulation::triangulate(area)) {
+            for (int k = 0; k < 3; ++k)
+                if (t(k) < 0 || size_t(t(k)) >= points.size())
+                    return false;
+            const Vec2d a = points[t(0)].cast<double>(), b = points[t(1)].cast<double>(), c = points[t(2)].cast<double>();
+            const Vec3i32 f = cross2(Vec2d(b - a), Vec2d(c - a)) > 0. ? t : Vec3i32(t(0), t(2), t(1));
+            for (int k = 0; k < 3; ++k)
+                edges.emplace(f(k), f((k + 1) % 3));
+            out.indices.emplace_back(ids[f(0)], ids[f(1)], ids[f(2)]);
+        }
+        // Each outline's edges, with the area on their left, are edges of its faces.
+        int first = 0;
+        for (size_t r = 0; r <= area.holes.size(); ++r) {
+            const Polygon &ring = r == 0 ? area.contour : area.holes[r - 1];
+            for (size_t i = 0; i < ring.size(); ++i)
+                if (edges.count({first + int(i), first + int((i + 1) % ring.size())}) == 0)
+                    return false;
+            first += int(ring.size());
+        }
+        return true;
+    };
+    auto reversed = [](std::vector<int> ids) {
+        std::reverse(ids.begin(), ids.end());
+        return ids;
+    };
+    ExPolygon        top(tab.outline);
+    std::vector<int> top_ids(tab.outline_ids);
+    for (const ExPolygon &glyph : label) {
+        std::vector<int> floor_ids;
+        for (size_t r = 0; r <= glyph.holes.size(); ++r) {
+            const Polygon         &ring  = r == 0 ? glyph.contour : glyph.holes[r - 1];
+            const std::vector<int> upper = add_ring(ring, tab.top_z), lower = add_ring(ring, tab.floor_z);
+            floor_ids.insert(floor_ids.end(), lower.begin(), lower.end());
+            // Walls facing into the engraving, which lies to the left of a contour and of a hole alike.
+            for (size_t i = 0; i < ring.size(); ++i) {
+                const size_t j = (i + 1) % ring.size();
+                out.indices.emplace_back(lower[i], upper[i], upper[j]);
+                out.indices.emplace_back(lower[i], upper[j], lower[j]);
+            }
+            // The glyph's outline is a hole in the tab's top; a hole in the glyph is an island of it.
+            Polygon reversed_ring = ring;
+            reversed_ring.reverse();
+            if (r == 0) {
+                top.holes.push_back(reversed_ring);
+                const std::vector<int> ids = reversed(upper);
+                top_ids.insert(top_ids.end(), ids.begin(), ids.end());
+            } else if (!add_area(ExPolygon(reversed_ring), reversed(upper)))
+                return std::nullopt;
+        }
+        if (!add_area(glyph, floor_ids))
+            return std::nullopt;
+    }
+    if (!add_area(top, top_ids))
+        return std::nullopt;
+
+    its_compactify_vertices(out);
+    if (its_num_open_edges(out) != 0)
+        return std::nullopt;
+    return out;
+}
+
+} // namespace
+
+double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_stroke)
+{
+    const std::string text = flow_coupon_label(coupon.name);
+    if (stroke <= 0. || coupon.volumes.size() != 1 || segment_digits(text, stroke).empty())
+        return 0.;
+    ModelVolume &volume = *coupon.volumes.front();
+    // New faces would leave the volume's painting on other triangles.
+    if (volume.is_any_painted()) {
+        BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << " is painted, so its label stays as engraved";
+        return 0.;
+    }
+    const std::optional<EngravedTab> tab = find_engraved_tab(volume.mesh().its);
+    if (!tab)
+        return 0.;
+    // A label too long for its tab gets narrower strokes, down to min_stroke, and keeps a stroke from the tab's edge.
+    min_stroke = min_stroke > 0. ? std::min(min_stroke, stroke) : stroke;
+    for (double width = stroke;; width = std::max(min_stroke, width - stroke / 20.)) {
+        ExPolygons label = segment_digits(text, width);
+        translate(label, tab->label_centre);
+        if (diff_ex(label, shrink(Polygons{tab->outline}, float(scale_(width)))).empty()) {
+            std::optional<indexed_triangle_set> its = engrave(*tab, label);
+            if (!its) {
+                BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << ": its label could not be engraved again, so it stays as it was";
+                return 0.;
+            }
+            // As in resize_tuning_guide_part: a new id, or the 3D scene keeps drawing the old mesh.
+            volume.set_mesh(TriangleMesh(std::move(*its)));
+            volume.calculate_convex_hull();
+            volume.invalidate_convex_hull_2d();
+            volume.set_new_unique_id();
+            coupon.invalidate_bounding_box();
+            return width;
+        }
+        if (width <= min_stroke)
+            break;
+    }
+    BOOST_LOG_TRIVIAL(warning) << "Flow coupon " << coupon.name << ": label " << text << " doesn't fit its tab in strokes "
+                               << min_stroke << " mm wide, so it stays as engraved";
+    return 0.;
+}
+
 float calibration_value_for_ratio(float start, float end, float step, float ratio)
 {
     ratio = std::clamp(ratio, 0.f, 1.f);
@@ -315,7 +609,7 @@ std::string CalibPressureAdvance::convert_number_to_string(double num, unsigned 
 std::string CalibPressureAdvance::draw_digit(
     double startx, double starty, char c, CalibPressureAdvance::DrawDigitMode mode, double line_width, double e_per_mm, GCodeWriter &writer)
 {
-    const double len = m_digit_segment_len;
+    const double len = digit_segment_len();
     const double gap = line_width / 2.0;
 
     const auto dE     = e_per_mm * len;
@@ -1097,6 +1391,7 @@ void CalibPressureAdvancePattern::refresh_setup(const DynamicPrintConfig &config
     m_config.apply(object.volumes.front()->config.get(), true);
     // The pattern prints with the object's filament; extruder_id() counts from 1, and 0 is the first filament too.
     m_filament_idx = std::max(0, object.volumes.front()->extruder_id() - 1);
+    m_glyph_scale  = glyph_scale();
 
     _refresh_starting_point(object);
     _refresh_writer(is_bbl_machine, object, origin);
@@ -1152,9 +1447,25 @@ void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const Mod
 
 double CalibPressureAdvancePattern::object_size_x() const
 {
-    return get_num_patterns() * ((wall_count() - 1) * line_spacing_angle()) +
-           (get_num_patterns() - 1) * (m_pattern_spacing + line_width()) + std::cos(to_radians(m_corner_angle) / 2) * m_wall_side_length +
-           line_spacing_first_layer() * wall_count();
+    const double size = get_num_patterns() * ((wall_count() - 1) * line_spacing_angle()) +
+                        (get_num_patterns() - 1) * (m_pattern_spacing + line_width()) +
+                        std::cos(to_radians(m_corner_angle) / 2) * m_wall_side_length + line_spacing_first_layer() * wall_count();
+    if (m_config.opt_float("nozzle_diameter", 0) < calib_label_resize_nozzle_diameter - EPSILON)
+        return size;
+    // Tinman: from a 0.6 mm nozzle the acceleration, the last number, ran past the tab's end (OrcaSlicer #14456), the
+    // larger digits further still. Make the tab reach the number's end and the padding there is before the first one.
+    const double accel_end = glyph_start_x(get_num_patterns() + 4) + glyph_length_x() - line_width() / 2 + m_glyph_padding_horizontal;
+    return std::max(size, accel_end - m_starting_point.x() - pattern_shift());
+}
+
+double CalibPressureAdvancePattern::glyph_scale() const
+{
+    if (m_config.opt_float("nozzle_diameter", 0) < calib_label_resize_nozzle_diameter - EPSILON)
+        return 1.;
+    // A number goes on every other pattern: keep a digit's gap between neighbours, as for one digit and the next.
+    const double pitch = 2 * ((wall_count() - 1) * line_spacing_angle() + line_width() + m_pattern_spacing);
+    const double room  = (pitch - line_width()) / (2 * m_digit_segment_len + m_digit_gap_len);
+    return std::max(1., std::min(line_width() / m_glyph_line_width, room));
 }
 
 double CalibPressureAdvancePattern::object_size_y() const
@@ -1191,7 +1502,7 @@ double CalibPressureAdvancePattern::glyph_start_x(int pattern_i) const
 double CalibPressureAdvancePattern::glyph_length_x() const
 {
     // half of line_width sticks out on each side
-    return line_width() + (2 * m_digit_segment_len);
+    return line_width() + (2 * digit_segment_len());
 }
 
 double CalibPressureAdvancePattern::glyph_tab_max_x() const
@@ -1232,7 +1543,7 @@ size_t CalibPressureAdvancePattern::max_numbering_length() const
 double CalibPressureAdvancePattern::max_numbering_height() const
 {
     std::string::size_type num_characters = max_numbering_length();
-    return (num_characters * m_digit_segment_len) + ((num_characters - 1) * m_digit_gap_len);
+    return (num_characters * digit_segment_len()) + ((num_characters - 1) * digit_gap_len());
 }
 
 double CalibPressureAdvancePattern::pattern_shift() const

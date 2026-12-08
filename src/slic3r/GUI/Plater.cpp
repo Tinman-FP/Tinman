@@ -18604,6 +18604,14 @@ void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, i
     std::vector<double> internal_solid_speeds = generate_max_speed_parameter_value("internal_solid_infill_speed", infill_line_width, layer_height, linear, pass);
     std::vector<double> top_surface_speeds = generate_max_speed_parameter_value("top_surface_speed", infill_line_width, layer_height, linear, pass);
 
+    // Tinman: the labels engraved in the coupons' tabs are drawn for a 0.4 mm nozzle and print shut from 0.6 mm (K2 Plus
+    // report, 2026-12-07). Engrave them again for the nozzle, in the coupons' own millimetres, which the scaling above
+    // enlarges, and never in strokes narrower than the lines of the tab's top.
+    const double coupon_scale = xyScale > 1.2 ? xyScale : 1.;
+    if (const double stroke = flow_coupon_label_stroke(nozzle_diameter, coupon_scale); stroke > 0.)
+        for (ModelObject *object : objects)
+            engrave_flow_coupon_label(*object, stroke, infill_line_width / coupon_scale);
+
     // adjust parameters
     for (auto _obj : objects) {
         _obj->ensure_on_bed();
