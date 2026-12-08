@@ -19,6 +19,7 @@
 #include "Geometry.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
+#include "LocalesUtils.hpp"
 #include "MutablePolygon.hpp"
 #include "PerimeterGenerator.hpp"
 #include "PrintBase.hpp"
@@ -1170,7 +1171,8 @@ void PrintObject::generate_support_material(bool with_belt_brim)
             typedef std::chrono::duration<double, std::ratio<1> > second_;
             std::chrono::time_point<clock_> t0{ clock_::now() };
 
-            SupportNecessaryType sntype = this->is_support_necessary();
+            SupportNecessityLocation where;
+            SupportNecessaryType sntype = this->is_support_necessary(&where);
 
             double duration{ std::chrono::duration_cast<second_>(clock_::now() - t0).count() };
             BOOST_LOG_TRIVIAL(info) << std::fixed << std::setprecision(0) << "is_support_necessary takes " << duration << " secs.";
@@ -1180,8 +1182,22 @@ void PrintObject::generate_support_material(bool with_belt_brim)
                     {SharpTail,L("It seems object %1% has floating regions. Please re-orient the object or enable support generation.")},
                     {Cantilever,L("It seems object %1% has a floating cantilever. Please re-orient the object or enable support generation.")},
                     {LargeOverhang,L("It seems object %1% has large overhangs. Please re-orient the object or enable support generation.")} };
-                std::string warning_message = Slic3r::format(messages[sntype], this->model_object()->name);
-                this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning_message, PrintStateBase::SlicingNeedSupportOn);
+                // Where the first one is: layer number and Z as the Preview's layer slider labels them, and the plate
+                // position, so the user can judge whether it matters. The UI offers to show that layer.
+                std::map<SupportNecessaryType, std::string> located_messages = {
+                    {SharpTail,L("It seems object %1% has floating regions, first at layer %2% (Z %3% mm) near X %4%, Y %5%. Please re-orient the object or enable support generation.")},
+                    {Cantilever,L("It seems object %1% has a floating cantilever, first at layer %2% (Z %3% mm) near X %4%, Y %5%. Please re-orient the object or enable support generation.")} };
+                std::string warning_message;
+                double      warning_z = -1.;
+                if (where.layer_id >= 0 && located_messages.count(sntype) > 0) {
+                    warning_message = Slic3r::format(located_messages[sntype], this->model_object()->name, where.layer_id + 1,
+                                                     float_to_string_decimal_point(where.print_z, 2),
+                                                     float_to_string_decimal_point(where.position.x(), 1),
+                                                     float_to_string_decimal_point(where.position.y(), 1));
+                    warning_z       = where.print_z;
+                } else
+                    warning_message = Slic3r::format(messages[sntype], this->model_object()->name);
+                this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning_message, PrintStateBase::SlicingNeedSupportOn, warning_z);
             }
 
 #if 0
@@ -5730,7 +5746,7 @@ template void PrintObject::remove_bridges_from_contacts<Polygons>(
     float max_bridge_length, bool break_bridge);
 
 
-SupportNecessaryType PrintObject::is_support_necessary()
+SupportNecessaryType PrintObject::is_support_necessary(SupportNecessityLocation *where)
 {
     const double cantilevel_dist_thresh = scale_(6);
 
@@ -5738,12 +5754,29 @@ SupportNecessaryType PrintObject::is_support_necessary()
     tree_support.support_type = SupportType::stTreeAuto; // need to set support type to fully utilize the power of feature detection
     tree_support.detect_overhangs(true);
     this->clear_support_layers();
+    SupportNecessaryType type = NoNeedSupp;
     if (tree_support.has_sharp_tails)
-        return SharpTail;
+        type = SharpTail;
     else if (tree_support.has_cantilever && tree_support.max_cantilever_dist > cantilevel_dist_thresh)
-        return Cantilever;
+        type = Cantilever;
 
-    return NoNeedSupp;
+    if (where != nullptr && type != NoNeedSupp) {
+        // The lowest layer showing the reason, with the same tests as the flags above.
+        const std::vector<TreeSupport::LayerSupportNeed> &needs = tree_support.support_need_by_layer;
+        for (size_t layer_nr = 0; layer_nr < needs.size() && layer_nr < m_layers.size(); ++layer_nr) {
+            const TreeSupport::LayerSupportNeed &need  = needs[layer_nr];
+            const bool                           found = type == SharpTail ? need.floating : need.cantilever_reach > cantilevel_dist_thresh;
+            if (!found)
+                continue;
+            const Point center = type == SharpTail ? need.floating_center : need.cantilever_center;
+            const Point shift  = m_instances.empty() ? Point(0, 0) : m_instances.front().shift_without_plate_offset();
+            where->layer_id    = int(m_layers[layer_nr]->id());
+            where->print_z     = m_layers[layer_nr]->print_z;
+            where->position    = unscale(Point(center + shift));
+            break;
+        }
+    }
+    return type;
 }
 
 static void project_triangles_to_slabs(ConstLayerPtrsAdaptor layers, const indexed_triangle_set &custom_facets, const Transform3f &tr, bool seam, std::vector<Polygons> &out)
