@@ -26,28 +26,44 @@ struct PerExtruderAdjustments;
 //
 class CoolingBuffer {
 public:
-    // Tinman: a layer that ran the overhang/bridge fan above the layer's own fan speed, at
-    // long_bridge_fan_min_percent or more, for long_bridge_fan_min_seconds or longer in total.
-    // The part-cooling fan cools every object on the plate, so the G-code export warns about these
-    // layers. Only reported: the G-code does not change.
-    struct LongBridgeFanLayer
+    // Tinman: one layer's estimated time, kept for the G-code export's warning about layers that take far
+    // longer than the layers around them. Only measured: the G-code does not change.
+    struct LayerTime
     {
         size_t layer_id;
         double print_z;
-        // Lowest and highest such fan speed on the layer, in percent.
-        int    min_fan_percent;
-        int    max_fan_percent;
-        // Estimated time at those speeds, after the slowdown for layer cooling.
+        // The layer's moves at length / feedrate, after the slowdown for layer cooling: the time that sets the fan.
         float  seconds;
+        // The part of it in which an overhang/bridge fan request runs the fan above the layer's own speed and at
+        // boosted_fan_min_percent or more, and the lowest and highest such speed, in percent.
+        float  boosted_fan_seconds;
+        int    min_boosted_fan_percent;
+        int    max_boosted_fan_percent;
     };
-    static constexpr int   long_bridge_fan_min_percent = 50;
-    static constexpr float long_bridge_fan_min_seconds = 120.f;
+    static constexpr int boosted_fan_min_percent = 50;
+
+    // A layer that takes long_layer_min_seconds or more, and long_layer_min_ratio times or more the median time of
+    // the layers around it: up to long_layer_window layers below it and as many above.
+    struct LongLayer
+    {
+        // Into the LayerTime list.
+        size_t index;
+        float  neighbours_median_seconds;
+        size_t neighbours;
+    };
+    static constexpr size_t long_layer_window      = 5;
+    static constexpr float  long_layer_min_ratio   = 3.f;
+    static constexpr float  long_layer_min_seconds = 120.f;
+    // Each run of rising Z (a print by object starts over with each object) is compared on its own, and its first
+    // layer, slow on purpose, is not reported.
+    static std::vector<LongLayer> find_long_layers(const std::vector<LayerTime> &layers);
 
     CoolingBuffer(GCode &gcodegen);
     void        reset(const Vec3d &position);
     void        set_current_extruder(unsigned int extruder_id, unsigned int nozzle_id) { m_current_extruder = extruder_id; m_current_nozzle = nozzle_id; }
     std::string process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z);
-    const std::vector<LongBridgeFanLayer>& long_bridge_fan_layers() const { return m_long_bridge_fan_layers; }
+    // Every layer processed so far, in print order.
+    const std::vector<LayerTime>& layer_times() const { return m_layer_times; }
 
 private:
 	CoolingBuffer& operator=(const CoolingBuffer&) = delete;
@@ -85,7 +101,7 @@ private:
     // belt (between a ";_BELT_BAND_START" and a ";_BELT_BAND_END"). Kept across layers.
     bool                        m_belt_band_active = false;
     // Kept for the whole export; reset() leaves it alone.
-    std::vector<LongBridgeFanLayer> m_long_bridge_fan_layers;
+    std::vector<LayerTime>      m_layer_times;
 };
 
 }

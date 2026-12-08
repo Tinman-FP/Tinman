@@ -9,6 +9,8 @@
 #include <cstddef>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/GCode.hpp"
+#include "libslic3r/GCode/CoolingBuffer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
@@ -195,21 +197,21 @@ TEST_CASE("Part cooling stays a plain M106 on a printer without fibre", "[Coolin
 
 namespace {
 
-struct BridgeFanExport
+struct LongLayerExport
 {
     std::string gcode;
-    // The text of the long bridge fan warning, or empty.
+    // The text of the long-layer warning, or empty.
     std::string warning;
 };
 
-BridgeFanExport export_bridge_fan(TriangleMesh &&object, const DynamicPrintConfig &config)
+LongLayerExport export_long_layers(TriangleMesh &&object, const DynamicPrintConfig &config)
 {
     Print print;
     Model model;
     init_print(std::vector<TriangleMesh>{ std::move(object) }, print, model, config);
-    BridgeFanExport out{ gcode(print), {} };
+    LongLayerExport out{ gcode(print), {} };
     for (const PrintStateBase::Warning &warning : print.step_state_with_warnings(psGCodeExport).warnings)
-        if (warning.message_id == PrintStateBase::SlicingLongBridgeFanWarning) {
+        if (warning.message_id == PrintStateBase::SlicingLongLayerWarning) {
             CHECK(warning.level == PrintStateBase::WarningLevel::NON_CRITICAL);
             out.warning = warning.message;
         }
@@ -237,61 +239,150 @@ DynamicPrintConfig bridge_fan_config()
     return config;
 }
 
+// Layers of the given times, 0.2 mm high from Z 0.2, with no boosted fan.
+std::vector<CoolingBuffer::LayerTime> layer_times(const std::vector<float> &seconds)
+{
+    std::vector<CoolingBuffer::LayerTime> layers;
+    for (size_t i = 0; i < seconds.size(); ++ i)
+        layers.push_back({ i, 0.2 * double(i + 1), seconds[i], 0.f, 0, 0 });
+    return layers;
+}
+
+std::vector<size_t> long_layer_indices(const std::vector<CoolingBuffer::LayerTime> &layers)
+{
+    std::vector<size_t> indices;
+    for (const CoolingBuffer::LongLayer &long_layer : CoolingBuffer::find_long_layers(layers))
+        indices.push_back(long_layer.index);
+    return indices;
+}
+
 } // namespace
 
-// Tinman: a layer that keeps the overhang/bridge fan above the layer's own fan speed, at 50 % or more, for
-// 2 minutes or longer gets a non-critical export warning naming it. The cooling pass only measures it.
-TEST_CASE("A long bridge fan layer is reported", "[Cooling][Regression]")
+// Tinman: a layer is long if it takes 2 minutes or more, and 3 times or more the median of up to 5 layers below
+// it and 5 above.
+TEST_CASE("Long layers are found against the median of the layers around them", "[Cooling]")
 {
-    DynamicPrintConfig config = bridge_fan_config();
-    // TestMesh::bridge spans 40 mm between two legs with a deck from Z 5 to 8; layer 26 (Z 5.20) bridges it, and a
-    // layer higher up bridges the deck's sparse infill.
-    const auto layers_named = [](const std::string &warning) {
-        return std::count(warning.begin(), warning.end(), '\n');
-    };
-    SECTION("The bridge at 2 mm/s keeps the 90 % fan on for minutes") {
-        config.set_deserialize_strict({ { "bridge_speed", "2" } });
-        const BridgeFanExport out = export_bridge_fan(mesh(TestMesh::bridge), config);
-        INFO(out.warning);
-        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
-        CHECK(out.warning.rfind("Layer 26 (Z 5.20 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
-        CHECK(out.warning.find("\nOne part-cooling fan cools every object on the plate.") != std::string::npos);
-        // The internal bridge's 25 % fan is under the fan threshold.
-        CHECK(layers_named(out.warning) == 1);
+    std::vector<float> seconds(30, 20.f);
+    SECTION("A 320 s layer among 20 s layers, as in the 2026-12-07 VAL01 print") {
+        seconds[20] = 320.f;
+        const std::vector<CoolingBuffer::LongLayer> long_layers = CoolingBuffer::find_long_layers(layer_times(seconds));
+        REQUIRE(long_layers.size() == 1);
+        CHECK(long_layers.front().index == 20);
+        CHECK(long_layers.front().neighbours_median_seconds == 20.f);
+        CHECK(long_layers.front().neighbours == 10);
     }
-    SECTION("An internal bridge on the overhang fan is reported too") {
-        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "internal_bridge_fan_speed", "-1" } });
-        const std::string warning = export_bridge_fan(mesh(TestMesh::bridge), config).warning;
-        INFO(warning);
-        CHECK(warning.rfind("Layer 26 (Z 5.20 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
-        CHECK(layers_named(warning) == 2);
+    SECTION("3 times the median is long, 2.8 times is not") {
+        std::fill(seconds.begin(), seconds.end(), 50.f);
+        seconds[10] = 150.f;
+        seconds[20] = 140.f;
+        CHECK(long_layer_indices(layer_times(seconds)) == std::vector<size_t>{ 10 });
     }
-    SECTION("The bridge at 25 mm/s stays under the time threshold") {
-        config.set_deserialize_strict({ { "bridge_speed", "25" } });
-        const BridgeFanExport out = export_bridge_fan(mesh(TestMesh::bridge), config);
-        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
-        CHECK(out.warning.empty());
+    SECTION("A layer under 2 minutes is not long, whatever the ratio") {
+        seconds[20] = 100.f;
+        CHECK(long_layer_indices(layer_times(seconds)).empty());
     }
-    SECTION("A 40 % bridge fan stays under the fan threshold") {
-        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "overhang_fan_speed", "40" } });
-        CHECK(export_bridge_fan(mesh(TestMesh::bridge), config).warning.empty());
+    SECTION("The first layer is not reported") {
+        seconds[0] = 300.f;
+        CHECK(long_layer_indices(layer_times(seconds)).empty());
     }
-    SECTION("A bridge fan no higher than the layer fan is not reported") {
-        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "fan_min_speed", "90" }, { "fan_max_speed", "90" } });
-        CHECK(export_bridge_fan(mesh(TestMesh::bridge), config).warning.empty());
+    SECTION("Two long layers next to each other are both reported") {
+        seconds[20] = seconds[21] = 320.f;
+        CHECK(long_layer_indices(layer_times(seconds)) == std::vector<size_t>{ 20, 21 });
+    }
+    SECTION("A step up to long layers is not a long layer") {
+        std::fill(seconds.begin() + 15, seconds.end(), 200.f);
+        CHECK(long_layer_indices(layer_times(seconds)).empty());
+    }
+    SECTION("The last layer is compared with the layers below it") {
+        seconds.back() = 320.f;
+        const std::vector<CoolingBuffer::LongLayer> long_layers = CoolingBuffer::find_long_layers(layer_times(seconds));
+        REQUIRE(long_layers.size() == 1);
+        CHECK(long_layers.front().index == 29);
+        CHECK(long_layers.front().neighbours == 5);
+    }
+    SECTION("Each object of a print by object starts over") {
+        // Two objects of 15 layers; the second object's first layer is slow, as first layers are.
+        std::vector<CoolingBuffer::LayerTime> layers = layer_times(std::vector<float>(seconds.begin(), seconds.begin() + 15));
+        std::vector<CoolingBuffer::LayerTime> second = layers;
+        second.front().seconds = 300.f;
+        layers.insert(layers.end(), second.begin(), second.end());
+        CHECK(long_layer_indices(layers).empty());
     }
 }
 
-TEST_CASE("Many long bridge fan layers are counted after the first five", "[Cooling][Regression]")
+TEST_CASE("The long-layer warning names five layers and counts the rest", "[Cooling]")
 {
-    // With the 0 % threshold every outer wall runs the overhang fan: 160 mm at 1 mm/s on each layer above the first,
-    // whose fan is off.
+    // Long layers 7 layers apart, so that no window holds two of them.
+    std::vector<float> seconds(60, 20.f);
+    for (size_t i = 5; i < seconds.size(); i += 7)
+        seconds[i] = 320.f;
+    std::vector<CoolingBuffer::LayerTime> layers = layer_times(seconds);
+    layers[5].boosted_fan_seconds  = 300.f;
+    layers[5].min_boosted_fan_percent = layers[5].max_boosted_fan_percent = 90;
+    layers[12].boosted_fan_seconds = 200.f;
+    layers[12].min_boosted_fan_percent = 60;
+    layers[12].max_boosted_fan_percent = 90;
+    // Under half the layer: not named.
+    layers[19].boosted_fan_seconds = 100.f;
+    layers[19].min_boosted_fan_percent = layers[19].max_boosted_fan_percent = 90;
+    const std::string around = "; the layers around it take about 20s (median of 10).";
+    SECTION("Eight long layers") {
+        CHECK(long_layer_warning(layers) ==
+              "Layer 6 (Z 1.20 mm) takes about 5m 20s" + around + " The overhang/bridge fan runs at 90 % for 5m 0s of it.\n"
+              "Layer 13 (Z 2.60 mm) takes about 5m 20s" + around + " The overhang/bridge fan runs at 60-90 % for 3m 20s of it.\n"
+              "Layer 20 (Z 4.00 mm) takes about 5m 20s" + around + "\n"
+              "Layer 27 (Z 5.40 mm) takes about 5m 20s" + around + "\n"
+              "Layer 34 (Z 6.80 mm) takes about 5m 20s" + around + "\n"
+              "3 more layers take 2m 0s or longer, and 3 times or more the median of the layers around them.");
+    }
+    SECTION("Six long layers are all named") {
+        layers.resize(47);
+        const std::string warning = long_layer_warning(layers);
+        INFO(warning);
+        CHECK(std::count(warning.begin(), warning.end(), '\n') == 5);
+        CHECK(warning.find("\nLayer 41 (Z 8.20 mm) takes about 5m 20s" + around) != std::string::npos);
+        CHECK(warning.find("more layers") == std::string::npos);
+    }
+    SECTION("Layers under a second") {
+        std::vector<float> short_seconds(10, 0.5f);
+        short_seconds[5] = 130.f;
+        CHECK(long_layer_warning(layer_times(short_seconds)) ==
+              "Layer 6 (Z 1.20 mm) takes about 2m 10s; the layers around it take about <1s (median of 9).");
+    }
+    SECTION("No long layer, no warning") {
+        CHECK(long_layer_warning(layer_times(std::vector<float>(60, 20.f))).empty());
+    }
+}
+
+// Tinman: the export warns about a layer that takes far longer than the layers around it, and names the
+// overhang/bridge fan when it runs boosted for half the layer or more. The cooling pass only measures.
+TEST_CASE("A long bridge layer is reported", "[Cooling][Regression]")
+{
     DynamicPrintConfig config = bridge_fan_config();
-    config.set_deserialize_strict({ { "overhang_fan_threshold", "0%" }, { "outer_wall_speed", "1" } });
-    const std::string warning = export_bridge_fan(make_cube(40, 40, 2), config).warning;
-    INFO(warning);
-    CHECK(warning.rfind("Layer 2 (Z 0.40 mm) runs the overhang/bridge fan at 90 % for ", 0) == 0);
-    CHECK(warning.find("\nLayer 6 (Z 1.20 mm) runs ") != std::string::npos);
-    CHECK(warning.find("\nLayer 7 ") == std::string::npos);
-    CHECK(warning.find("\n4 more layers run it at 50 % or more for 2m 0s or longer.\n") != std::string::npos);
+    // TestMesh::bridge spans 40 mm between two legs with a deck from Z 5 to 8; layer 26 (Z 5.20) bridges it. The
+    // deck's internal bridge stays fast.
+    config.set_deserialize_strict({ { "internal_bridge_speed", "50" } });
+    SECTION("The bridge at 2 mm/s, under the 90 % fan") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" } });
+        const LongLayerExport out = export_long_layers(mesh(TestMesh::bridge), config);
+        INFO(out.warning);
+        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
+        CHECK(out.warning.rfind("Layer 26 (Z 5.20 mm) takes about ", 0) == 0);
+        CHECK(out.warning.find(". The overhang/bridge fan runs at 90 % for ") != std::string::npos);
+        CHECK(out.warning.find('\n') == std::string::npos);
+    }
+    SECTION("The same bridge with the layer fan at 90 %: no fan detail") {
+        config.set_deserialize_strict({ { "bridge_speed", "2" }, { "fan_min_speed", "90" }, { "fan_max_speed", "90" } });
+        const std::string warning = export_long_layers(mesh(TestMesh::bridge), config).warning;
+        INFO(warning);
+        CHECK(warning.rfind("Layer 26 (Z 5.20 mm) takes about ", 0) == 0);
+        CHECK(warning.find("fan") == std::string::npos);
+    }
+    SECTION("The bridge at 25 mm/s is not a long layer") {
+        config.set_deserialize_strict({ { "bridge_speed", "25" } });
+        const LongLayerExport out = export_long_layers(mesh(TestMesh::bridge), config);
+        INFO(out.warning);
+        CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
+        CHECK(out.warning.empty());
+    }
 }
