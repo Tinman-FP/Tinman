@@ -19186,6 +19186,7 @@ void Plater::calib_retraction(const Calib_Params& params)
     if (add_retraction_tower_marks(*model().objects[0])) {
         sidebar().obj_list()->add_volumes_to_object_in_list(0);
         changed_object(0);
+        sidebar().obj_list()->update_info_items(0); // the seam painting that keeps the seam put
     }
 
     _calib_apply_belt_mode();
