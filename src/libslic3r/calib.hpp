@@ -75,6 +75,20 @@ float calibration_value_for_layer(float start, float end, float step, int layer_
 // The band comes from the middle of the layer, so a layer whose top sits on a band boundary stays in its band
 // whatever rounding its print_z carries.
 double retraction_tower_length(double start, double step, double z, double layer_height);
+// A notch at the start of a retraction tower band, cut into the side of each pillar that faces away from the
+// other: a ledge at the band's first layer, then a 45 degree ramp back out to the wall, as tall as it is deep.
+struct RetractionTowerMark
+{
+    double z;     // above the bed
+    int    band;  // its length is start + band * step
+    double depth; // deeper at every fifth band, like the longer ticks of a ruler
+};
+// The marks of a tower of this height: one at every band start above the first, as retraction_tower_length() counts them.
+std::vector<RetractionTowerMark> retraction_tower_marks(double tower_height);
+// Adds the marks to a retraction tower, cut to its range, as one negative volume, and paints the seam ridge each pillar
+// turns to the other as a seam enforcer. They change only the outline of the layers they cross, not the layers, their
+// retraction lengths or the seam. False if the tower has no two pillars to mark.
+bool add_retraction_tower_marks(ModelObject &tower);
 // The brim a calibration object gets, so a calibration never narrows the brim a warping material needs.
 // A print profile asking for a wider outer brim widens the calibration's own; a wider full outer brim
 // (outer only, outer and inner) also replaces the calibration's ears, and a calibration's inner brim stays.

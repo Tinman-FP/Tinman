@@ -19,6 +19,8 @@
 #include <iterator>
 #include "Point.hpp"
 #include "TriangleMesh.hpp"
+#include "TriangleMeshSlicer.hpp"
+#include "TriangleSelector.hpp"
 #include "libslic3r.h"
 #include <cmath>
 #include <string>
@@ -73,6 +75,104 @@ float calibration_value_for_layer(float start, float end, float step, int layer_
 double retraction_tower_length(double start, double step, double z, double layer_height)
 {
     return start + std::floor(std::max(0.0, z - 0.5 * layer_height - 0.4)) * step;
+}
+
+// Tinman: nothing on the printed tower showed where a band starts (the model's one-layer 0.3 mm jog at each band's
+// last layer can't be seen), so it was graded by measuring a photo against the G-code (K2 Plus report, 2026-12-07).
+// The notches sit on the pillars' outer sides, so they show in the silhouette of a front or back photo and stay
+// clear of the strings between the pillars.
+std::vector<RetractionTowerMark> retraction_tower_marks(double tower_height)
+{
+    std::vector<RetractionTowerMark> marks;
+    for (int band = 1; 0.4 + band < tower_height - EPSILON; ++band)
+        marks.push_back({0.4 + band, band, band % 5 == 0 ? 1. : 0.6});
+    return marks;
+}
+
+bool add_retraction_tower_marks(ModelObject &tower)
+{
+    const indexed_triangle_set parts = tower.raw_indexed_triangle_set();
+    if (parts.indices.empty())
+        return false;
+    const BoundingBoxf3 bbox = bounding_box(parts);
+    // The pillars where their wall is plain: the middle of the first band above the base.
+    const ExPolygons pillars = slice_mesh_ex(parts, {float(bbox.min.z() + 0.8)}).front();
+    if (pillars.size() != 2) {
+        BOOST_LOG_TRIVIAL(warning) << "Retraction tower: found " << pillars.size() << " pillars instead of 2, so no band marks";
+        return false;
+    }
+    BoundingBoxf boxes[2];
+    for (int i = 0; i < 2; ++i) {
+        const BoundingBox extents = get_extents(pillars[i]);
+        boxes[i]                  = BoundingBoxf(unscale(extents.min), unscale(extents.max));
+    }
+    const Vec2d apart = boxes[1].center() - boxes[0].center();
+    // Along the axis the pillars stand apart on, each is marked on its far side; the notch spans it across the other.
+    const int axis   = std::abs(apart.x()) >= std::abs(apart.y()) ? 0 : 1;
+    const int across = 1 - axis;
+    // Reaching this far outside the wall, the notches cut it cleanly.
+    const double margin = 0.5;
+
+    indexed_triangle_set marks;
+    for (int i = 0; i < 2; ++i) {
+        const double outward = (i == 1) == (apart[axis] > 0.) ? 1. : -1.;
+        const double wall    = outward > 0. ? boxes[i].max[axis] : boxes[i].min[axis];
+        for (const RetractionTowerMark &mark : retraction_tower_marks(bbox.size().z())) {
+            // Profile points (depth into the wall, height above the band start), swept across the pillar.
+            std::vector<Vec3f> points;
+            for (const double side : {boxes[i].min[across] - margin, boxes[i].max[across] + margin})
+                for (const Vec2d &p : {Vec2d(-margin, 0.), Vec2d(mark.depth, 0.), Vec2d(0., mark.depth), Vec2d(-margin, mark.depth)}) {
+                    Vec3d point;
+                    point[axis]   = wall - outward * p.x();
+                    point[across] = side;
+                    point.z()     = bbox.min.z() + mark.z + p.y();
+                    points.emplace_back(point.cast<float>());
+                }
+            its_merge(marks, its_convex_hull(points));
+        }
+    }
+    if (marks.indices.empty())
+        return false;
+
+    // The seam placer counts a negative volume in its visibility, so the marks would pull the aligned seam off the
+    // ridge the model keeps it on, facing the other pillar, and onto the notched side: every travel the test strings
+    // on would get longer. Painting that ridge as a seam enforcer keeps the seam where the plain tower has it.
+    const Vec2d toward[2] = {apart.normalized(), -apart.normalized()};
+    Vec2d       ridge[2];
+    for (int i = 0; i < 2; ++i) {
+        double reach = -std::numeric_limits<double>::max();
+        for (const Point &point : pillars[i].contour.points)
+            if (const double along = unscale(point).dot(toward[i]); along > reach) {
+                reach    = along;
+                ridge[i] = unscale(point);
+            }
+    }
+    for (ModelVolume *part : tower.volumes) {
+        if (!part->is_model_part())
+            continue;
+        const Transform3d           matrix = part->get_matrix();
+        const indexed_triangle_set &its    = part->mesh().its;
+        TriangleSelector            selector(part->mesh());
+        bool                        painted = false;
+        for (int facet = 0; facet < int(its.indices.size()); ++facet) {
+            Vec3d corners[3];
+            for (int k = 0; k < 3; ++k)
+                corners[k] = matrix * its.vertices[its.indices[facet][k]].cast<double>();
+            const Vec2d centre = ((corners[0] + corners[1] + corners[2]) / 3.).head<2>();
+            const Vec2d normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalized().head<2>();
+            for (int i = 0; i < 2; ++i)
+                if ((centre - ridge[i]).norm() < 0.4 && normal.dot(toward[i]) > 0.5) {
+                    selector.set_facet(facet, EnforcerBlockerType::ENFORCER);
+                    painted = true;
+                }
+        }
+        if (painted)
+            part->seam_facets.set(selector);
+    }
+
+    ModelVolume *volume = tower.add_volume(TriangleMesh(std::move(marks)), ModelVolumeType::NEGATIVE_VOLUME);
+    volume->name        = "Band marks";
+    return true;
 }
 
 // Tinman: calibrations used to set their own brim on the object, so a profile's 30 mm brim for a warping

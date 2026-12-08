@@ -1122,6 +1122,14 @@ Retraction_Test_Dlg::Retraction_Test_Dlg(wxWindow* parent, wxWindowID id, Plater
 
     settings_sizer->AddSpacer(FromDIP(5));
 
+    auto note_text = new wxStaticText(this, wxID_ANY,
+                                      _L("The tower prints the start length up to the first notch in the pillars' outer sides. "
+                                         "Each notch starts the next step; every fifth notch is deeper."),
+                                      wxDefaultPosition, wxDefaultSize, wxALIGN_LEFT);
+    note_text->SetForegroundColour(wxColour(128, 128, 128));
+    note_text->Wrap(FromDIP(300));
+    settings_sizer->Add(note_text, 0, wxALL, FromDIP(5));
+
     v_sizer->Add(settings_sizer, 0, wxTOP | wxRIGHT | wxLEFT | wxEXPAND, FromDIP(10));
     v_sizer->AddSpacer(FromDIP(5));
 
