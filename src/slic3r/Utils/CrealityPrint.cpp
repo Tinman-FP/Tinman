@@ -601,6 +601,10 @@ std::vector<std::string> CrealityPrint::start_print_commands(bool               
     return commands;
 }
 
+// Caused by the printer's CFS state, such as an empty mapped slot, not by the file, so start_print
+// doesn't suggest reslicing for it.
+static const char CFS_MAPPING_UNCONFIRMED[] = "The K2 did not confirm a usable CFS filament mapping.";
+
 bool CrealityPrint::validate_cfs_file_info_response(const std::string& response,
                                                     const std::string& filename,
                                                     std::string& error)
@@ -639,7 +643,7 @@ bool CrealityPrint::validate_cfs_file_info_response(const std::string& response,
         const std::string match = file_info->value("match", std::string());
         static const std::regex confirmed_mapping(R"(T[0-9]+[A-Z]=T[0-9]+[A-Z])");
         if (!std::regex_search(match, confirmed_mapping)) {
-            error = "The K2 did not confirm a usable CFS filament mapping.";
+            error = CFS_MAPPING_UNCONFIRMED;
             return false;
         }
         return true;
@@ -686,7 +690,9 @@ bool CrealityPrint::start_print(wxString &msg, const std::string &filename, cons
                         validation_error = "The K2 did not confirm the uploaded G-code metadata.";
                     BOOST_LOG_TRIVIAL(error) << "CrealityPrint: Refusing CFS start for " << filename << ": " << validation_error;
                     msg = wxString::FromUTF8(validation_error) +
-                          _L(" Reslice with the current Tinman build and verify the filament mapping; the printer was not started.");
+                          (validation_error == CFS_MAPPING_UNCONFIRMED ?
+                               _L(" Check that each mapped CFS slot is loaded with the material the job uses, then send again. The printer was not started.") :
+                               _L(" Reslice with the current Tinman build and verify the filament mapping; the printer was not started."));
                     ws_close(ioc, ws, ws_settings.close);
                     return false;
                 }

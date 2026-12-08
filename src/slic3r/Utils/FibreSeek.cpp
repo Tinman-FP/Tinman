@@ -335,6 +335,7 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     cancelled.set_dispatched();
     // Tell the queue first: from here on no Cancel may replace this job's outcome.
     info_fn(PrintHostJobQueue::DispatchedInfoTag, wxString());
+    const auto start_requested = std::chrono::steady_clock::now();
     {
         nlohmann::json request = {{"filename", remote_name}};
         auto           http    = Http::post(make_url("printer/print/start"));
@@ -360,6 +361,9 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     //    printer that took it. Watching sends nothing to the printer but status queries.
     percent                = pWatch;
     std::string last_state = "no state reported";
+    // The file is on the printer by now, and the Seeker 3 can take many minutes to heat and level
+    // before it reports printing, so the queue shows that instead of the upload size.
+    wxString shown_status;
     const auto  watching   = std::chrono::steady_clock::now();
     const auto  watch_over = [&] {
         const int limit = last_state == "preprinting" ? m_timeouts.preprint_watch : m_timeouts.start_watch;
@@ -383,7 +387,23 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         case FibreSeekSend::StartState::Failed:
             return fail(GUI::format_wxstr(_L("The printer stopped \"%1%\" right after the start (%2%). Check the printer."),
                                           from_u8(remote_name), from_u8(detail)));
-        case FibreSeekSend::StartState::Waiting: last_state = detail; break;
+        case FibreSeekSend::StartState::Waiting: {
+            last_state = detail;
+            wxString status = _L("Uploaded; waiting for printer");
+            if (last_state == "preprinting") {
+                // Whole minutes since the start request, so a long preprint shows progress rather than a stall.
+                // The status changes, and so is sent, at most once a minute.
+                const auto minutes = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_requested)
+                                         .count() / m_timeouts.status_minute;
+                status = minutes < 1 ? _L("Uploaded; printer preparing") :
+                                       GUI::format_wxstr(_L("Uploaded; printer preparing (%1% min)"), int(minutes));
+            }
+            if (status != shown_status) {
+                shown_status = status;
+                info_fn(PrintHostJobQueue::StatusInfoTag, status);
+            }
+            break;
+        }
         }
     }
     if (last_state == "preprinting")

@@ -4331,7 +4331,9 @@ Sidebar::Sidebar(Plater *parent)
 #else
     if (params_panel) {
         params_panel->Reparent(p->scrolled);
-        scrolled_sizer->Add(params_panel, 3, wxEXPAND);
+        // Tinman: in Objects mode ParamsPanel hides while nothing is selected. Keep its share of the
+        // sidebar anyway, so selecting a row doesn't shrink and scroll the object list under the cursor.
+        scrolled_sizer->Add(params_panel, 3, wxEXPAND | wxRESERVE_SPACE_EVEN_IF_HIDDEN);
     }
 #endif
     }
@@ -14477,7 +14479,7 @@ void Plater::priv::on_slicing_update(SlicingStatusEvent &evt)
                 if (evt.status.message_type == PrintStateBase::SlicingNotificationType::SlicingReplaceInitEmptyLayers || evt.status.message_type == PrintStateBase::SlicingNotificationType::SlicingEmptyGcodeLayers) {
                     notif_level = NotificationManager::NotificationLevel::SeriousWarningNotificationLevel;
                 }
-                notification_manager->push_slicing_warning_notification(warning.message, false, model_object, object_id, warning_step, warning.message_id, notif_level);
+                notification_manager->push_slicing_warning_notification(warning.message, false, model_object, object_id, warning_step, warning.message_id, notif_level, warning.print_z);
                 add_warning(warning, object_id.id);
             }
         }
@@ -18063,6 +18065,15 @@ static void belt_calib_flip_ringing_tower(Model &model)
         model.objects.front()->rotate(M_PI, Vec3d::UnitZ());
 }
 
+// Tinman: calibration objects print without support, whatever the process says. They inherited it, so the printing
+// chats unticked it on every test object by hand, and a profile's support filament joined the test (INDX reports).
+// Belt mode turns support back on afterwards for its wedge.
+static void disable_calibration_support(Model &model)
+{
+    for (ModelObject *obj : model.objects)
+        obj->config.set_key_value("enable_support", new ConfigOptionBool(false));
+}
+
 void Plater::_calib_apply_belt_mode()
 {
     double angle_rad = 0.;
@@ -18187,6 +18198,7 @@ void Plater::calib_pa(const Calib_Params& params)
     switch (params.mode) {
         case CalibMode::Calib_PA_Line:
             add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/pressure_advance_test.drc");
+            disable_calibration_support(model());
             break;
         case CalibMode::Calib_PA_Pattern:
             _calib_pa_pattern(params);
@@ -18396,6 +18408,7 @@ void Plater::_calib_pa_pattern(const Calib_Params& params)
     }
 
     model().calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
+    disable_calibration_support(model());
     changed_objects(object_idxs);
 }
 
@@ -18414,6 +18427,9 @@ void Plater::_calib_pa_pattern_gen_gcode()
     std::vector<CustomGCode::Info> mgc;
     PresetBundle *preset_bundle = wxGetApp().preset_bundle;
 
+    // Tinman: speeds the filament's max volumetric speed lowered, set -> printed (see speed_perimeter()).
+    std::map<double, double> lowered_speeds;
+
     /* iterate over all cubes on current plate and generate gcode for them */
     for (auto obj : cur_plate->get_objects_on_this_plate()) {
         auto gcode = model().calib_pa_pattern->generate_custom_gcodes(
@@ -18423,6 +18439,18 @@ void Plater::_calib_pa_pattern_gen_gcode()
                                 cur_plate->get_origin()
         );
         mgc.emplace_back(gcode);
+        const double requested = model().calib_pa_pattern->requested_speed_perimeter();
+        if (const double printed = model().calib_pa_pattern->speed_perimeter(); printed < requested)
+            lowered_speeds.emplace(requested, printed);
+    }
+    if (!lowered_speeds.empty()) {
+        std::string speeds;
+        for (const auto &[requested, printed] : lowered_speeds)
+            speeds += (speeds.empty() ? "" : ", ") + GUI::format(_u8L("%1% to %2% mm/s"), requested, printed);
+        const auto msg{_L("INFO:") + "\n" +
+                       format_wxstr(_L("The filament's max volumetric speed lowers these PA pattern speeds: %1%. "
+                                       "Speeds lowered to the same value print the same patterns."), speeds)};
+        get_notification_manager()->push_notification(msg.utf8_string());
     }
 
     // move first item into model custom gcode
@@ -18496,6 +18524,7 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
     obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
     print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18574,6 +18603,14 @@ void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, i
     const float infill_line_width = nozzle_diameter * 1.2f;
     std::vector<double> internal_solid_speeds = generate_max_speed_parameter_value("internal_solid_infill_speed", infill_line_width, layer_height, linear, pass);
     std::vector<double> top_surface_speeds = generate_max_speed_parameter_value("top_surface_speed", infill_line_width, layer_height, linear, pass);
+
+    // Tinman: the labels engraved in the coupons' tabs are drawn for a 0.4 mm nozzle and print shut from 0.6 mm (K2 Plus
+    // report, 2026-12-07). Engrave them again for the nozzle, in the coupons' own millimetres, which the scaling above
+    // enlarges, and never in strokes narrower than the lines of the tab's top.
+    const double coupon_scale = xyScale > 1.2 ? xyScale : 1.;
+    if (const double stroke = flow_coupon_label_stroke(nozzle_diameter, coupon_scale); stroke > 0.)
+        for (ModelObject *object : objects)
+            engrave_flow_coupon_label(*object, stroke, infill_line_width / coupon_scale);
 
     // adjust parameters
     for (auto _obj : objects) {
@@ -18693,6 +18730,7 @@ void Plater::calib_flowrate(bool is_linear, int pass, InfillPattern pattern) {
     auto printer_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
     printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
 
+    disable_calibration_support(model());
     _calib_apply_belt_mode();
 
     // Refresh object after scaling
@@ -18823,6 +18861,7 @@ void Plater::calib_temp(const Calib_Params& params) {
                     "M104 S" + std::to_string(temps[i]) + " ; belt temp zone " + std::to_string(temps[i]) });
             }
 
+            disable_calibration_support(model());
             changed_objects({ 0 });
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->reload_config();
@@ -18892,6 +18931,7 @@ void Plater::calib_temp(const Calib_Params& params) {
         print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter/2));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18993,6 +19033,7 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
     print_config->set_key_value("initial_layer_print_height", new ConfigOptionFloat(nozzle_diameter / 2));
     print_config->set_key_value("skirt_loops", new ConfigOptionInt(0));
 
+    disable_calibration_support(model());
     changed_objects(obj_idxs);
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19055,6 +19096,7 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
     print_config->set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
     print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19131,6 +19173,7 @@ void Plater::calib_retraction(const Calib_Params& params)
     obj->config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
 
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
 
     //  cut upper
@@ -19218,6 +19261,7 @@ void Plater::calib_VFA(const Calib_Params& params)
     }
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19239,10 +19283,18 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
 
     const auto&        printer_config = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+    const auto&        print_config   = wxGetApp().preset_bundle->prints.get_edited_preset().config;
     const BoundingBoxf bed            = get_extents(printer_config.option<ConfigOptionPoints>("printable_area")->values);
     const Vec3d        origin         = p->partplate_list.get_curr_plate()->get_origin();
+    // The full-bed first layer is one first layer thick and keeps clear of the skirt and the excluded areas.
+    FullBedFirstLayerSetup full_bed;
+    full_bed.first_layer_height = print_config.opt_float("initial_layer_print_height");
+    if (const int loops = print_config.opt_int("skirt_loops"); loops > 0)
+        full_bed.edge_clearance += print_config.opt_float("skirt_distance") + loops * 1.5 * printer_config.opt_float("nozzle_diameter", 0);
+    if (const auto* excluded = printer_config.option<ConfigOptionPoints>("bed_exclude_area"); excluded && excluded->values.size() >= 3)
+        full_bed.excluded.push_back(get_extents(excluded->values));
     std::vector<size_t> added;
-    for (const TuningGuidePart& part : tuning_guide_parts(test, bed)) {
+    for (const TuningGuidePart& part : tuning_guide_parts(test, bed, full_bed)) {
         const size_t first_new = model().objects.size();
         if (!add_model(false, Slic3r::resources_dir() + "/" + part.file))
             break;
@@ -19250,6 +19302,7 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
             ModelObject* obj = model().objects[idx];
             obj->name = part.name;
             obj->config.apply(part.settings);
+            resize_tuning_guide_part(*obj, part);
             // Move the part so its centre lands where the test puts it, whatever place loading gave it.
             const Vec3d    bb_center = obj->instance_bounding_box(0).center();
             ModelInstance* instance  = obj->instances.front();
@@ -19320,6 +19373,7 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19385,6 +19439,7 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19451,6 +19506,7 @@ void Plater::Calib_Cornering(const Calib_Params& params)
     print_config->set_key_value("precise_z_height", new ConfigOptionBool(false));
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
+    disable_calibration_support(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -20556,6 +20612,7 @@ void Plater::reset_with_confirm()
 int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
 {
     if (up_to_date(false, false)) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project up to date, no dialog";
         if (second_check && !second_check(false)) return wxID_CANCEL;
         model().set_backup_path("");
         return wxID_NO;
@@ -20566,13 +20623,19 @@ int GUI::Plater::close_with_confirm(std::function<bool(bool)> second_check)
     dlg.show_dsa_button(_L("Remember my choice."));
     auto choise = wxGetApp().app_config->get("save_project_choise");
     auto result = choise.empty() ? dlg.ShowModal() : choise == "yes" ? wxID_YES : wxID_NO;
+    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": "
+                            << (choise.empty() ? std::string("dialog shown") : "not shown, applied remembered save_project_choise=" + choise)
+                            << ", result " << (result == wxID_YES ? "yes" : result == wxID_NO ? "no" : result == wxID_CANCEL ? "cancel" : "other");
     if (result == wxID_CANCEL)
         return result;
     else {
-        if (dlg.get_checkbox_state())
+        if (dlg.get_checkbox_state()) {
             wxGetApp().app_config->set("save_project_choise", result == wxID_YES ? "yes" : "no");
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": choice remembered";
+        }
         if (result == wxID_YES) {
             result = save_project();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": project save " << (result == wxID_CANCEL ? "cancelled" : "done");
             if (result == wxID_CANCEL) {
                 if (choise.empty())
                     return result;

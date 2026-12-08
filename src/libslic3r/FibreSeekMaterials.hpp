@@ -85,6 +85,9 @@ double fiber_linear_density_g_per_km(double value);
 // the profile sets it, so an explicit project value is never replaced by an unset
 // one. Tinman ships no fibre material data of its own.
 void copy_continuous_fiber_metadata(const Preset &composite, DynamicPrintConfig &project);
+// The project options copy_continuous_fiber_metadata() writes. They describe the Seeker 3's
+// fibre choice, so another printer's print configuration keeps its own values for them.
+const std::vector<std::string> &continuous_fiber_metadata_keys();
 
 // In an assembled print configuration (PresetBundle::full_fff_config): the CFC
 // material's slot, a positive per-filament value at that slot (0 when unset), and

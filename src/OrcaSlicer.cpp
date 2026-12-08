@@ -5480,6 +5480,7 @@ int CLI::run(int argc, char **argv)
                 partplate_list.select_plate(i);
                 BOOST_LOG_TRIVIAL(info) << boost::format("plate %1% set to selected") % i;
                 size_t plate_obj_count = assemble_plate.loaded_obj_list.size();
+                OverhangLookup overhangs = overhang_lookup(arrange_cfg);
                 for (size_t oidx = 0; oidx < plate_obj_count; ++oidx)
                 {
                     ModelObject* mo = assemble_plate.loaded_obj_list[oidx];
@@ -5487,7 +5488,7 @@ int CLI::run(int argc, char **argv)
                     for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx)
                     {
                         ModelInstance* minst = mo->instances[inst_idx];
-                        ArrangePolygon   ap = get_instance_arrange_poly(minst, m_print_config);
+                        ArrangePolygon   ap = get_instance_arrange_poly(minst, m_print_config, &overhangs);
                         ap.itemid = selected.size();
                         selected.emplace_back(std::move(ap));
                         BOOST_LOG_TRIVIAL(debug) << boost::format("plate %1%: add object %2%  object index %3%, into selected") % (i+1) % ap.name %(oidx+1);

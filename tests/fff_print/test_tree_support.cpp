@@ -1,21 +1,34 @@
 #include <catch2/catch_all.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <initializer_list>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
 #include "libslic3r/Config.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/Polygon.hpp"
 #include <cstddef>
 #include "libslic3r/libslic3r.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
 #include "test_helpers.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/Arrange.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/ModelArrange.hpp"
 
 using namespace Slic3r::Test;
 using namespace Slic3r;
@@ -197,4 +210,293 @@ TEST_CASE("Tree support toolpaths do not depend on the MST tie order", "[TreeSup
         { "tree_support_branch_angle",    40 },
         { "support_line_width",           0.4 },
     });
+}
+
+// Tinman: auto spacing beside tree support (get_instance_arrange_poly() and auto_inflation()).
+namespace {
+
+using Catch::Matchers::WithinRel;
+using arrangement::ArrangeParams;
+using arrangement::ArrangePolygon;
+using arrangement::ArrangePolygons;
+
+// A cap on a stem over a base of the same size. The cap overhangs the base on every side, so its
+// branches leave the part and come down to the bed outside its outline, as under the SV08 tensioner
+// seats' roofs.
+TriangleMesh capital(float height)
+{
+    TriangleMesh base = make_cube(40, 40, 4);
+    TriangleMesh stem = make_cube(10, 10, height);
+    TriangleMesh cap  = make_cube(40, 40, 4);
+    stem.translate(15.f, 15.f, 0.f);
+    cap.translate(0.f, 0.f, height - 4.f);
+    base.merge(stem);
+    base.merge(cap);
+    return base;
+}
+
+// The support and brim of the CORE One L jobs that met on layer 0 (2026-12), on a 300 mm bed.
+DynamicPrintConfig arrange_tree_config()
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "enable_support",                       1 },
+        { "support_type",                         "tree(auto)" },
+        { "support_style",                        "tree_hybrid" },
+        { "support_threshold_angle",              30 },
+        { "tree_support_branch_diameter",         3 },
+        { "tree_support_branch_diameter_organic", 2 },
+        { "tree_support_branch_diameter_angle",   5 },
+        { "tree_support_auto_brim",               1 },
+        { "support_object_xy_distance",           0.3 },
+        { "support_object_first_layer_gap",       0.2 },
+        { "raft_first_layer_expansion",           3.5 },
+        { "tree_support_wall_count",              2 },
+        { "support_base_pattern",                 "rectilinear" },
+        { "support_base_pattern_spacing",         2 },
+        { "support_top_z_distance",               0.25 },
+        { "support_interface_spacing",            0.2 },
+        { "support_line_width",                   0.4 },
+        { "line_width",                           0.45 },
+        { "initial_layer_line_width",             0.5 },
+        { "brim_type",                            "outer_only" },
+        { "brim_width",                           5 },
+        { "brim_object_gap",                      0.1 },
+        { "layer_height",                         0.2 },
+        { "initial_layer_print_height",           0.2 },
+        { "printable_area",                       "0x0,300x0,300x300,0x300" },
+        { "skirt_loops",                          0 },
+    });
+    return config;
+}
+
+ModelInstance *add_part(Model &model, TriangleMesh &&mesh)
+{
+    ModelObject *object = model.add_object();
+    object->name        = "part" + std::to_string(model.objects.size());
+    object->add_volume(std::move(mesh));
+    ModelInstance *instance = object->add_instance();
+    object->ensure_on_bed();
+    return instance;
+}
+
+// How far `support` reaches past `outline`, in mm.
+double reach_past(const Polygons &support, const ExPolygon &outline)
+{
+    double reach = 0.;
+    for (const Polygon &polygon : support)
+        for (const Point &point : polygon.points) {
+            if (outline.contains(point))
+                continue;
+            double distance = std::numeric_limits<double>::max();
+            for (const Line &line : outline.contour.lines())
+                distance = std::min(distance, line.distance_to(point));
+            reach = std::max(reach, unscaled(distance));
+        }
+    return reach;
+}
+
+} // namespace
+
+TEST_CASE("Arrange sizes a part's tree support by its overhang, height and style", "[TreeSupport][Arrange]")
+{
+    DynamicPrintConfig config = arrange_tree_config();
+    Model              model;
+    ModelInstance     *block = add_part(model, make_cube(20, 20, 20));
+    ModelInstance     *tall  = add_part(model, capital(40.f));
+    ModelInstance     *low   = add_part(model, capital(12.f));
+    auto reach = [&config](ModelInstance *instance) { return get_instance_arrange_poly(instance, config).tree_support_reach; };
+
+    // A block has nothing to support, so only its brim reaches past it, mirrored or not; taller parts
+    // grow wider branches.
+    CHECK(reach(block) == 0.);
+    CHECK_THAT(get_instance_arrange_poly(block, config).brim_extent, WithinRel(5.1, 1e-9));
+    block->set_mirror(Vec3d(-1., 1., 1.)); // turns the faces' winding round, not the way they face
+    CHECK(reach(block) == 0.);
+    CHECK(reach(low) > 0.);
+    CHECK(reach(low) < reach(tall));
+
+    SECTION("hybrid grows its first layer by the first-layer expansion, slim does not")
+    {
+        const double hybrid = reach(tall);
+        config.set_deserialize_strict({ { "raft_first_layer_expansion", 0 } });
+        CHECK_THAT(hybrid - reach(tall), WithinRel(3.5, 1e-9));
+        config.set_deserialize_strict({ { "support_style", "tree_slim" } });
+        const double slim = reach(tall);
+        config.set_deserialize_strict({ { "raft_first_layer_expansion", 3.5 } });
+        CHECK(reach(tall) == slim);
+    }
+    SECTION("organic, the default style, grows by the expansion and draws no brim disc")
+    {
+        for (const char *style : { "organic", "default" }) {
+            INFO("support_style " << style);
+            config.set_deserialize_strict({ { "support_style", style } });
+            const double organic = reach(tall);
+            config.set_deserialize_strict({ { "tree_support_auto_brim", 0 }, { "tree_support_brim_width", 10 } });
+            CHECK(reach(tall) == organic);
+            config.set_deserialize_strict({ { "raft_first_layer_expansion", 0 } });
+            CHECK_THAT(organic - reach(tall), WithinRel(3.5, 1e-9));
+            config.set_deserialize_strict({ { "tree_support_auto_brim", 1 }, { "raft_first_layer_expansion", 3.5 } });
+        }
+    }
+    SECTION("support forced on the first layers or a tilted bed counts as an overhang")
+    {
+        config.set_deserialize_strict({ { "enforce_support_layers", 3 } });
+        CHECK(reach(block) > 0.);
+        config.set_deserialize_strict({ { "enforce_support_layers", 0 }, { "build_plate_tilt_x", 10 } });
+        CHECK(reach(block) > 0.);
+    }
+    SECTION("a sharp tail counts as an overhang")
+    {
+        // A steep cone hanging tip down beside a block: no face is shallow enough to count, but the
+        // tip starts in mid-air.
+        TriangleMesh part = make_cube(20, 20, 40);
+        TriangleMesh cone = make_cone(5, 20);
+        cone.rotate_x(float(PI));
+        cone.translate(22.f, 10.f, 39.f);
+        part.merge(cone);
+        CHECK(reach(add_part(model, std::move(part))) > 0.);
+    }
+}
+
+TEST_CASE("Arrange looks for overhangs when auto spacing uses them, once per rotation", "[TreeSupport][Arrange]")
+{
+    const DynamicPrintConfig config = arrange_tree_config();
+    Model                    model;
+    ModelInstance           *first  = add_part(model, capital(40.f));
+    ModelObject             *object = first->get_object();
+    ModelInstance           *moved  = object->add_instance(*first);
+    ModelInstance           *turned = object->add_instance(*first);
+    moved->set_offset(moved->get_offset() + Vec3d(60., 0., 0.));
+    turned->set_rotation(Z, PI / 2.);
+
+    OverhangLookup by_layer = overhang_lookup(ArrangeParams{});
+    CHECK(get_instance_arrange_poly(first, config, &by_layer).tree_support_reach > 0.);
+    CHECK(get_instance_arrange_poly(moved, config, &by_layer).tree_support_reach > 0.);
+    CHECK(by_layer.seen.size() == 1);
+    CHECK(get_instance_arrange_poly(turned, config, &by_layer).tree_support_reach > 0.);
+    CHECK(by_layer.seen.size() == 2);
+
+    // A set spacing or printing by object never reads it.
+    ArrangeParams by_object;
+    by_object.is_seq_print = true;
+    for (const ArrangeParams &params : { ArrangeParams{ Slic3r::scaled(10.) }, by_object }) {
+        OverhangLookup unused = overhang_lookup(params);
+        CHECK(get_instance_arrange_poly(first, config, &unused).tree_support_reach == 0.);
+        CHECK(unused.seen.empty());
+    }
+}
+
+TEST_CASE("Arrange keeps its old allowances for normal support, no support and a raft", "[TreeSupport][Arrange]")
+{
+    DynamicPrintConfig config = arrange_tree_config();
+    Model              model;
+    ModelInstance     *part = add_part(model, capital(40.f));
+
+    SECTION("normal support")
+    {
+        config.set_deserialize_strict({ { "support_type", "normal(auto)" } });
+        const ArrangePolygon ap = get_instance_arrange_poly(part, config);
+        CHECK_FALSE(ap.has_tree_support);
+        CHECK(ap.brim_width == 6.);
+        CHECK(ap.tree_support_reach == 0.);
+    }
+    SECTION("no support")
+    {
+        config.set_deserialize_strict({ { "enable_support", 0 } });
+        const ArrangePolygon ap = get_instance_arrange_poly(part, config);
+        CHECK_FALSE(ap.has_tree_support);
+        CHECK(ap.brim_width == 1.);
+        CHECK(ap.tree_support_reach == 0.);
+    }
+    SECTION("on a raft every part keeps 12 mm beside tree support")
+    {
+        config.set_deserialize_strict({ { "raft_layers", 3 } });
+        const ArrangePolygon tree = get_instance_arrange_poly(part, config);
+        CHECK(tree.has_tree_support);
+        CHECK(tree.tree_support_reach == 12.);
+        CHECK(tree.brim_extent == 0.);
+        config.set_deserialize_strict({ { "enable_support", 0 } });
+        CHECK(get_instance_arrange_poly(part, config).tree_support_reach == 12.);
+    }
+}
+
+// Auto spacing kept a fixed 12 mm a side for tree support, and tall parts' first-layer branches reached
+// past it into each other (SV08 C3 Z upgrade on the CORE One L, 2026-12-06: "Conflicts of G-code paths
+// ... layer 0"). Two capitals and a plate, arranged with Spacing 0 as the arrange job does.
+TEST_CASE("Auto-arranged tree supports keep clear of their neighbours on the first layer", "[TreeSupport][Arrange]")
+{
+    const char *style = GENERATE("tree_hybrid", "organic");
+    INFO("support_style " << style);
+    DynamicPrintConfig config = arrange_tree_config();
+    config.set_deserialize_strict({ { "support_style", style } });
+    Model                    model;
+    add_part(model, capital(40.f));
+    add_part(model, capital(40.f));
+    add_part(model, make_cube(40, 40, 3));
+
+    ArrangePolygons items;
+    for (ModelObject *object : model.objects)
+        items.push_back(get_instance_arrange_poly(object->instances.front(), config));
+    ArrangeParams params;
+    params.progressind = [](unsigned, std::string) {};
+    arrangement::update_arrange_params(params, &config, items);
+    arrangement::update_selected_items_inflation(items, &config, params);
+    arrangement::arrange(items, {}, get_shrink_bedpts(&config, params), params);
+    for (ArrangePolygon &ap : items) {
+        REQUIRE(ap.bed_idx == 0);
+        ap.apply();
+    }
+
+    Slic3r::Print print;
+    for (ModelObject *object : model.objects)
+        print.auto_assign_extruders(object);
+    print.apply(model, config);
+    print.validate();
+    print.set_status_silent();
+    print.process();
+
+    CHECK_FALSE(print.get_conflict_result().has_value());
+
+    // Each part's first layer where it stands: the part, its support and its brim. The print holds its
+    // own copy of the model, with the same object ids.
+    auto index_of = [&model](const ModelObject *copy) {
+        const auto it = std::find_if(model.objects.begin(), model.objects.end(),
+                                     [copy](const ModelObject *mo) { return mo->id() == copy->id(); });
+        REQUIRE(it != model.objects.end());
+        return size_t(it - model.objects.begin());
+    };
+    std::vector<ExPolygons> first_layer(model.objects.size());
+    size_t                  capitals = 0;
+    for (const PrintObject *object : print.objects())
+        for (const PrintInstance &instance : object->instances()) {
+            const size_t idx  = index_of(instance.model_instance->get_object());
+            ExPolygons   part = object->layers().front()->lslices;
+            Polygons     support;
+            if (!object->support_layers().empty() && object->support_layers().front()->print_z < 0.2 + EPSILON)
+                support = object->support_layers().front()->support_fills.polygons_covered_by_width();
+            for (ExPolygon &expoly : part)
+                expoly.translate(instance.shift);
+            for (Polygon &polygon : support)
+                polygon.translate(instance.shift);
+            if (idx < 2) {
+                // A capital: its branches come down outside its outline, further than the old 12 mm.
+                const double reach = reach_past(support, items[idx].transformed_poly());
+                INFO("capital support reaches " << reach << " mm past its outline");
+                CHECK(reach > 12.);
+                CHECK(reach <= items[idx].tree_support_reach);
+                ++capitals;
+            }
+            first_layer[idx] = union_ex(part, support);
+            REQUIRE_FALSE(first_layer[idx].empty());
+        }
+    REQUIRE(capitals == 2);
+    // Brims are kept per object, already where the instance stands.
+    for (const PrintObject *object : print.objects())
+        append(first_layer[index_of(object->model_object())], union_ex(print.get_brimMap()[object->id()].polygons_covered_by_width()));
+    for (size_t a = 0; a < first_layer.size(); ++a)
+        for (size_t b = a + 1; b < first_layer.size(); ++b) {
+            INFO("parts " << a << " and " << b);
+            CHECK(intersection_ex(first_layer[a], first_layer[b]).empty());
+        }
 }

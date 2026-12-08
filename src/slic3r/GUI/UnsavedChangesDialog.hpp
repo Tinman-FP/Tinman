@@ -304,6 +304,7 @@ protected:
     Button*                 m_transfer_btn  { nullptr };
     Button*                 m_discard_btn   { nullptr };
     Button*                 m_cancel_btn    { nullptr };
+    ::CheckBox*             m_remember_choice { nullptr }; // "Remember my choice."
     wxStaticText*           m_action_line   { nullptr };
     wxStaticText*           m_info_line     { nullptr };
     wxScrolledWindow*       m_scrolledWindow{ nullptr };
@@ -405,6 +406,8 @@ public:
     bool save_preset() const        { return m_exit_action == Action::Save;     }
     bool transfer_changes() const   { return m_exit_action == Action::Transfer; }
     bool discard() const            { return m_exit_action == Action::Discard;  }
+    // The selected action, for the log.
+    const char* exit_action_name() const;
 
     // get full bundle of preset names and types for saving
     //BBS: add project embedded preset relate logic

@@ -3396,6 +3396,33 @@ void GCodeViewer::update_moves_slider(bool set_to_max)
         m_moves_slider->SetHigherValue(keep_min ? m_moves_slider->GetMinValue() : m_moves_slider->GetMaxValue());
 }
 
+void GCodeViewer::show_layer(int index)
+{
+    if (m_layers_slider == nullptr || m_layers_slider->GetMaxValue() <= 0)
+        return;
+    index = std::clamp(index, m_layers_slider->GetMinValue(), m_layers_slider->GetMaxValue());
+    m_layers_slider->SetHigherValue(index);
+    if (m_layers_slider->is_one_layer())
+        m_layers_slider->SetLowerValue(index);
+    m_layers_slider->set_as_dirty();
+    if (m_moves_slider != nullptr) {
+        m_moves_slider->SetHigherValue(m_moves_slider->GetMaxValue());
+        m_moves_slider->set_as_dirty();
+    }
+}
+
+void GCodeViewer::show_layer_at_z(double z)
+{
+    // The slider's positions are these Zs, in order (Preview::update_layers_slider).
+    const std::vector<double> zs = get_layers_zs();
+    if (zs.empty())
+        return;
+    auto it = std::lower_bound(zs.begin(), zs.end(), z);
+    if (it == zs.end() || (it != zs.begin() && z - *std::prev(it) < *it - z))
+        --it;
+    show_layer(int(it - zs.begin()));
+}
+
 void GCodeViewer::update_layers_slider_mode()
 {
     //    true  -> single-extruder printer profile OR

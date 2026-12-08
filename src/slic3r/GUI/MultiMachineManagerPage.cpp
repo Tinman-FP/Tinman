@@ -4,6 +4,8 @@
 #include "MainFrame.hpp"
 
 #include "DeviceCore/DevManager.h"
+#include "libslic3r/Config.hpp"
+#include "slic3r/GUI/MultiDeviceFleet.hpp"
 #include "slic3r/GUI/MultiMachine.hpp"
 #include <wx/event.h>
 #include "slic3r/GUI/Monitor.hpp"
@@ -36,11 +38,14 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "../Utils/NetworkAgentFactory.hpp"
 #include "../Utils/Http.hpp"
+#include "../Utils/PrintHost.hpp"
+#include "format.hpp"
 #include <nlohmann/json.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string.hpp>
 #include <boost/log/trivial.hpp>
 #include <set>
+#include <system_error>
 
 namespace Slic3r {
 namespace GUI {
@@ -52,11 +57,11 @@ constexpr auto MULTI_DEVICE_STATUS_TTL = std::chrono::seconds(20);
 
 struct ProbeTarget
 {
-    std::string dev_id;
-    std::string dev_name;
-    std::string dev_ip;
-    std::string printer_type;
-    std::string access_code;
+    std::string id;          // key of the status cache
+    std::string name;
+    std::string model_hint;  // printer model and host type, for looks_moonrakerish()
+    std::string access_code; // sent as X-Api-Key
+    std::vector<std::string> urls; // the printer's configured addresses, the owner profile's first
 };
 
 struct ProbeResult
@@ -129,20 +134,6 @@ static bool address_has_port(const std::string& address)
     return authority.find(':') != std::string::npos;
 }
 
-static bool address_matches_machine(const std::string& address, const ProbeTarget& target)
-{
-    if (address.empty())
-        return false;
-
-    const std::string address_authority = authority_from_url(address);
-    const std::string address_host = host_from_address(address);
-    const std::string ip_authority = authority_from_url(target.dev_ip);
-    const std::string id_authority = authority_from_url(target.dev_id);
-
-    return (!target.dev_ip.empty() && (address == target.dev_ip || address_authority == ip_authority || address_host == host_from_address(target.dev_ip))) ||
-           (!target.dev_id.empty() && (address == target.dev_id || address_authority == id_authority || address_host == host_from_address(target.dev_id)));
-}
-
 static void add_unique(std::vector<std::string>& values, const std::string& value)
 {
     const std::string normalized = ensure_http_url(value);
@@ -154,7 +145,7 @@ static void add_unique(std::vector<std::string>& values, const std::string& valu
 
 static bool looks_moonrakerish(const ProbeTarget& target)
 {
-    const std::string key = target.dev_name + " " + target.printer_type + " " + target.dev_id;
+    const std::string key = target.name + " " + target.model_hint;
     return boost::algorithm::icontains(key, "qidi") ||
            boost::algorithm::icontains(key, "snapmaker") ||
            boost::algorithm::icontains(key, "ratrig") ||
@@ -167,40 +158,15 @@ static bool looks_moonrakerish(const ProbeTarget& target)
            boost::algorithm::icontains(key, "moonraker");
 }
 
-static std::vector<std::string> configured_urls_for_target(const ProbeTarget& target)
-{
-    std::vector<std::string> urls;
-    PresetBundle* bundle = wxGetApp().preset_bundle;
-    if (!bundle)
-        return urls;
-
-    auto add_from_config = [&](const DynamicPrintConfig& cfg) {
-        const std::string print_host = cfg.has("print_host") ? cfg.opt_string("print_host") : std::string();
-        const std::string print_host_webui = cfg.has("print_host_webui") ? cfg.opt_string("print_host_webui") : std::string();
-        if (address_matches_machine(print_host, target)) {
-            add_unique(urls, print_host);
-            add_unique(urls, print_host_webui);
-        } else if (address_matches_machine(print_host_webui, target)) {
-            add_unique(urls, print_host_webui);
-            add_unique(urls, print_host);
-        }
-    };
-
-    for (const PhysicalPrinter& printer : bundle->physical_printers)
-        add_from_config(printer.config);
-    for (const Preset& printer : bundle->printers)
-        add_from_config(printer.config);
-
-    return urls;
-}
-
+// The URLs come from the printer's profiles and machine, collected on the UI thread by
+// multi_device_fleet(), so the status worker never reads the preset bundle.
 static std::vector<std::string> probe_candidate_base_urls(const ProbeTarget& target)
 {
-    std::vector<std::string> urls = configured_urls_for_target(target);
+    std::vector<std::string> urls;
+    for (const std::string& url : target.urls)
+        add_unique(urls, url);
 
-    const std::string preferred = target.dev_ip.empty() ? target.dev_id : target.dev_ip;
-    add_unique(urls, preferred);
-
+    const std::string preferred = target.urls.empty() ? std::string() : target.urls.front();
     const std::string host = host_from_address(preferred);
     if (!host.empty() && !address_has_port(preferred) && looks_moonrakerish(target)) {
         add_unique(urls, host + ":7125");
@@ -477,7 +443,7 @@ static ProbeResult probe_target_status(const ProbeTarget& target)
                 fetch_moonraker_metadata_estimate(base_url, target.access_code, result.task_name, estimated_seconds, error)) {
                 result.left_time = std::max(0, static_cast<int>(std::round(estimated_seconds - result.print_duration)));
             }
-            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.dev_name << " live status from " << base_url;
+            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.name << " live status from " << base_url;
             return result;
         }
 
@@ -486,7 +452,7 @@ static ProbeResult probe_target_status(const ProbeTarget& target)
             result.online = true;
             result.state_device = 8;
             result.stage_text = "Online";
-            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.dev_name << " reachable via " << base_url;
+            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.name << " reachable via " << base_url;
             return result;
         }
 
@@ -496,11 +462,11 @@ static ProbeResult probe_target_status(const ProbeTarget& target)
             result.online = true;
             result.state_device = 8;
             result.stage_text = "Online";
-            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.dev_name << " generic HTTP reachable via " << base_url;
+            BOOST_LOG_TRIVIAL(info) << "MultiDeviceStatus: " << target.name << " generic HTTP reachable via " << base_url;
             return result;
         }
 
-        BOOST_LOG_TRIVIAL(debug) << "MultiDeviceStatus: probe failed for " << target.dev_name
+        BOOST_LOG_TRIVIAL(debug) << "MultiDeviceStatus: probe failed for " << target.name
                                  << " at " << base_url << ": " << error;
     }
 
@@ -534,8 +500,22 @@ static bool should_subscribe_multi_device_machine(const MachineObject* obj)
     return false;
 }
 
-MultiMachineItem::MultiMachineItem(wxWindow* parent, MachineObject* obj)
+// Opens the web page of a printer that no DeviceManager machine stands for in the browser. The Device
+// tab's web view signs in with the selected printer's credentials, which must not reach another printer.
+static void open_profile_webui(const MultiDeviceProfile& profile)
+{
+    DynamicPrintConfig connection = profile.connection;
+    for (const char* key : {"print_host", "print_host_webui", "printhost_apikey", "printer_model"})
+        if (!connection.has(key))
+            connection.set_key_value(key, new ConfigOptionString());
+    const std::string url = PrintHost::get_print_host_webui(&connection);
+    if (!url.empty())
+        wxGetApp().open_browser_with_warning_dialog(from_u8(url));
+}
+
+MultiMachineItem::MultiMachineItem(wxWindow* parent, MachineObject* obj, MultiDeviceEntry entry)
     : DeviceItem(parent, obj)
+    , m_entry(std::move(entry))
 {
     SetBackgroundColour(*wxWHITE);
     SetMinSize(wxSize(FromDIP(DEVICE_ITEM_MAX_WIDTH), FromDIP(DEVICE_ITEM_MAX_HEIGHT)));
@@ -546,10 +526,21 @@ MultiMachineItem::MultiMachineItem(wxWindow* parent, MachineObject* obj)
     Bind(wxEVT_LEAVE_WINDOW, &MultiMachineItem::OnLeaveWindow, this);
     Bind(wxEVT_LEFT_DOWN, &MultiMachineItem::OnLeftDown, this);
     Bind(wxEVT_MOTION, &MultiMachineItem::OnMove, this);
-    Bind(EVT_MULTI_DEVICE_VIEW, [obj](auto& e) {
+    Bind(EVT_MULTI_DEVICE_VIEW, [this](auto& e) {
         // Tinman: opening a printer from the multi-device list does not auto-start its camera stream.
-        wxGetApp().mainframe->jump_to_monitor(obj->get_dev_id());
+        // jump_to_monitor() finds only the machines of the active printer agent.
+        DeviceManager* dev = wxGetApp().getDeviceManager();
+        if (obj_ && (!m_entry.profile || (dev && dev->get_my_machine(obj_->get_dev_id()))))
+            wxGetApp().mainframe->jump_to_monitor(obj_->get_dev_id());
+        else if (m_entry.profile)
+            open_profile_webui(*m_entry.profile);
     });
+    if (m_entry.profile) {
+        const MultiDeviceProfile& profile = *m_entry.profile;
+        // TRN Tooltip of a printer in the Multi-device list. %1% is its printer profile, %2% its network address.
+        SetToolTip(format_wxstr(_L("Printer profile: %1%\nAddress: %2%"), profile.preset.empty() ? profile.name : profile.preset,
+                                profile.address()));
+    }
     wxGetApp().UpdateDarkUIWin(this);
 }
 
@@ -677,9 +668,9 @@ void MultiMachineItem::doRender(wxDC& dc)
 
     int left = FromDIP(DEVICE_LEFT_PADDING_LEFT);
 
-    if (obj_) {
+    {
         //dev name
-        wxString dev_name = wxString::FromUTF8(obj_->get_dev_name());
+        wxString dev_name = wxString::FromUTF8(m_entry.name);
         const bool show_offline = state_has_live_status ? state_device == 9 : !state_online;
         if (show_offline) {
             dev_name = dev_name + "(" + _L("Offline") + ")";
@@ -763,7 +754,7 @@ void MultiMachineItem::doRender(wxDC& dc)
 void MultiMachineItem::post_event(wxCommandEvent&& event)
 {
     event.SetEventObject(this);
-    event.SetString(obj_->get_dev_id());
+    event.SetString(m_entry.id);
     event.SetInt(state_selected);
     wxPostEvent(this, event);
 }
@@ -1066,54 +1057,67 @@ void MultiMachineManagerPage::refresh_user_device(bool clear)
     if (!dev) return;
 
     auto all_machine = dev->get_my_machine_list();
-    auto user_machine = std::map<std::string, MachineObject*>();
 
     //selected machine
-    for (int i = 0; i < PICK_DEVICE_MAX; i++) {
-        auto dev_id = wxGetApp().app_config->get("multi_devices", std::to_string(i));
+    std::set<std::string> picked;
+    for (int i = 0; i < PICK_DEVICE_MAX; i++)
+        picked.insert(wxGetApp().app_config->get("multi_devices", std::to_string(i)));
 
-        if (all_machine.count(dev_id) > 0) {
-            user_machine[dev_id] = all_machine[dev_id];
-        }
-    }
+    // Tinman: besides the printers picked with "Edit Printers", every printer profile with a network
+    // address is listed, one entry per host (MultiDeviceFleet.hpp).
+    std::vector<MultiDeviceMachine> machines;
+    for (const auto& [dev_id, machine] : all_machine)
+        if (machine)
+            machines.push_back({dev_id, machine->get_dev_name(), machine->get_dev_ip(), picked.count(dev_id) > 0});
+    std::vector<MultiDeviceProfile> profiles;
+    if (const PresetBundle* bundle = wxGetApp().preset_bundle)
+        profiles = multi_device_profiles(*bundle, wxGetApp().app_config);
+    const std::vector<MultiDeviceEntry> entries = multi_device_fleet(profiles, machines);
 
+    const auto machine_of = [&all_machine](const MultiDeviceEntry& entry) -> MachineObject* {
+        const auto it = entry.dev_id.empty() ? all_machine.end() : all_machine.find(entry.dev_id);
+        return it == all_machine.end() ? nullptr : it->second;
+    };
 
-    m_total_count = user_machine.size();
+    m_total_count = static_cast<int>(entries.size());
 
     m_state_objs.clear();
-    for (auto it = user_machine.begin(); it != user_machine.end(); ++it) {
-        sync_state(it->second);
-    }
+    for (const MultiDeviceEntry& entry : entries)
+        sync_state(entry, machine_of(entry));
 
     //sort
     if (m_sort.rule != SortItem::SortRule::SR_None) {
         std::sort(m_state_objs.begin(), m_state_objs.end(), m_sort.get_machine_call_back());
     }
+    // Offline printers stay listed, after the ones that answer, in the same order otherwise.
+    std::stable_partition(m_state_objs.begin(), m_state_objs.end(), [](const ObjState& state) { return !state.offline; });
 
-    double result = static_cast<double>(user_machine.size()) / m_count_page_item;
+    double result = static_cast<double>(m_total_count) / m_count_page_item;
     m_total_page = std::ceil(result);
+    // The list follows the profiles, so it can shrink under the current page.
+    m_current_page = std::clamp(m_current_page, 0, std::max(0, m_total_page - 1));
 
-    std::vector<ObjState> sort_devices = extractRange(m_state_objs, m_current_page * m_count_page_item, (m_current_page + 1) * m_count_page_item - 1 );
+    std::vector<ObjState> sort_devices = extractRange(m_state_objs, m_current_page * m_count_page_item, (m_current_page + 1) * m_count_page_item);
     std::vector<std::string> subscribe_list;
 
-    std::vector<MachineObject*> visible_machines;
-    for (auto i = 0; i < sort_devices.size(); ++i) {
-        auto dev_id = sort_devices[i].dev_id;
+    for (const ObjState& state : sort_devices) {
+        const auto entry = std::find_if(entries.begin(), entries.end(),
+                                        [&state](const MultiDeviceEntry& candidate) { return candidate.id == state.dev_id; });
+        if (entry == entries.end())
+            continue;
+        MachineObject* machine = machine_of(*entry);
 
-        auto machine = user_machine[dev_id];
-
-        MultiMachineItem* di = new MultiMachineItem(m_machine_list, machine);
+        MultiMachineItem* di = new MultiMachineItem(m_machine_list, machine, *entry);
         apply_cached_live_status(di);
         m_device_items.push_back(di);
-        m_sizer_machine_list->Add(m_device_items[i], 0, wxALL | wxEXPAND, 0);
-        visible_machines.push_back(machine);
+        m_sizer_machine_list->Add(di, 0, wxALL | wxEXPAND, 0);
 
         if (should_subscribe_multi_device_machine(machine))
-            subscribe_list.push_back(dev_id);
+            subscribe_list.push_back(entry->dev_id);
     }
 
     dev->subscribe_device_list(subscribe_list);
-    request_status_refresh(visible_machines);
+    request_status_refresh();
 
     m_tip_text->Show(m_device_items.empty());
     m_button_add->Show(m_device_items.empty());
@@ -1124,42 +1128,34 @@ void MultiMachineManagerPage::refresh_user_device(bool clear)
     Layout();
 }
 
+// The states in [start, end), clipped to the source.
 std::vector<ObjState> MultiMachineManagerPage::extractRange(const std::vector<ObjState>& source, int start, int end) {
-    std::vector<ObjState> result;
-
-    if (start < 0 || start > end || source.size() <= 0) {
-        return result;
-    }
-
-    if ( end >= source.size() ) {
-        end = source.size();
-    }
-
-    auto startIter = source.begin() + start;
-    auto endIter = source.begin() + end;
-    result.assign(startIter, endIter);
-    return result;
+    end = std::min(end, static_cast<int>(source.size()));
+    if (start < 0 || start >= end)
+        return {};
+    return std::vector<ObjState>(source.begin() + start, source.begin() + end);
 }
 
-void MultiMachineManagerPage::sync_state(MachineObject* obj_)
+void MultiMachineManagerPage::sync_state(const MultiDeviceEntry& entry, MachineObject* machine)
 {
     ObjState state_obj;
-
-    if (obj_) {
-        state_obj.dev_id = obj_->get_dev_id();
-        state_obj.state_dev_name = obj_->get_dev_name();
-        state_obj.state_device = multi_device_state_from_machine(obj_);
-        CachedLiveStatus cached;
-        if (!is_bambu_multi_device_machine(obj_) && cached_live_status_for(obj_->get_dev_id(), cached))
-            state_obj.state_device = cached.state_device;
+    state_obj.dev_id         = entry.id;
+    state_obj.state_dev_name = entry.name;
+    state_obj.state_device   = multi_device_state_from_machine(machine);
+    CachedLiveStatus cached;
+    if (is_bambu_multi_device_machine(machine))
+        state_obj.offline = !machine->is_online();
+    else if (cached_live_status_for(entry.id, cached)) {
+        state_obj.state_device = cached.state_device;
+        state_obj.offline      = cached.state_device == 9; // the "Offline" state the row shows
     }
     m_state_objs.push_back(state_obj);
 }
 
-bool MultiMachineManagerPage::cached_live_status_for(const std::string& dev_id, CachedLiveStatus& out) const
+bool MultiMachineManagerPage::cached_live_status_for(const std::string& id, CachedLiveStatus& out) const
 {
     std::lock_guard<std::mutex> lock(m_live_status_mutex);
-    auto it = m_live_status_cache.find(dev_id);
+    auto it = m_live_status_cache.find(id);
     if (it == m_live_status_cache.end())
         return false;
 
@@ -1171,22 +1167,22 @@ bool MultiMachineManagerPage::cached_live_status_for(const std::string& dev_id, 
     return true;
 }
 
-bool MultiMachineManagerPage::cached_live_status_is_fresh(const std::string& dev_id) const
+bool MultiMachineManagerPage::cached_live_status_is_fresh(const std::string& id) const
 {
     std::lock_guard<std::mutex> lock(m_live_status_mutex);
-    auto it = m_live_status_cache.find(dev_id);
+    auto it = m_live_status_cache.find(id);
     if (it == m_live_status_cache.end())
         return false;
     return std::chrono::steady_clock::now() - it->second.updated_at < MULTI_DEVICE_STATUS_TTL;
 }
 
-void MultiMachineManagerPage::apply_cached_live_status(DeviceItem* item)
+void MultiMachineManagerPage::apply_cached_live_status(MultiMachineItem* item)
 {
-    if (!item || !item->get_obj() || is_bambu_multi_device_machine(item->get_obj()))
+    if (!item || is_bambu_multi_device_machine(item->get_obj()))
         return;
 
     CachedLiveStatus cached;
-    if (cached_live_status_for(item->get_obj()->get_dev_id(), cached)) {
+    if (cached_live_status_for(item->entry().id, cached)) {
         item->apply_live_status(true,
                                 cached.online,
                                 cached.state_device,
@@ -1199,27 +1195,34 @@ void MultiMachineManagerPage::apply_cached_live_status(DeviceItem* item)
     }
 }
 
-void MultiMachineManagerPage::request_status_refresh(const std::vector<MachineObject*>& machines)
+void MultiMachineManagerPage::request_status_refresh()
 {
     std::vector<ProbeTarget> targets;
-    targets.reserve(machines.size());
-    std::set<std::string> seen;
+    targets.reserve(m_device_items.size());
 
-    for (MachineObject* machine : machines) {
-        if (!machine || is_bambu_multi_device_machine(machine))
+    for (const MultiMachineItem* item : m_device_items) {
+        const MachineObject*    machine = item->get_obj();
+        const MultiDeviceEntry& entry   = item->entry();
+        if (is_bambu_multi_device_machine(machine) || cached_live_status_is_fresh(entry.id))
             continue;
-
-        const std::string dev_id = machine->get_dev_id();
-        if (dev_id.empty() || seen.count(dev_id) != 0 || cached_live_status_is_fresh(dev_id))
-            continue;
-        seen.insert(dev_id);
 
         ProbeTarget target;
-        target.dev_id = dev_id;
-        target.dev_name = machine->get_dev_name();
-        target.dev_ip = machine->get_dev_ip();
-        target.printer_type = machine->printer_type;
-        target.access_code = machine->get_access_code();
+        target.id   = entry.id;
+        target.name = entry.name;
+        target.urls = entry.urls;
+        if (entry.profile) {
+            const DynamicPrintConfig& connection = entry.profile->connection;
+            for (const char* key : {"printer_model", "host_type"})
+                if (const ConfigOption* option = connection.option(key))
+                    target.model_hint += option->serialize() + " ";
+            if (const auto* api_key = connection.option<ConfigOptionString>("printhost_apikey"))
+                target.access_code = api_key->value;
+        }
+        if (machine) {
+            target.model_hint += machine->printer_type;
+            if (target.access_code.empty())
+                target.access_code = machine->get_access_code();
+        }
         targets.push_back(std::move(target));
     }
 
@@ -1236,28 +1239,36 @@ void MultiMachineManagerPage::request_status_refresh(const std::vector<MachineOb
     m_status_stop.store(false);
 
     m_status_thread = std::thread([this, targets = std::move(targets), generation]() {
-        std::map<std::string, CachedLiveStatus> updates;
-
-        for (const ProbeTarget& target : targets) {
-            if (m_status_stop.load())
-                break;
-
-            const ProbeResult result = probe_target_status(target);
-            CachedLiveStatus cached;
-            cached.online = result.online;
-            cached.state_device = result.state_device;
-            cached.task_name = result.task_name;
-            cached.stage_text = result.stage_text;
-            cached.task_progress = result.task_progress;
-            cached.left_time = result.left_time;
-            cached.updated_at = std::chrono::steady_clock::now();
-            updates[target.dev_id] = std::move(cached);
+        // Every printer at once: the list holds every configured printer, and an unreachable one would
+        // otherwise hold up the rest for its connection timeouts.
+        std::vector<ProbeResult> results(targets.size());
+        {
+            std::vector<std::thread> probes;
+            probes.reserve(targets.size());
+            for (size_t i = 0; i < targets.size(); ++i) {
+                try {
+                    probes.emplace_back([&results, &targets, i]() { results[i] = probe_target_status(targets[i]); });
+                } catch (const std::system_error&) {
+                    results[i] = probe_target_status(targets[i]);
+                }
+            }
+            for (std::thread& probe : probes)
+                probe.join();
         }
 
-        {
+        if (!m_status_stop.load()) {
             std::lock_guard<std::mutex> lock(m_live_status_mutex);
-            for (auto& [dev_id, status] : updates)
-                m_live_status_cache[dev_id] = std::move(status);
+            for (size_t i = 0; i < targets.size(); ++i) {
+                CachedLiveStatus cached;
+                cached.online = results[i].online;
+                cached.state_device = results[i].state_device;
+                cached.task_name = results[i].task_name;
+                cached.stage_text = results[i].stage_text;
+                cached.task_progress = results[i].task_progress;
+                cached.left_time = results[i].left_time;
+                cached.updated_at = std::chrono::steady_clock::now();
+                m_live_status_cache[targets[i].id] = std::move(cached);
+            }
         }
 
         m_status_worker_running.store(false);

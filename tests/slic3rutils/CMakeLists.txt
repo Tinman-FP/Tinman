@@ -11,9 +11,11 @@ add_executable(${_TEST_NAME}_tests
     test_dev_mapping.cpp
     test_device_access.cpp
     test_moonraker_printer_agent.cpp
+    test_multi_device_fleet.cpp
     test_network_discovery.cpp
     test_filament_bitmap_utils.cpp
     test_colour_picker_field.cpp
+    test_percent_text_field.cpp
     test_filament_color_picker.cpp
     test_ams_materials_setting.cpp
     test_gcode_preview_colors.cpp
@@ -29,6 +31,7 @@ add_executable(${_TEST_NAME}_tests
     test_orca_cloud_agent.cpp
     test_action_source.cpp
     test_option_state_registry.cpp
+    test_settings_search.cpp
     test_plugin_host_api.cpp
     # Exercise seam enums and predicates through the embedded Python host API.
     test_precise_seam_plugin.cpp
@@ -63,6 +66,7 @@ add_executable(${_TEST_NAME}_tests
     test_texture_island_view.cpp
     test_timelapse_codecs.cpp
     test_file_url.cpp
+    test_tinman_update_check.cpp
     test_gcode_3mf_extension.cpp
     test_imgui_wrapper.cpp
     test_user_manager.cpp

@@ -2218,6 +2218,73 @@ PresetsConfigSubstitutions PresetBundle::load_user_presets(AppConfig &          
     return substitutions;
 }
 
+std::map<std::string, std::string> PresetBundle::supplement_system_filaments(
+    const std::map<std::string, std::map<std::string, std::set<std::string>>>& vendors_in_use,
+    const std::map<std::string, std::string>& picked_filaments) const
+{
+    // For each @System filament, check if a vendor-specific override exists
+    // in the loaded profiles. If so, replace the @System variant with the
+    // override (e.g. replace "Generic ABS @System" with BBL "Generic ABS").
+    // When printers from the default bundle are also selected, keep @System
+    // too since those printers need it.
+    static const std::string system_suffix              = " @System";
+    auto                     it_default                 = vendors_in_use.find(PresetBundle::ORCA_DEFAULT_BUNDLE);
+    bool                     has_default_bundle_printer = it_default != vendors_in_use.end() && !it_default->second.empty();
+
+    // Check if any non-default vendor has selected printers
+    bool has_vendor_printer = false;
+    for (const auto& [vendor, models] : vendors_in_use) {
+        if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE && !models.empty()) {
+            has_vendor_printer = true;
+            break;
+        }
+    }
+
+    std::map<std::string, std::string> supplemented_filaments;
+    for (const auto& [name, value] : picked_filaments) {
+        if (name.size() > system_suffix.size() &&
+            name.compare(name.size() - system_suffix.size(), system_suffix.size(), system_suffix) == 0) {
+            std::string short_name = name.substr(0, name.size() - system_suffix.size());
+
+            if (has_vendor_printer) {
+                // Check if this filament exists in the loaded vendor profiles
+                // For @System filaments, we check if the short_name exists as a vendor-specific filament
+                bool has_vendor_filament = false;
+                for (const auto& [vendor, models] : vendors_in_use) {
+                    if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE) {
+                        auto vendor_it = this->vendors.find(vendor);
+                        // Check if this vendor is loaded in the preset bundle
+                        if (vendor_it != this->vendors.end()) {
+                            // Vendor is loaded, check if the filament exists
+                            for (auto f : vendor_it->second.default_filaments) {
+                                BOOST_LOG_TRIVIAL(info) << " checking if vendor filament " << f << " matches " << short_name << "(" << name << ")";
+                                if (f.find(short_name) != std::string::npos) {
+                                    BOOST_LOG_TRIVIAL(info) << name << " has filament from vendor: " << vendor;
+                                    has_vendor_filament = true;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if (has_vendor_filament) {
+                    supplemented_filaments[short_name] = value;
+                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Replacing @System filament: '" << name << "' -> '" << short_name << "'";
+                    if (has_default_bundle_printer) {
+                        supplemented_filaments[name] = value;
+                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Also keeping '" << name << "' for default bundle printers";
+                    }
+                    continue;
+                }
+            }
+        }
+        supplemented_filaments[name] = value;
+    }
+    return supplemented_filaments;
+}
+
 bool PresetBundle::apply_vendor_config(
     const std::map<std::string, std::map<std::string, std::set<std::string>>>& new_vendors,
     const std::map<std::string, std::string>& new_filaments,
@@ -2255,66 +2322,7 @@ bool PresetBundle::apply_vendor_config(
         BOOST_LOG_TRIVIAL(info) << "No bundles need to be installed from resource directory";
     }
 
-    // For each @System filament, check if a vendor-specific override exists
-    // in the loaded profiles. If so, replace the @System variant with the
-    // override (e.g. replace "Generic ABS @System" with BBL "Generic ABS").
-    // When printers from the default bundle are also selected, keep @System
-    // too since those printers need it.
-    static const std::string system_suffix              = " @System";
-    auto                     it_default                 = new_vendors.find(PresetBundle::ORCA_DEFAULT_BUNDLE);
-    bool                     has_default_bundle_printer = it_default != new_vendors.end() && !it_default->second.empty();
-
-    // Check if any non-default vendor has selected printers
-    bool has_vendor_printer = false;
-    for (const auto& [vendor, models] : new_vendors) {
-        if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE && !models.empty()) {
-            has_vendor_printer = true;
-            break;
-        }
-    }
-
-    std::map<std::string, std::string> supplemented_filaments;
-    for (const auto& [name, value] : new_filaments) {
-        if (name.size() > system_suffix.size() &&
-            name.compare(name.size() - system_suffix.size(), system_suffix.size(), system_suffix) == 0) {
-            std::string short_name = name.substr(0, name.size() - system_suffix.size());
-
-            if (has_vendor_printer) {
-                // Check if this filament exists in the loaded vendor profiles
-                // For @System filaments, we check if the short_name exists as a vendor-specific filament
-                bool has_vendor_filament = false;
-                for (const auto& [vendor, models] : new_vendors) {
-                    if (vendor != PresetBundle::ORCA_DEFAULT_BUNDLE) {
-                        auto vendor_it = this->vendors.find(vendor);
-                        // Check if this vendor is loaded in the preset bundle
-                        if (vendor_it != this->vendors.end()) {
-                            // Vendor is loaded, check if the filament exists
-                            for (auto f : vendor_it->second.default_filaments) {
-                                BOOST_LOG_TRIVIAL(info) << " checking if vendor filament " << f << " matches " << short_name << "(" << name << ")";
-                                if (f.find(short_name) != std::string::npos) {
-                                    BOOST_LOG_TRIVIAL(info) << name << " has filament from vendor: " << vendor;
-                                    has_vendor_filament = true;
-                                    break;
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-
-                if (has_vendor_filament) {
-                    supplemented_filaments[short_name] = value;
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Replacing @System filament: '" << name << "' -> '" << short_name << "'";
-                    if (has_default_bundle_printer) {
-                        supplemented_filaments[name] = value;
-                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Also keeping '" << name << "' for default bundle printers";
-                    }
-                    continue;
-                }
-            }
-        }
-        supplemented_filaments[name] = value;
-    }
+    const std::map<std::string, std::string> supplemented_filaments = supplement_system_filaments(new_vendors, new_filaments);
 
     // Update AppConfig - merge with existing values instead of overwriting depending on bool
     if (overwrite) {
@@ -2366,6 +2374,40 @@ bool PresetBundle::apply_vendor_config(
     // Export selections
     this->export_selections(*app_config);
     return true;
+}
+
+void PresetBundle::apply_filament_config(const std::map<std::string, std::string>& new_filaments, AppConfig& app_config)
+{
+    const std::map<std::string, std::string> old_filaments = app_config.has_section(AppConfig::SECTION_FILAMENTS) ?
+        app_config.get_section(AppConfig::SECTION_FILAMENTS) : std::map<std::string, std::string>();
+    app_config.set_section(AppConfig::SECTION_FILAMENTS, supplement_system_filaments(app_config.vendors(), new_filaments));
+    app_config.set_dirty();
+    this->load_installed_filaments(app_config);
+
+    // Whether a filament in use has to give way: only one just taken off the list does. One in use that was
+    // never listed, such as a project's, stays and is shown again, as loading the project made it.
+    auto taken_off = [this, &old_filaments](const std::string &name) {
+        Preset *preset = this->filaments.find_preset(name, false, true);
+        if (preset == nullptr || preset->is_visible)
+            return false;
+        if (old_filaments.count(preset->name) > 0)
+            return true;
+        preset->is_visible = true;
+        return false;
+    };
+    std::string fallback;
+    for (std::string &name : this->filament_presets)
+        if (taken_off(name)) {
+            if (fallback.empty())
+                fallback = this->filaments.first_compatible([](const Preset &preset) {
+                    return preset.name == PresetBundle::ORCA_DEFAULT_FILAMENT_PLACEHOLDER ? 0 : 1;
+                }).name;
+            name = fallback;
+        }
+    if (taken_off(this->filaments.get_selected_preset_name()))
+        this->filaments.select_preset_by_name(this->filament_presets.front(), true);
+
+    this->export_selections(app_config);
 }
 
 namespace {
@@ -5956,8 +5998,18 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
     if (trace) trace->applied_preset(filaments.default_preset().config, filaments.default_preset(), filaments);
 	out.apply(this->printers.get_edited_preset().config);
     if (trace) trace->applied_preset(printers.get_edited_preset().config, printers.get_edited_preset(), printers);
-    out.apply(this->project_config);
-    if (trace) trace->applied(project_config, {ConfigOriginKind::Project});
+    // The project's continuous_fiber_* options hold the fibre chosen on a Seeker 3. Another printer
+    // keeps its own values, so a fibre chosen earlier in the session doesn't end up in its G-code.
+    DynamicPrintConfig project_without_fibre;
+    const bool         fibre_printer = selected_printer_supports_continuous_fiber(*this);
+    if (!fibre_printer) {
+        project_without_fibre = this->project_config;
+        for (const std::string &key : continuous_fiber_metadata_keys())
+            project_without_fibre.erase(key);
+    }
+    const DynamicPrintConfig &project = fibre_printer ? this->project_config : project_without_fibre;
+    out.apply(project);
+    if (trace) trace->applied(project, {ConfigOriginKind::Project});
     const Preset &active_printer = this->printers.get_edited_preset();
 
     // Tinman: resolve persisted filament names before assembling the full configuration.

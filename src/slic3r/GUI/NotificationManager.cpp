@@ -1692,7 +1692,8 @@ void NotificationManager::PrintHostUploadNotification::render_bar(ImGuiWrapper& 
 	{
 		ProgressBarNotification::render_bar(imgui, win_size_x, win_size_y, win_pos_x, win_pos_y);
 		float uploaded = m_file_size * m_percentage;
-		text = into_u8(wxString::Format(_L("%d%% - %.2f of %.2fMB uploaded"), (int)(m_percentage * 100), uploaded, m_file_size));
+		text = m_status.empty() ? into_u8(wxString::Format(_L("%d%% - %.2f of %.2fMB uploaded"), (int)(m_percentage * 100), uploaded, m_file_size)) :
+		                          std::to_string(int(m_percentage * 100)) + "% - " + m_status;
 		ImGui::SetCursorPosX(m_left_indentation);
 		ImGui::SetCursorPosY(win_size_y / 2 + win_size_y / 6 - (m_multiline ? 0 : m_line_height / 4));
 		break;
@@ -2085,10 +2086,30 @@ void NotificationManager::push_slicing_error_notification(const std::string &tex
 	push_notification_data({ NotificationType::SlicingError, NotificationLevel::ErrorNotificationLevel, 0,  _u8L("Error:") + "\n" + text, link, callback }, 0);
 	set_slicing_progress_hidden();
 }
-void NotificationManager::push_slicing_warning_notification(const std::string& text, bool gray, ModelObject const * obj, ObjectID oid, int warning_step, int warning_msg_id, NotificationLevel level/* = NotificationLevel::WarningNotificationLevel*/)
+void NotificationManager::push_slicing_warning_notification(const std::string& text, bool gray, ModelObject const * obj, ObjectID oid, int warning_step, int warning_msg_id, NotificationLevel level/* = NotificationLevel::WarningNotificationLevel*/, double preview_z/* = -1.*/)
 {
 	std::function<bool(wxEvtHandler*)> callback;
-	if (obj) {
+	std::string link;
+	if (obj && preview_z >= 0.) {
+		callback = [id = obj->id(), preview_z](wxEvtHandler*) {
+			auto& objects = wxGetApp().model().objects;
+			auto iter = std::find_if(objects.begin(), objects.end(), [id](auto o) { return o->id() == id; });
+			if (iter == objects.end())
+				return false;
+			Plater* plater = wxGetApp().plater();
+			// After "Slice all" the warning may be about an object on another plate.
+			PartPlateList& plates = plater->get_partplate_list();
+			const int plate = plates.find_instance(int(iter - objects.begin()), 0);
+			if (plate >= 0 && plate != plates.get_curr_plate_index())
+				plater->select_plate(plate);
+			plater->select_view_3D("Preview", false);
+			wxGetApp().mainframe->select_tab(TAB_ID_PREVIEW);
+			if (GLCanvas3D* canvas = plater->get_preview_canvas3D())
+				canvas->get_gcode_viewer().show_layer_at_z(preview_z);
+			return false;
+		};
+		link = _u8L("Show in Preview");
+	} else if (obj) {
 		callback = [id = obj->id()](wxEvtHandler*) {
 			auto& objects = wxGetApp().model().objects;
 			auto iter = std::find_if(objects.begin(), objects.end(), [id](auto o) { return o->id() == id; });
@@ -2098,9 +2119,8 @@ void NotificationManager::push_slicing_warning_notification(const std::string& t
 			}
 			return false;
 		};
+		link = _u8L("Jump to") + std::string(" [") + obj->name + "]";
 	}
-    auto link = callback ? _u8L("Jump to") : "";
-    if (obj) link += std::string(" [") + obj->name + "]";
 	NotificationData data { NotificationType::SlicingWarning, level, 0,  _u8L("Warning:") + "\n" + text, link, callback };
 
 	data.sub_msg_id = warning_msg_id;
@@ -2718,6 +2738,19 @@ void NotificationManager::set_upload_job_notification_queued(int id, int ahead)
 		}
 	}
 }
+void NotificationManager::set_upload_job_notification_status(int id, const std::string& status)
+{
+	for (std::unique_ptr<PopNotification>& notification : m_pop_notifications) {
+		if (notification->get_type() == NotificationType::PrintHostUpload) {
+			PrintHostUploadNotification* phun = dynamic_cast<PrintHostUploadNotification*>(notification.get());
+			if (phun->compare_job_id(id)) {
+				phun->set_status(status);
+				wxGetApp().plater()->get_current_canvas3D()->schedule_extra_frame(0);
+				break;
+			}
+		}
+	}
+}
 void NotificationManager::upload_job_notification_show_canceled(int id, const std::string& filename, const std::string& host)
 {
 	for (std::unique_ptr<PopNotification>& notification : m_pop_notifications) {
@@ -3159,9 +3192,11 @@ bool NotificationManager::push_notification_data(std::unique_ptr<NotificationMan
 	bool retval = false;
 	if (this->activate_existing(notification.get())) {
 		if (m_initialized && m_imgui_ready) {
-			// Precise Seam already aggregates all causes; replace it on repeated warning events.
+			// Precise Seam and the long-layer warning already aggregate all causes; replace them on repeated
+			// warning events.
 			if (notification->get_type() == NotificationType::SlicingWarning &&
-                notification->get_data().sub_msg_id != PrintStateBase::SlicingPreciseSeamWarning) {
+                notification->get_data().sub_msg_id != PrintStateBase::SlicingPreciseSeamWarning &&
+                notification->get_data().sub_msg_id != PrintStateBase::SlicingLongLayerWarning) {
 				m_pop_notifications.back()->append(notification->get_data().ori_text);
 			} else {
                 m_pop_notifications.back()->update(notification->get_data());

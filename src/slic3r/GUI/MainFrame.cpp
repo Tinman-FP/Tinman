@@ -3420,6 +3420,7 @@ static wxMenu* create_tuning_guide_menu(MainFrame* frame)
     const Item items[] = {
         {TuningGuideTest::Benchy, _L("3DBenchy"), _L("Tuning Guide chapter 24: the first test of a new filament")},
         {TuningGuideTest::FirstLayer, _L("First layer"), _L("Tuning Guide chapter 01: five squares across the bed, measured with calipers")},
+        {TuningGuideTest::FullBedFirstLayer, _L("Full-bed first layer"), _L("One first layer over 95% of the bed, to check levelling and adhesion across the whole plate")},
         {TuningGuideTest::BondCheck, _L("Bond check"), _L("Tuning Guide chapter 02: three bars to break, one setting per print")},
         {TuningGuideTest::Cooling, _L("Cooling and bridges"), _L("Tuning Guide chapter 06: bridges, overhang fins and pins")},
         {TuningGuideTest::Dimensional, _L("Dimensional accuracy"), _L("Tuning Guide chapter 07: DIMS01 frames and hole bar")},

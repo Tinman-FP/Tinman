@@ -740,3 +740,117 @@ TEST_CASE("Arrange keeps relevant objects outside conditional exclusion obstacle
     }
     require_no_overlap(items);
 }
+
+// Tinman: auto spacing beside tree support (see auto_inflation() in Arrange.cpp).
+namespace {
+
+// A 40 mm square for an object whose first layer reaches `reach` (its tree support) and `brim` past its
+// outline, with the allowance get_instance_arrange_poly() gives it.
+ArrangePolygon first_layer_item(bool tree_support, double reach, double brim)
+{
+    ArrangePolygon ap     = squares(1, 40.).front();
+    ap.has_tree_support   = tree_support;
+    ap.brim_width         = tree_support ? 24. : 1.;
+    ap.tree_support_reach = reach;
+    ap.brim_extent        = brim;
+    return ap;
+}
+
+DynamicPrintConfig bed_300_config()
+{
+    DynamicPrintConfig c;
+    c.set_key_value("printable_area", new ConfigOptionPoints{{0, 0}, {300, 0}, {300, 300}, {0, 300}});
+    return c;
+}
+
+// Gap between two placed axis-aligned squares, in mm.
+double box_gap(const ArrangePolygon &a, const ArrangePolygon &b)
+{
+    const BoundingBox ba = a.transformed_poly().contour.bounding_box(), bb = b.transformed_poly().contour.bounding_box();
+    const double      dx = std::max<coord_t>(0, std::max(bb.min.x() - ba.max.x(), ba.min.x() - bb.max.x()));
+    const double      dy = std::max<coord_t>(0, std::max(bb.min.y() - ba.max.y(), ba.min.y() - bb.max.y()));
+    return unscaled(std::sqrt(dx * dx + dy * dy));
+}
+
+} // namespace
+
+TEST_CASE("Auto spacing beside tree support keeps each item's first layer to itself", "[Arrange]")
+{
+    // A part with an overhang, one with nothing to support, and one with support turned off.
+    ArrangePolygons items = {first_layer_item(true, 18.3, 5.1), first_layer_item(true, 0., 5.1), first_layer_item(false, 0., 5.1)};
+    DynamicPrintConfig cfg = bed_300_config();
+    ArrangeParams      p   = quiet_params(0);
+
+    update_selected_items_inflation(items, &cfg, p);
+    CHECK(p.has_tree_support);
+    CHECK(items[0].inflation == scaled(18.3));
+    CHECK(items[1].inflation == scaled(5.1));
+    CHECK(items[2].inflation == scaled(5.1));
+
+    // A fixed part on the same plate keeps its brim too; a virtual region keeps its gap.
+    ArrangePolygons fixed = {first_layer_item(false, 0., 5.1), make_square(scaled(10.))};
+    fixed.back().is_virt_object = true;
+    update_unselected_items_inflation(fixed, &cfg, p);
+    CHECK(fixed[0].inflation == scaled(5.1));
+    CHECK(fixed[1].inflation == scaled(1.));
+}
+
+TEST_CASE("Auto-arranged tree supports stay clear of other parts' supports and brims", "[Arrange]")
+{
+    ArrangePolygons items;
+    for (int i = 0; i < 4; ++i) {
+        items.push_back(first_layer_item(true, 18.3, 5.1));
+        items.push_back(first_layer_item(true, 0., 5.1));
+    }
+    DynamicPrintConfig cfg = bed_300_config();
+    ArrangeParams      p   = quiet_params(0);
+    update_arrange_params(p, &cfg, items);
+    update_selected_items_inflation(items, &cfg, p);
+    arrange(items, {}, get_shrink_bedpts(&cfg, p), p);
+
+    for (size_t i = 0; i < items.size(); ++i) {
+        REQUIRE(items[i].bed_idx == 0);
+        for (size_t j = i + 1; j < items.size(); ++j) {
+            const ArrangePolygon &a = items[i], &b = items[j];
+            // Neither part's support may reach the other's support or brim (0.5 mm nester slack).
+            const double need = std::max(a.tree_support_reach + std::max(b.tree_support_reach, b.brim_extent),
+                                         b.tree_support_reach + std::max(a.tree_support_reach, a.brim_extent));
+            INFO("items " << i << " and " << j);
+            CHECK(box_gap(a, b) >= need - 0.5);
+        }
+    }
+}
+
+TEST_CASE("Auto spacing beside tree support leaves other plates and set spacings alone", "[Arrange]")
+{
+    DynamicPrintConfig cfg = bed_300_config();
+
+    SECTION("without tree support an item keeps its own allowance and brims may meet")
+    {
+        ArrangePolygons items = {first_layer_item(false, 0., 5.1), first_layer_item(false, 0., 5.1)};
+        items[1].brim_width   = 6.; // normal support
+        ArrangeParams p       = quiet_params(0);
+        update_selected_items_inflation(items, &cfg, p);
+        CHECK_FALSE(p.has_tree_support);
+        CHECK(items[0].inflation == scaled(1.));
+        CHECK(items[1].inflation == scaled(6.));
+    }
+    SECTION("a spacing the user set is used as it is")
+    {
+        ArrangePolygons items = {first_layer_item(true, 18.3, 5.1), first_layer_item(true, 0., 5.1)};
+        ArrangeParams   p     = quiet_params(scaled(10.));
+        update_selected_items_inflation(items, &cfg, p);
+        for (const ArrangePolygon &ap : items)
+            CHECK(ap.inflation == scaled(5.));
+    }
+    SECTION("printing by object keeps the clearance")
+    {
+        ArrangePolygons items = {first_layer_item(true, 18.3, 5.1), first_layer_item(true, 0., 5.1)};
+        for (ArrangePolygon &ap : items)
+            ap.height = NOZZLE_HEIGHT_MM * 2;
+        ArrangeParams p = seq_print_params(0);
+        update_selected_items_inflation(items, &cfg, p);
+        for (const ArrangePolygon &ap : items)
+            CHECK(ap.inflation == p.min_obj_distance / 2);
+    }
+}

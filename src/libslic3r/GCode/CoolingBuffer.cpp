@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <limits>
 #include <float.h>
 #include <string>
 #include <string_view>
@@ -343,7 +344,7 @@ finished:
 	return new_feedrate;
 }
 
-std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush)
+std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z)
 {
     // Cache the input G-code.
     if (m_gcode.empty())
@@ -357,7 +358,7 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         // and one object layer.
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
-        out = this->apply_layer_cooldown(m_gcode, layer_id, layer_time_stretched, per_extruder_adjustments);
+        out = this->apply_layer_cooldown(m_gcode, layer_id, print_z, layer_time_stretched, per_extruder_adjustments);
         m_gcode.clear();
     }
     return out;
@@ -741,6 +742,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
     const std::string                      &gcode,
     // ID of the current layer, used to disable fan for the first n layers.
     size_t                                  layer_id,
+    // Top Z of the current layer, for the long-layer warning.
+    double                                  print_z,
     // Total time of this layer after slow down, used to control the fan.
     float                                   layer_time,
     // Per extruder list of G-code lines and their cool down attributes.
@@ -929,7 +932,31 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // the layer-level speed issued just above.
     bool need_set_fan = m_belt_band_active;
 
+    // Tinman: the layer's time, and the part of it with a boosted overhang/bridge fan, for the long-layer
+    // warning. Only measured here; it changes no G-code.
+    bool       boosted_fan_set = false;
+    LayerTime  layer_time_record { layer_id, print_z, layer_time, 0.f, std::numeric_limits<int>::max(), 0 };
+    const auto add_boosted_fan_time = [this, &boosted_fan_set, &layer_time_record](float seconds) {
+        if (boosted_fan_set && seconds > 0.f && m_current_fan_speed > m_fan_speed && m_current_fan_speed >= boosted_fan_min_percent) {
+            layer_time_record.boosted_fan_seconds += seconds;
+            layer_time_record.min_boosted_fan_percent = std::min(layer_time_record.min_boosted_fan_percent, m_current_fan_speed);
+            layer_time_record.max_boosted_fan_percent = std::max(layer_time_record.max_boosted_fan_percent, m_current_fan_speed);
+        }
+    };
+    // A path's speed line holds the time of all the path's moves, and GCode::_extrude() writes it before the path's
+    // fan markers: that time runs at the fan speed in effect when the path ends.
+    float path_seconds = 0.f;
+
     for (const CoolingLine *line : lines) {
+        if ((line->type & CoolingLine::TYPE_EXTRUDE_END) || line->time > 0.f) {
+            add_boosted_fan_time(path_seconds);
+            path_seconds = 0.f;
+        }
+        // Any other move runs at the fan speed set before it.
+        if (line->type & CoolingLine::TYPE_ADJUSTABLE)
+            path_seconds = line->time;
+        else
+            add_boosted_fan_time(line->time);
         const char *line_start  = gcode.c_str() + line->line_start;
         const char *line_end    = gcode.c_str() + line->line_end;
         if (line_start > pos)
@@ -1141,6 +1168,11 @@ std::string CoolingBuffer::apply_layer_cooldown(
             else {
                 set_fan(m_fan_speed);
             }
+            // Only the belt band ranks above the wave overhang, overhang and internal bridge requests.
+            boosted_fan_set = !m_belt_band_active &&
+                             (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START] ||
+                              fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] ||
+                              fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]);
             need_set_fan = false;
         }
         pos = line_end;
@@ -1149,7 +1181,37 @@ std::string CoolingBuffer::apply_layer_cooldown(
     if (pos < gcode_end)
         new_gcode.append(pos, gcode_end - pos);
 
+    add_boosted_fan_time(path_seconds);
+    m_layer_times.emplace_back(layer_time_record);
+
     return new_gcode;
+}
+
+std::vector<CoolingBuffer::LongLayer> CoolingBuffer::find_long_layers(const std::vector<LayerTime> &layers)
+{
+    std::vector<LongLayer> long_layers;
+    std::vector<float>     around;
+    for (size_t begin = 0; begin < layers.size();) {
+        size_t end = begin + 1;
+        while (end < layers.size() && layers[end].print_z > layers[end - 1].print_z + EPSILON)
+            ++ end;
+        for (size_t i = begin + 1; i < end; ++ i) {
+            if (layers[i].seconds < long_layer_min_seconds)
+                continue;
+            around.clear();
+            for (size_t j = i > begin + long_layer_window ? i - long_layer_window : begin; j < std::min(end, i + long_layer_window + 1); ++ j)
+                if (j != i)
+                    around.emplace_back(layers[j].seconds);
+            // The median keeps another long layer in the window from raising the reference.
+            std::sort(around.begin(), around.end());
+            const size_t n      = around.size();
+            const float  median = n % 2 == 1 ? around[n / 2] : 0.5f * (around[n / 2 - 1] + around[n / 2]);
+            if (layers[i].seconds >= long_layer_min_ratio * median)
+                long_layers.push_back({ i, median, n });
+        }
+        begin = end;
+    }
+    return long_layers;
 }
 
 } // namespace Slic3r

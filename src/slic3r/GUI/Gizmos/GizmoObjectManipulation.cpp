@@ -877,7 +877,9 @@ void GizmoObjectManipulation::do_render_move_window(ImGuiWrapper *imgui_wrapper,
     index      = 1;
     index_unit = 1;
     ImGui::AlignTextToFramePadding();
-    if (selection.is_single_full_instance() && is_instance_coordinates()) {
+    // A group's fields (update_settings_value() names its move row "Translate") are an offset that reads 0
+    // again after each move, like a single object's in Object coordinates.
+    if ((selection.is_single_full_instance() && is_instance_coordinates()) || m_new_move_label_string == L("Translate")) {
         imgui_wrapper->text(_L("Relative")); // ORCA
     }
     else {

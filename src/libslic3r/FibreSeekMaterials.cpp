@@ -301,6 +301,14 @@ void copy_continuous_fiber_metadata(const Preset &composite, DynamicPrintConfig 
         project.set_key_value("continuous_fiber_linear_density", new ConfigOptionFloat(density));
 }
 
+const std::vector<std::string> &continuous_fiber_metadata_keys()
+{
+    static const std::vector<std::string> keys{"continuous_fiber_name",          "continuous_fiber_type",
+                                               "continuous_fiber_material_kind", "continuous_fiber_source_material_id",
+                                               "continuous_fiber_diameter",      "continuous_fiber_linear_density"};
+    return keys;
+}
+
 std::optional<size_t> continuous_fiber_composite_slot(const ConfigBase &config)
 {
     const auto *types = dynamic_cast<const ConfigOptionStrings *>(config.option("filament_type"));

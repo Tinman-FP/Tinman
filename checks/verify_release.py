@@ -394,7 +394,7 @@ def main() -> int:
             ],
             "scripts/msix/build_msix.ps1": [
                 'TINMANX1_PACKAGE_VERSION',
-                '$msixVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"',
+                'return "$year.$($month * 100 + $day).$preview.0"',
             ],
             "src/dev-utils/platform/unix/build_appimage.sh.in": [
                 '@SLIC3R_APP_NAME@_Linux_V@TINMANX1_PACKAGE_VERSION@.AppImage',

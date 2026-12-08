@@ -226,9 +226,15 @@ struct LayerResult {
 	// Is indicating if this LayerResult should be processed, or it is just inserted artificial LayerResult.
     // It is used for the pressure equalizer because it needs to buffer one layer back.
     bool        nop_layer_result { false };
+    // Top Z of the layer, for the cooling buffer's long-layer warning.
+    double      print_z { 0. };
 
     static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
 };
+
+// Tinman: the G-code export's warning for the layers that take far longer than the layers around them
+// (CoolingBuffer::find_long_layers()), or an empty string. It states what the G-code does; the G-code stays as it is.
+std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &layers);
 
 class GCode {
 

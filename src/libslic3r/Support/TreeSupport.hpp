@@ -409,6 +409,16 @@ public:
     bool  has_sharp_tails = false;
     bool  has_cantilever = false;
     double max_cantilever_dist = 0;
+    // Per object layer, filled by detect_overhangs() so that PrintObject::is_support_necessary() can say where
+    // support is needed: the centre of the first floating region found on the layer, and the reach past its base
+    // (scaled, 0 for none) and the centre of the layer's farthest-reaching cantilever. Object coordinates.
+    struct LayerSupportNeed {
+        bool   floating { false };
+        Point  floating_center;
+        double cantilever_reach { 0. };
+        Point  cantilever_center;
+    };
+    std::vector<LayerSupportNeed> support_need_by_layer;
     SupportType support_type;
 
     std::unique_ptr<FillLightning::Generator> generator;

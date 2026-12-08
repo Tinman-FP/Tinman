@@ -3122,16 +3122,8 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
 
             // Do we have custom support data that would not be used?
             // Notify the user in that case.
-            if (! object->has_support()) {
-                for (const ModelVolume* mv : object->model_object()->volumes) {
-                    bool has_enforcers = mv->is_support_enforcer() ||
-                        (mv->is_model_part() && mv->supported_facets.has_facets(*mv, EnforcerBlockerType::ENFORCER));
-                    if (has_enforcers) {
-                        warn(L("Support enforcers are used but support is not enabled. Please enable support."), "", object);
-                        break;
-                    }
-                }
-            }
+            if (! object->has_support() && object->model_object()->has_support_enforcers())
+                warn(L("Support enforcers are used but support is not enabled. Please enable support."), "", object);
 
             double initial_layer_print_height = m_config.initial_layer_print_height.value;
             double first_layer_min_nozzle_diameter;
@@ -3467,8 +3459,17 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         if (!motion_warning.string.empty())
             add_warning(motion_warning);
     }
-    if (!this->has_same_shrinkage_compensations())
-        warn(L("Filament shrinkage will not be used because filament shrinkage for the used filaments does not match."));
+    if (!this->has_same_shrinkage_compensations()) {
+        std::string msg = L("Filament shrinkage will not be used because filament shrinkage for the used filaments does not match.");
+        // Tinman: name the filaments that were compared, so the one that disagrees can be found.
+        std::string filaments;
+        for (unsigned int filament : m_shrinkage_filaments)
+            filaments += (filaments.empty() ? "" : ", ") + (boost::format("%1% (XY %2%%%, Z %3%%%)") % (filament + 1) %
+                m_config.filament_shrink.get_at(filament) % m_config.filament_shrinkage_compensation_z.get_at(filament)).str();
+        if (! filaments.empty())
+            msg += "\n" + (boost::format(L("Filaments compared: %1%")) % filaments).str();
+        warn(msg);
+    }
     return {};
 }
 
