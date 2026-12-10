@@ -236,6 +236,8 @@ int wmain(int argc, wchar_t **argv)
 #ifdef SLIC3R_GUI
     // Here one may push some additional parameters based on the wrapper type.
     bool force_mesa = false;
+    // The MCP stdio server (--mcp) draws nothing, so it skips the OpenGL check.
+    bool mcp_bridge = false;
 #endif /* SLIC3R_GUI */
     for (int i = 1; i < argc; ++ i) {
 #ifdef SLIC3R_GUI
@@ -243,6 +245,8 @@ int wmain(int argc, wchar_t **argv)
             force_mesa = true;
         else if (wcscmp(argv[i], L"--no-sw-renderer") == 0)
             force_mesa = false;
+        else if (wcscmp(argv[i], L"--mcp") == 0)
+            mcp_bridge = true;
 #endif /* SLIC3R_GUI */
         argv_extended.emplace_back(argv[i]);
     }
@@ -250,11 +254,11 @@ int wmain(int argc, wchar_t **argv)
 
 #ifdef SLIC3R_GUI
     OpenGLVersionCheck opengl_version_check;
-    bool load_mesa =
+    bool load_mesa = !mcp_bridge && (
         // Forced from the command line.
         force_mesa ||
         // Try to load the default OpenGL driver and test its context version.
-        ! opengl_version_check.load_opengl_dll() || ! opengl_version_check.is_version_greater_or_equal_to(2, 0);
+        ! opengl_version_check.load_opengl_dll() || ! opengl_version_check.is_version_greater_or_equal_to(2, 0));
 #endif /* SLIC3R_GUI */
 
     wchar_t path_to_exe[MAX_PATH + 1] = { 0 };

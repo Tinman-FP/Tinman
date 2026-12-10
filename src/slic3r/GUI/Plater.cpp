@@ -8192,6 +8192,8 @@ struct Plater::priv
     bool m_ignore_event{false};
     bool m_slice_all{false};
     bool m_is_slicing {false};
+    // The last slicing error's text, for assistant control; cleared when slicing starts.
+    std::string last_slicing_error;
     // Missing-plugin set signatures (sorted full refs joined by '\n'), one per notification. They
     // gate plugin-load re-validation and avoid needlessly recreating the notification when the set
     // is unchanged. Whether missing plugins block slicing is derived directly from PluginResolver
@@ -14532,6 +14534,7 @@ void Plater::priv::on_export_finished(wxCommandEvent& evt)
 void Plater::priv::on_slicing_began()
 {
     clear_warnings();
+    last_slicing_error.clear();
     notification_manager->close_notification_of_type(NotificationType::SignDetected);
     notification_manager->close_notification_of_type(NotificationType::ExportFinished);
     bool is_first_plate = m_cur_slice_plate == 0;
@@ -14643,6 +14646,7 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
     if (evt.error()) {
         auto message = evt.format_error_message();
         lifecycle_error_msg = message.first;
+        last_slicing_error  = message.first;
         if (evt.critical_error()) {
             if (q->m_tracking_popup_menu) {
                 // We don't want to pop-up a message box when tracking a pop-up menu.
@@ -17619,14 +17623,14 @@ void Plater::load_project(wxString const& filename2,
 }
 
 // BBS: save logic
-int Plater::save_project(bool saveAs)
+int Plater::save_project(bool saveAs, const wxString& path)
 {
     //if (up_to_date(false, false)) // should we always save
     //    return;
-    auto filename = get_project_filename(".3mf");
+    auto filename = path.empty() ? get_project_filename(".3mf") : path;
     if (!saveAs && filename.IsEmpty())
         saveAs = true;
-    if (saveAs)
+    if (saveAs && path.empty())
         filename = p->get_export_file(FT_3MF);
     if (filename.empty())
         return wxID_NO;
@@ -20916,7 +20920,7 @@ void Plater::apply_cut_object_to_model(size_t obj_idx, const ModelObjectPtrs& ne
     // w.wait_for_idle();
 }
 
-void Plater::export_gcode(bool prefer_removable)
+void Plater::export_gcode(bool prefer_removable, const fs::path& output_to)
 {
     if (p->model.objects.empty())
         return;
@@ -20962,7 +20966,9 @@ void Plater::export_gcode(bool prefer_removable)
     }
 
     fs::path output_path;
-    {
+    if (!output_to.empty()) {
+        output_path = output_to; // Named by assistant control, so there is nothing to ask
+    } else {
         std::string ext = default_output_file.extension().string();
         wxFileDialog dlg(this, (printer_technology() == ptFFF) ? _L("Save G-code file as:") : _L("Save SLA file as:"),
             start_dir,
@@ -25164,6 +25170,11 @@ void Plater::set_bed_position(Vec2d& pos)
 bool Plater::is_background_process_slicing() const
 {
     return p->m_is_slicing;
+}
+
+const std::string& Plater::last_slicing_error() const
+{
+    return p->last_slicing_error;
 }
 
 //BBS: update slicing context

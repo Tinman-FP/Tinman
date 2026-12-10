@@ -1,0 +1,803 @@
+#include "McpTools.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/filesystem/operations.hpp>
+
+#include <wx/app.h>
+#include <wx/event.h>
+#include <wx/timer.h>
+
+#include "ActionRegistry.hpp"
+#include "BackgroundSlicingProcess.hpp"
+#include "GCodeViewer.hpp"
+#include "GLCanvas3D.hpp"
+#include "GUI.hpp"
+#include "GUI_App.hpp"
+#include "GUI_ObjectList.hpp"
+#include "I18N.hpp"
+#include "IMSlider.hpp"
+#include "Jobs/Job.hpp"
+#include "Jobs/Worker.hpp"
+#include "MainFrame.hpp"
+#include "McpControlServer.hpp"
+#include "NativeCommands.hpp"
+#include "NotificationManager.hpp"
+#include "PartPlate.hpp"
+#include "Plater.hpp"
+#include "PresetComboBoxes.hpp"
+#include "Tab.hpp"
+#include "TinManBuildInfo.hpp"
+
+#include "libslic3r/Format/ProjectStrategy.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Point.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintBase.hpp"
+#include "libslic3r/Utils.hpp"
+#include "libslic3r/calib.hpp"
+#include "libslic3r/libslic3r.h"
+
+namespace Slic3r::GUI {
+
+using json   = nlohmann::json;
+namespace fs = boost::filesystem;
+using Clock  = std::chrono::steady_clock;
+
+namespace {
+
+Plater& plater()
+{
+    Plater* plater = wxGetApp().plater();
+    if (plater == nullptr || wxGetApp().is_closing() || wxGetApp().mainframe == nullptr)
+        throw McpError("Tinman's main window is not ready.");
+    return *plater;
+}
+
+PresetBundle& bundle() { return *wxGetApp().preset_bundle; }
+
+Preset::Type preset_type(const json& args)
+{
+    const std::string type = args.value("type", "");
+    if (type == "printer")
+        return Preset::TYPE_PRINTER;
+    if (type == "process")
+        return Preset::TYPE_PRINT;
+    if (type == "filament")
+        return Preset::TYPE_FILAMENT;
+    throw McpError("`type` is printer, process or filament.");
+}
+
+PresetCollection& collection(Preset::Type type)
+{
+    switch (type) {
+    case Preset::TYPE_PRINTER: return bundle().printers;
+    case Preset::TYPE_PRINT: return bundle().prints;
+    default: return bundle().filaments;
+    }
+}
+
+// 1-based filament slot from the arguments, checked against the printer's filament count.
+int filament_slot(const json& args)
+{
+    const int slot  = args.value("slot", 1);
+    const int count = static_cast<int>(bundle().filament_presets.size());
+    if (slot < 1 || slot > count)
+        throw McpError("Filament slot " + std::to_string(slot) + " does not exist; this printer has " + std::to_string(count) + ".");
+    return slot;
+}
+
+Tab& tab_for(Preset::Type type)
+{
+    Tab* tab = wxGetApp().get_tab(type);
+    if (tab == nullptr)
+        throw McpError("That settings tab is not available.");
+    return *tab;
+}
+
+// The dropdown the user picks this preset from: the sidebar's printer and filament dropdowns and
+// the process tab's dropdown.
+PresetComboBox& dropdown(Preset::Type type, int slot)
+{
+    PresetComboBox* combo = nullptr;
+    if (type == Preset::TYPE_PRINTER)
+        combo = plater().sidebar().printer_combox();
+    else if (type == Preset::TYPE_PRINT)
+        combo = tab_for(type).get_combo_box();
+    else if (auto& combos = plater().sidebar().combos_filament(); slot - 1 < static_cast<int>(combos.size()))
+        combo = combos[slot - 1];
+    if (combo == nullptr)
+        throw McpError("That dropdown is not available.");
+    return *combo;
+}
+
+bool is_heading(PresetComboBox& combo, int item)
+{
+    const auto marker = reinterpret_cast<std::size_t>(combo.GetClientData(item));
+    return marker >= PresetComboBox::LABEL_ITEM_DISABLED && marker < PresetComboBox::LABEL_ITEM_MAX;
+}
+
+std::string item_label(PresetComboBox& combo, int item) { return Preset::remove_suffix_modified(into_u8(combo.GetString(item))); }
+
+std::string item_preset(PresetComboBox& combo, int item)
+{
+    const std::string alias = Preset::remove_suffix_modified(into_u8(combo.GetItemAlias(item)));
+    return alias.empty() ? item_label(combo, item) : alias;
+}
+
+// The preset whose settings a type and slot refer to, with its unsaved edits if the tab edits it.
+const Preset& settings_preset(Preset::Type type, int slot)
+{
+    PresetCollection& presets = collection(type);
+    if (type != Preset::TYPE_FILAMENT)
+        return presets.get_edited_preset();
+    const std::string& name = bundle().filament_presets[slot - 1];
+    if (presets.get_edited_preset().name == name)
+        return presets.get_edited_preset();
+    const Preset* preset = presets.find_preset(name);
+    if (preset == nullptr)
+        throw McpError("Filament slot " + std::to_string(slot) + " has no preset.");
+    return *preset;
+}
+
+// Makes the filament tab edit the slot's preset, as clicking the slot's edit button does.
+void edit_filament_slot(int slot)
+{
+    Tab&               tab  = tab_for(Preset::TYPE_FILAMENT);
+    const std::string& name = bundle().filament_presets[slot - 1];
+    if (bundle().filaments.get_edited_preset().name != name && !tab.select_preset(name))
+        throw McpError("Switching the filament tab to \"" + name + "\" was cancelled.");
+    if (TabPresetComboBox* combo = tab.get_combo_box())
+        combo->set_filament_idx(slot - 1);
+}
+
+bool any_preset_dirty()
+{
+    for (Tab* tab : wxGetApp().tabs_list)
+        if (tab != nullptr && tab->current_preset_is_dirty())
+            return true;
+    return false;
+}
+
+bool project_unsaved() { return !plater().up_to_date(false, false); }
+
+// Drops unsaved project and preset changes, which the user would otherwise be asked about.
+void discard_changes()
+{
+    bool reload = false;
+    for (Tab* tab : wxGetApp().tabs_list) {
+        if (tab != nullptr && tab->current_preset_is_dirty()) {
+            tab->get_presets()->discard_current_changes();
+            reload = true;
+        }
+    }
+    if (reload)
+        wxGetApp().load_current_presets(false);
+    plater().up_to_date(true, false);
+    plater().up_to_date(true, true);
+}
+
+std::string format_seconds(double seconds) { return short_time(get_time_dhms(static_cast<float>(seconds))); }
+
+json preset_state(Preset::Type type)
+{
+    PresetCollection& presets = collection(type);
+    json              state   = {{"name", presets.get_edited_preset().name}, {"unsaved_edits", presets.current_is_dirty()}};
+    return state;
+}
+
+json plate_summary(PartPlate& plate, int index)
+{
+    return json{{"plate", index + 1},
+                {"name", plate.get_plate_name()},
+                {"objects", plate.get_objects_on_this_plate().size()},
+                {"sliced", plate.is_slice_result_valid()}};
+}
+
+// What the user sees after slicing a plate: time, filament, and the warnings and errors.
+json plate_result(PartPlate& plate, int index)
+{
+    json result = plate_summary(plate, index);
+    if (plate.is_slice_result_valid()) {
+        if (const GCodeProcessorResult* gcode = plate.get_slice_result()) {
+            const auto& stats = gcode->print_statistics;
+            const double time = stats.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+            result["print_time_s"] = std::lround(time);
+            result["print_time"]   = format_seconds(time);
+            json   filament        = json::array();
+            double total_g         = 0.;
+            for (const auto& [extruder, volume] : stats.total_volumes_per_extruder) {
+                const double diameter = extruder < gcode->filament_diameters.size() ? gcode->filament_diameters[extruder] : 1.75;
+                const double density  = extruder < gcode->filament_densities.size() ? gcode->filament_densities[extruder] : 1.24;
+                const double grams    = volume * density / 1000.;
+                total_g += grams;
+                filament.push_back({{"slot", extruder + 1},
+                                    {"length_m", std::round(volume / (PI * diameter * diameter / 4.) / 10.) / 100.},
+                                    {"weight_g", std::round(grams * 100.) / 100.}});
+            }
+            result["filament"]       = filament;
+            result["total_weight_g"] = std::round(total_g * 100.) / 100.;
+            json processor_warnings  = json::array();
+            for (GCodeProcessorResult::SliceWarning warning : gcode->warnings) // A copy: the wording call takes non-const
+                if (const std::string text = into_u8(Plater::get_slice_warning_string(warning)); !text.empty())
+                    processor_warnings.push_back(text);
+            if (!processor_warnings.empty())
+                result["gcode_warnings"] = processor_warnings;
+        }
+    }
+
+    json warnings = json::array();
+    if (const Print* print = plate.fff_print()) {
+        auto add = [&warnings](const PrintStateBase::StateWithWarnings& state, const std::string& object) {
+            for (const PrintStateBase::Warning& warning : state.warnings) {
+                if (!warning.current)
+                    continue;
+                json entry = {{"level", warning.level == PrintStateBase::WarningLevel::CRITICAL ? "critical" : "warning"},
+                              {"message", warning.message}};
+                if (!object.empty())
+                    entry["object"] = object;
+                warnings.push_back(entry);
+            }
+        };
+        for (int step = 0; step < psCount; ++step)
+            add(print->step_state_with_warnings(static_cast<PrintStep>(step)), {});
+        size_t layers = 0;
+        for (const PrintObject* object : print->objects()) {
+            layers = std::max(layers, object->layer_count());
+            for (int step = 0; step < posCount; ++step)
+                add(object->step_state_with_warnings(static_cast<PrintObjectStep>(step)), object->model_object()->name);
+        }
+        if (layers > 0 && plate.is_slice_result_valid())
+            result["layers"] = layers;
+    }
+    result["warnings"] = warnings;
+    return result;
+}
+
+// The reason the current plate cannot slice, as the notification shows it, or empty.
+std::string validation_error()
+{
+    try {
+        StringObjectException error = plater().background_process().validate();
+        return error.string;
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+std::vector<int> plates_with_objects(bool all_plates)
+{
+    PartPlateList&   plates = plater().get_partplate_list();
+    std::vector<int> indices;
+    if (!all_plates) {
+        indices.push_back(plates.get_curr_plate_index());
+        return indices;
+    }
+    for (int i = 0; i < plates.get_plate_count(); ++i)
+        if (!plates.get_plate(i)->empty())
+            indices.push_back(i);
+    return indices;
+}
+
+// ---- Tools ----
+
+McpToolOutcome status(const json&)
+{
+    Plater&        p      = plater();
+    PartPlateList& plates = p.get_partplate_list();
+    json           result;
+    result["app"] = {{"version", GUI_App::format_display_version()}, {"build", GIT_COMMIT_HASH}, {"data_dir", data_dir()}};
+    result["project"] = {{"name", into_u8(p.get_project_name())},
+                         {"file", into_u8(p.get_project_filename(".3mf"))},
+                         {"unsaved_changes", project_unsaved()}};
+    json printer = preset_state(Preset::TYPE_PRINTER);
+    if (bundle().physical_printers.has_selection())
+        printer["physical_printer"] = bundle().physical_printers.get_selected_full_printer_name();
+    json filaments = json::array();
+    for (size_t i = 0; i < bundle().filament_presets.size(); ++i) {
+        const Preset& preset = settings_preset(Preset::TYPE_FILAMENT, static_cast<int>(i) + 1);
+        filaments.push_back({{"slot", i + 1}, {"name", preset.name}, {"unsaved_edits", preset.is_dirty}});
+    }
+    result["presets"] = {{"printer", printer}, {"process", preset_state(Preset::TYPE_PRINT)}, {"filaments", filaments}};
+    json plate_list   = json::array();
+    for (int i = 0; i < plates.get_plate_count(); ++i)
+        plate_list.push_back(plate_summary(*plates.get_plate(i), i));
+    result["plates"]        = plate_list;
+    result["current_plate"] = plates.get_curr_plate_index() + 1;
+    result["objects"]       = p.model().objects.size();
+    result["view"]          = p.is_preview_shown() ? "preview" : p.is_view3D_shown() ? "prepare" : "other";
+    result["slicing"]       = p.is_background_process_slicing();
+    return {result};
+}
+
+McpToolOutcome list_presets(const json& args)
+{
+    const Preset::Type type  = preset_type(args);
+    const int          slot  = type == Preset::TYPE_FILAMENT ? filament_slot(args) : 0;
+    PresetComboBox&    combo = dropdown(type, slot);
+    json               entries = json::array();
+    for (int item = 0; item < static_cast<int>(combo.GetCount()); ++item) {
+        if (is_heading(combo, item))
+            continue;
+        json entry = {{"name", item_label(combo, item)}};
+        if (const std::string preset = item_preset(combo, item); preset != entry["name"])
+            entry["preset"] = preset;
+        if (reinterpret_cast<std::size_t>(combo.GetClientData(item)) == PresetComboBox::LABEL_ITEM_PHYSICAL_PRINTER)
+            entry["physical_printer"] = true;
+        if (item == combo.GetSelection())
+            entry["selected"] = true;
+        entries.push_back(entry);
+    }
+    json result = {{"type", args["type"]}, {"entries", entries}};
+    if (slot > 0)
+        result["slot"] = slot;
+    return {result};
+}
+
+McpToolOutcome select_preset(const json& args)
+{
+    const Preset::Type type  = preset_type(args);
+    const int          slot  = type == Preset::TYPE_FILAMENT ? filament_slot(args) : 0;
+    const std::string  want  = Preset::remove_suffix_modified(args.value("name", ""));
+    PresetComboBox&    combo = dropdown(type, slot);
+    int                found = -1;
+    for (int item = 0; item < static_cast<int>(combo.GetCount()); ++item) {
+        if (is_heading(combo, item) || (item_label(combo, item) != want && item_preset(combo, item) != want))
+            continue;
+        if (found >= 0)
+            throw McpError("\"" + want + "\" names more than one entry; use the `preset` name list_presets shows.");
+        found = item;
+    }
+    if (found < 0)
+        throw McpError("The dropdown has no entry \"" + want + "\". See list_presets.");
+
+    // What the dropdown does when the user picks an entry.
+    combo.SetSelection(found);
+    wxCommandEvent event(wxEVT_COMBOBOX, combo.GetId());
+    event.SetInt(found);
+    event.SetEventObject(&combo);
+    combo.GetEventHandler()->ProcessEvent(event);
+
+    json result = {{"type", args["type"]}};
+    if (type == Preset::TYPE_FILAMENT) {
+        result["slot"]   = slot;
+        result["preset"] = bundle().filament_presets[slot - 1];
+    } else {
+        result["preset"] = collection(type).get_edited_preset().name;
+    }
+    if (type == Preset::TYPE_PRINTER && bundle().physical_printers.has_selection())
+        result["physical_printer"] = bundle().physical_printers.get_selected_full_printer_name();
+    return {result};
+}
+
+McpToolOutcome get_settings(const json& args)
+{
+    const Preset::Type type   = preset_type(args);
+    const int          slot   = type == Preset::TYPE_FILAMENT ? filament_slot(args) : 0;
+    const Preset&      preset = settings_preset(type, slot);
+    json               result = {{"type", args["type"]}, {"preset", preset.name}};
+    json               values = json::object();
+    std::vector<std::string> keys = args.value("keys", std::vector<std::string>());
+    if (keys.empty()) {
+        if (&preset == &collection(type).get_edited_preset())
+            keys = collection(type).current_dirty_options();
+        result["note"] = "Settings with unsaved edits.";
+    }
+    for (const std::string& key : keys) {
+        if (!preset.config.has(key))
+            throw McpError("The " + args.value("type", "") + " preset has no setting \"" + key + "\".");
+        values[key] = preset.config.opt_serialize(key);
+    }
+    result["values"] = values;
+    return {result};
+}
+
+McpToolOutcome change_settings(const json& args)
+{
+    const Preset::Type type = preset_type(args);
+    if (type == Preset::TYPE_FILAMENT)
+        edit_filament_slot(filament_slot(args));
+    std::vector<std::pair<std::string, std::string>> values;
+    const json values_arg = args.value("values", json::object()); // Kept alive for the loop
+    for (const auto& [key, value] : values_arg.items())
+        values.emplace_back(key, value.is_string() ? value.get<std::string>() : value.dump());
+    if (values.empty())
+        throw McpError("Give the settings to change in `values`.");
+    try {
+        tab_for(type).apply_preset_config_values(values);
+    } catch (const std::invalid_argument& e) {
+        throw McpError(std::string("Nothing changed: ") + e.what());
+    }
+    PresetCollection& presets = collection(type);
+    return {json{{"type", args["type"]},
+                 {"preset", presets.get_edited_preset().name},
+                 {"unsaved_edits", presets.current_dirty_options()}}};
+}
+
+McpToolOutcome save_preset(const json& args)
+{
+    const Preset::Type type = preset_type(args);
+    const std::string  name = args.value("name", "");
+    if (name.empty())
+        throw McpError("Give the preset a `name`.");
+    if (type == Preset::TYPE_FILAMENT)
+        edit_filament_slot(filament_slot(args));
+    // The save dialog's own name checks run, without showing it.
+    if (!tab_for(type).save_preset("", false, false, true, name))
+        throw McpError("Tinman did not save the preset.");
+    return {json{{"type", args["type"]}, {"saved", collection(type).get_edited_preset().name}}};
+}
+
+McpToolOutcome open(const json& args)
+{
+    const std::string path = args.value("path", "");
+    if (path.empty() || !fs::exists(fs::path(path)))
+        throw McpError("No file at \"" + path + "\".");
+    const bool        is_3mf = boost::algorithm::iends_with(path, ".3mf");
+    const std::string as     = args.value("as", is_3mf ? "project" : "model");
+    Plater&           p      = plater();
+    if (args.value("discard_changes", false))
+        discard_changes();
+    if (as == "project") {
+        if (!is_3mf)
+            throw McpError("Only a .3mf opens as a project.");
+        p.load_project(from_u8(path), "<loadall>");
+    } else if (as == "model") {
+        // File > Import's path: an undo step, and an Untitled project takes the model's name.
+        if (!p.add_model(false, path))
+            throw McpError("Tinman loaded nothing from \"" + path + "\".");
+    } else {
+        throw McpError("`as` is project or model.");
+    }
+    return {json{{"opened", path},
+                 {"as", as},
+                 {"project", into_u8(p.get_project_name())},
+                 {"objects", p.model().objects.size()},
+                 {"plates", p.get_partplate_list().get_plate_count()}}};
+}
+
+McpToolOutcome new_project(const json& args)
+{
+    const bool discard = args.value("discard_changes", false);
+    if (discard)
+        discard_changes();
+    if (plater().new_project(discard) == wxID_CANCEL)
+        throw McpError("Starting a new project was cancelled.");
+    return {json{{"objects", 0}}};
+}
+
+McpToolOutcome save_project(const json& args)
+{
+    Plater&           p    = plater();
+    const std::string path = args.value("path", "");
+    if (path.empty() && p.get_project_filename(".3mf").IsEmpty())
+        throw McpError("The project has no file yet; give a `path` ending in .3mf.");
+    if (!path.empty() && !boost::algorithm::iends_with(path, ".3mf"))
+        throw McpError("A project `path` ends in .3mf.");
+    if (p.save_project(false, from_u8(path)) != wxID_YES)
+        throw McpError("Tinman did not save the project.");
+    return {json{{"saved", into_u8(p.get_project_filename(".3mf"))}}};
+}
+
+json object_list()
+{
+    Plater&        p       = plater();
+    PartPlateList& plates  = p.get_partplate_list();
+    json           objects = json::array();
+    for (size_t i = 0; i < p.model().objects.size(); ++i) {
+        const ModelObject* object = p.model().objects[i];
+        const Vec3d        size   = object->instance_bounding_box(0).size();
+        const auto&        config = object->config.get();
+        const int          slot   = config.has("extruder") ? config.opt_int("extruder") : 0;
+        const int          plate  = plates.find_instance(static_cast<int>(i), 0);
+        json               entry  = {{"object", i + 1},
+                                     {"name", object->name},
+                                     {"plate", plate >= 0 ? json(plate + 1) : json()},
+                                     {"filament_slot", std::max(slot, 1)},
+                                     {"size_mm", {std::round(size.x() * 100.) / 100., std::round(size.y() * 100.) / 100., std::round(size.z() * 100.) / 100.}},
+                                     {"instances", object->instances.size()}};
+        if (plate < 0)
+            entry["off_plate"] = true; // Outside every plate, so it is not sliced
+        objects.push_back(entry);
+    }
+    return objects;
+}
+
+McpToolOutcome list_objects(const json&) { return {json{{"objects", object_list()}}}; }
+
+McpToolOutcome set_object_filament(const json& args)
+{
+    Plater&                     p    = plater();
+    const int                   slot = args.value("slot", 0);
+    std::vector<ObjectVolumeID> ids;
+    for (int number : args.value("objects", std::vector<int>())) {
+        if (number < 1 || number > static_cast<int>(p.model().objects.size()))
+            throw McpError("There is no object " + std::to_string(number) + "; see list_objects.");
+        ids.push_back({p.model().objects[number - 1], nullptr});
+    }
+    if (ids.empty())
+        throw McpError("Name the `objects`.");
+    if (slot < 1 || slot > static_cast<int>(bundle().filament_presets.size()))
+        throw McpError("Filament slot " + std::to_string(slot) + " does not exist.");
+    ObjectList* list = wxGetApp().obj_list();
+    list->select_items(ids);
+    list->set_extruder_for_selected_items(slot);
+    return {json{{"objects", args["objects"]}, {"slot", slot}}};
+}
+
+McpToolOutcome arrange(const json& args)
+{
+    Plater& p = plater();
+    if (!p.get_ui_job_worker().is_idle())
+        throw McpError("Tinman is busy with another job; try again shortly.");
+    p.set_prepare_state(args.value("all_plates", false) ? Job::PREPARE_STATE_DEFAULT : Job::PREPARE_STATE_MENU);
+    p.arrange();
+    McpToolOutcome outcome;
+    outcome.timeout = std::chrono::seconds(300);
+    outcome.poll    = []() -> std::optional<json> {
+        if (!plater().get_ui_job_worker().is_idle())
+            return std::nullopt;
+        // Arranging can renumber objects, and moves objects whose filaments need another bed temperature to their
+        // own plate, or off the plate when only the current plate is arranged.
+        return json{{"arranged", true}, {"plates", plater().get_partplate_list().get_plate_count()}, {"objects", object_list()}};
+    };
+    return outcome;
+}
+
+McpToolOutcome slice(const json& args)
+{
+    Plater& p = plater();
+    if (p.model().objects.empty())
+        throw McpError("There is nothing to slice.");
+    const bool all_plates = args.value("all_plates", false);
+    wxGetApp().mainframe->slice(all_plates); // The Slice button
+
+    McpToolOutcome outcome;
+    outcome.timeout = std::chrono::seconds(std::max(10, args.value("timeout_s", 900)));
+    outcome.poll    = [all_plates, started = Clock::now()]() -> std::optional<json> {
+        Plater& p = plater();
+        if (p.is_background_process_slicing())
+            return std::nullopt;
+        const std::vector<int> indices = plates_with_objects(all_plates);
+        PartPlateList&         plates  = p.get_partplate_list();
+        const bool             done    = std::all_of(indices.begin(), indices.end(),
+                                                     [&plates](int i) { return plates.get_plate(i)->is_slice_result_valid(); });
+        // A slice that cannot start (an invalid setup) never sets the slicing flag.
+        if (!done && Clock::now() - started < std::chrono::milliseconds(1500))
+            return std::nullopt;
+        json results = json::array();
+        for (int i : indices)
+            results.push_back(plate_result(*plates.get_plate(i), i));
+        json result = {{"sliced", done}, {"plates", results}};
+        if (!done) {
+            std::string error = p.last_slicing_error();
+            if (error.empty())
+                error = validation_error();
+            result["error"] = error.empty() ? "Tinman did not slice; see the window for the reason." : error;
+        }
+        return result;
+    };
+    return outcome;
+}
+
+McpToolOutcome show(const json& args)
+{
+    Plater&           p    = plater();
+    MainFrame&        main = *wxGetApp().mainframe;
+    const std::string view = args.value("view", "");
+    if (args.contains("plate")) {
+        const int plate = args["plate"].get<int>();
+        if (plate < 1 || plate > p.get_partplate_list().get_plate_count())
+            throw McpError("There is no plate " + std::to_string(plate) + ".");
+        p.select_plate(plate - 1);
+    }
+    if (view == "prepare") {
+        main.select_tab(wxString(TAB_ID_PREPARE));
+        return {json{{"view", view}, {"plate", p.get_partplate_list().get_curr_plate_index() + 1}}};
+    }
+    if (view != "preview")
+        throw McpError("`view` is prepare or preview.");
+    main.select_tab(wxString(TAB_ID_PREVIEW));
+
+    // The preview loads after the tab switch is processed, so the layer is set when it is there.
+    const int      layer = args.value("layer", 0);
+    McpToolOutcome outcome;
+    outcome.timeout = std::chrono::seconds(30);
+    outcome.poll    = [layer, started = Clock::now()]() -> std::optional<json> {
+        Plater& p = plater();
+        json    result = {{"view", "preview"}, {"plate", p.get_partplate_list().get_curr_plate_index() + 1}};
+        GLCanvas3D* canvas = p.get_preview_canvas3D();
+        IMSlider*   slider = canvas != nullptr ? canvas->get_gcode_viewer().get_layers_slider() : nullptr;
+        const bool  loaded = p.is_preview_shown() && slider != nullptr && slider->GetMaxValue() > 0;
+        if (!loaded) {
+            if (Clock::now() - started < std::chrono::seconds(5))
+                return std::nullopt;
+            result["note"] = "The plate has no sliced preview yet; slice it first.";
+            return result;
+        }
+        result["layers"] = slider->GetMaxValue() + 1;
+        if (layer > 0) {
+            canvas->get_gcode_viewer().show_layer(std::min(layer, slider->GetMaxValue() + 1) - 1);
+            canvas->set_as_dirty();
+            canvas->request_extra_frame();
+            result["layer"] = std::min(layer, slider->GetMaxValue() + 1);
+        }
+        return result;
+    };
+    return outcome;
+}
+
+McpToolOutcome export_sliced(const json& args)
+{
+    Plater&           p          = plater();
+    const std::string path       = args.value("path", "");
+    const bool        all_plates = args.value("all_plates", false);
+    if (path.empty() || !fs::path(path).is_absolute())
+        throw McpError("Give an absolute `path`.");
+    PartPlateList&         plates  = p.get_partplate_list();
+    const std::vector<int> indices = plates_with_objects(all_plates);
+    for (int i : indices)
+        if (!plates.get_plate(i)->is_slice_result_valid())
+            throw McpError("Plate " + std::to_string(i + 1) + " is not sliced; slice first.");
+
+    if (boost::algorithm::iends_with(path, ".gcode.3mf")) {
+        SaveStrategy strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel;
+        if (wxGetApp().app_config->get_bool("export_statistics"))
+            strategy = strategy | SaveStrategy::WithStatistics;
+        if (p.export_3mf(fs::path(path), strategy, all_plates ? PLATE_ALL_IDX : plates.get_curr_plate_index()) < 0)
+            throw McpError("Tinman could not write \"" + path + "\".");
+        return {json{{"exported", path}, {"bytes", fs::file_size(fs::path(path))}}};
+    }
+    if (!boost::algorithm::iends_with(path, ".gcode"))
+        throw McpError("The `path` ends in .gcode or .gcode.3mf.");
+    if (all_plates)
+        throw McpError("G-code is exported one plate at a time; select the plate with `show`.");
+
+    boost::system::error_code ignored;
+    fs::remove(fs::path(path), ignored); // So a finished export is the new file
+    p.export_gcode(false, fs::path(path));
+    McpToolOutcome outcome;
+    outcome.timeout = std::chrono::seconds(300);
+    outcome.poll    = [path]() -> std::optional<json> {
+        // The export stays scheduled until Tinman has finished with it, written or not.
+        const BackgroundSlicingProcess& process = plater().background_process();
+        if (process.running() || process.is_export_scheduled())
+            return std::nullopt;
+        boost::system::error_code ec;
+        if (!fs::exists(fs::path(path), ec))
+            throw McpError("The export did not write \"" + path + "\"; see the window for the reason.");
+        return json{{"exported", path}, {"bytes", fs::file_size(fs::path(path), ec)}};
+    };
+    return outcome;
+}
+
+McpToolOutcome calibrate(const json& args)
+{
+    static const std::map<std::string, std::string> speed_dial = {
+        {"temperature", "calib_temperature"},
+        {"max_flowrate", "calib_max_volumetric"},
+        {"pressure_advance", "calib_pressure_advance"},
+        {"flow_ratio", "calib_flow_ratio"},
+        {"retraction", "calib_retraction"},
+        {"cornering", "calib_cornering"},
+        {"input_shaping_frequency", "calib_input_shaping_freq"},
+        {"input_shaping_damping", "calib_input_shaping_damp"},
+        {"vfa", "calib_vfa"},
+    };
+    static const std::map<std::string, std::pair<TuningGuideTest, const char*>> guide = {
+        {"guide_benchy", {TuningGuideTest::Benchy, "3DBenchy"}},
+        {"guide_first_layer", {TuningGuideTest::FirstLayer, "First layer"}},
+        {"guide_full_bed_first_layer", {TuningGuideTest::FullBedFirstLayer, "Full-bed first layer"}},
+        {"guide_bond_check", {TuningGuideTest::BondCheck, "Bond check"}},
+        {"guide_cooling", {TuningGuideTest::Cooling, "Cooling and bridges"}},
+        {"guide_dimensional", {TuningGuideTest::Dimensional, "Dimensional accuracy"}},
+        {"guide_seams", {TuningGuideTest::Seams, "Seams"}},
+        {"guide_top_surface", {TuningGuideTest::TopSurface, "Top surface A/B"}},
+        {"guide_val01", {TuningGuideTest::VAL01, "VAL01 v2"}},
+    };
+    const std::string test = args.value("test", "");
+    Plater&           p    = plater();
+    if (auto it = speed_dial.find(test); it != speed_dial.end()) {
+        // The Calibration menu's path; the test's dialog comes back to the assistant.
+        const AppActionRunResult run = NativeCommands::run(it->second);
+        if (run.level == AppActionRunResult::Level::Error || run.level == AppActionRunResult::Level::Busy)
+            throw McpError(into_u8(run.message));
+    } else if (auto guide_test = guide.find(test); guide_test != guide.end()) {
+        p.add_tuning_guide_test(guide_test->second.first, _L(guide_test->second.second));
+    } else {
+        throw McpError("Unknown test \"" + test + "\".");
+    }
+    return {json{{"test", test}, {"project", into_u8(p.get_project_name())}, {"objects", p.model().objects.size()}}};
+}
+
+McpToolOutcome list_commands(const json&)
+{
+    json commands = json::array();
+    for (const NativeCommand& command : NativeCommands::catalog()) {
+        json entry = {{"command", command.key}, {"title", command.title}, {"group", command.group}};
+        if (!command.input.empty())
+            entry["param"] = command.input;
+        commands.push_back(entry);
+    }
+    return {json{{"commands", commands}}};
+}
+
+McpToolOutcome run_command(const json& args)
+{
+    const std::string key      = args.value("command", "");
+    const auto&       catalog  = NativeCommands::catalog();
+    if (std::none_of(catalog.begin(), catalog.end(), [&key](const NativeCommand& c) { return c.key == key; }))
+        throw McpError("Unknown command \"" + key + "\"; see list_commands.");
+    plater();
+    const AppActionRunResult run = NativeCommands::run(key, args.value("param", ""));
+    static const char* const levels[] = {"success", "info", "error", "busy"};
+    json result = {{"command", key}, {"result", levels[static_cast<int>(run.level)]}};
+    if (!run.message.empty())
+        result["message"] = into_u8(run.message);
+    if (run.level == AppActionRunResult::Level::Error)
+        throw McpError(into_u8(run.message));
+    return {result};
+}
+
+McpToolOutcome quit(const json& args)
+{
+    if (!args.value("discard_changes", false) && (project_unsaved() || any_preset_dirty()))
+        throw McpError("The project or a preset has unsaved changes. Save them, or pass discard_changes: true.");
+    // Closed after this reply is sent: Close(true) skips every question.
+    auto* timer = new wxTimer();
+    timer->Bind(wxEVT_TIMER, [timer](wxTimerEvent&) {
+        wxTheApp->CallAfter([timer] { delete timer; });
+        if (MainFrame* main = wxGetApp().mainframe)
+            main->Close(true);
+    });
+    timer->StartOnce(500);
+    return {json{{"quitting", true}}};
+}
+
+} // namespace
+
+std::map<std::string, McpToolHandler> mcp_tool_handlers()
+{
+    return {{"status", status},
+            {"list_presets", list_presets},
+            {"select_preset", select_preset},
+            {"get_settings", get_settings},
+            {"change_settings", change_settings},
+            {"save_preset", save_preset},
+            {"open", open},
+            {"new_project", new_project},
+            {"save_project", save_project},
+            {"list_objects", list_objects},
+            {"set_object_filament", set_object_filament},
+            {"arrange", arrange},
+            {"slice", slice},
+            {"show", show},
+            {"export", export_sliced},
+            {"calibrate", calibrate},
+            {"list_commands", list_commands},
+            {"run_command", run_command},
+            {"quit", quit}};
+}
+
+void mcp_announce_control()
+{
+    if (NotificationManager* notifications = wxGetApp().notification_manager())
+        notifications->push_notification(_u8L("An AI assistant is controlling Tinman. Turn this off in Preferences."));
+}
+
+} // namespace Slic3r::GUI

@@ -2601,32 +2601,7 @@ wxBoxSizer* MainFrame::create_side_tools()
         });
 #endif
 
-    m_slice_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
-        {
-
-            //this->m_plater->select_view_3D("Preview");
-            m_plater->exit_gizmo();
-            m_plater->update(true, true);
-
-            bool slice = true;
-
-            auto curr_plate = m_plater->get_partplate_list().get_curr_plate();
-            #ifdef __linux__
-                PresetBundle* preset = wxGetApp().preset_bundle;
-                bool force_show_fila_group_dlg        = (preset && preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
-                slice = try_pop_up_before_slice(m_slice_select == eSliceAll, m_plater, curr_plate, force_show_fila_group_dlg);
-            #else
-                slice = try_pop_up_before_slice(m_slice_select == eSliceAll, m_plater, curr_plate, false);
-            #endif
-
-            if (slice) {
-                if (m_slice_select == eSliceAll)
-                    wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_ALL));
-                else
-                    wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_PLATE));
-                this->m_tabpanel->SelectPageByName(TAB_ID_PREVIEW);
-            }
-        });
+    m_slice_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event) { slice(m_slice_select == eSliceAll); });
 
     m_print_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
         {
@@ -5215,6 +5190,33 @@ void MainFrame::technology_changed()
 // the Calibration menu handlers and the Speed Dial native commands both call it. Most wizards are
 // cached members reused across launches; cornering/input-shaping build a fresh transient dialog.
 // Call while the Prepare (3D) panel is shown.
+// The Slice button, for the current plate or for all plates.
+void MainFrame::slice(bool all_plates)
+{
+    //this->m_plater->select_view_3D("Preview");
+    m_plater->exit_gizmo();
+    m_plater->update(true, true);
+
+    bool proceed = true;
+
+    auto curr_plate = m_plater->get_partplate_list().get_curr_plate();
+    #ifdef __linux__
+        PresetBundle* preset = wxGetApp().preset_bundle;
+        bool force_show_fila_group_dlg        = (preset && preset->is_bbl_vendor() && preset->get_printer_extruder_count() == 2);
+        proceed = try_pop_up_before_slice(all_plates, m_plater, curr_plate, force_show_fila_group_dlg);
+    #else
+        proceed = try_pop_up_before_slice(all_plates, m_plater, curr_plate, false);
+    #endif
+
+    if (proceed) {
+        if (all_plates)
+            wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_ALL));
+        else
+            wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_PLATE));
+        this->m_tabpanel->SelectPageByName(TAB_ID_PREVIEW);
+    }
+}
+
 void MainFrame::run_calibration(CalibKind calib_kind)
 {
     switch (calib_kind) {

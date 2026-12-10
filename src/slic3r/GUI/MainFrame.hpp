@@ -485,6 +485,8 @@ public:
     // are cached members; cornering/input-shaping are transient. Call while the Prepare (3D) panel
     // is shown (menu items are gated on is_view3D_shown; the speed dial ensures it first).
     void        run_calibration(CalibKind calib_kind);
+    // What the Slice button does, for the current plate or all plates.
+    void        slice(bool all_plates);
 
     //BBS
     void        load_url(wxString url);

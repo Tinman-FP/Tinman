@@ -1,0 +1,129 @@
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <nlohmann/json.hpp>
+
+#include "slic3r/GUI/McpTools.hpp"
+#include "slic3r/Utils/McpBridge.hpp"
+
+using json = nlohmann::json;
+using namespace Slic3r;
+
+namespace {
+
+json request(int id, const std::string& method, json params = json::object())
+{
+    return json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", std::move(params)}};
+}
+
+const McpToolCaller no_tinman = [](const std::string&, const json&) { return json{{"ok", false}, {"error", "not running"}}; };
+
+} // namespace
+
+TEST_CASE("MCP bridge: initialize answers with a version the client knows", "[mcp]")
+{
+    const json known = mcp_handle_message(request(1, "initialize", {{"protocolVersion", "2025-06-18"}}), no_tinman);
+    CHECK(known["id"] == 1);
+    CHECK(known["result"]["protocolVersion"] == "2025-06-18");
+    CHECK(known["result"]["serverInfo"]["name"] == "tinman");
+    CHECK(known["result"]["capabilities"].contains("tools"));
+
+    const json unknown = mcp_handle_message(request(2, "initialize", {{"protocolVersion", "1999-01-01"}}), no_tinman);
+    CHECK(unknown["result"]["protocolVersion"] == "2025-06-18");
+}
+
+TEST_CASE("MCP bridge: notifications get no reply, unknown methods an error", "[mcp]")
+{
+    CHECK(mcp_handle_message(json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, no_tinman).is_null());
+    const json reply = mcp_handle_message(request(3, "resources/list"), no_tinman);
+    CHECK(reply["error"]["code"] == -32601);
+    CHECK(mcp_handle_message(request(4, "ping"), no_tinman)["result"] == json::object());
+}
+
+TEST_CASE("MCP bridge: tools are listed with object schemas and unique names", "[mcp]")
+{
+    const json tools = mcp_handle_message(request(5, "tools/list"), no_tinman)["result"]["tools"];
+    REQUIRE(tools.is_array());
+    std::set<std::string> names;
+    for (const json& tool : tools) {
+        CHECK(tool["inputSchema"]["type"] == "object");
+        CHECK_FALSE(tool["description"].get<std::string>().empty());
+        CHECK(names.insert(tool["name"].get<std::string>()).second);
+    }
+    CHECK(names.count("status") == 1);
+    CHECK(names.count("slice") == 1);
+    CHECK(names.count("dialog") == 1);
+    // Sending to printers is not offered.
+    for (const std::string& name : names)
+        CHECK(name.find("print") == std::string::npos);
+}
+
+TEST_CASE("MCP bridge: every tool has an implementation in Tinman", "[mcp]")
+{
+    const auto handlers = GUI::mcp_tool_handlers();
+    for (const json& tool : mcp_tool_definitions()) {
+        const std::string name = tool["name"];
+        INFO(name);
+        // The server answers `dialog` itself.
+        CHECK((name == "dialog" || handlers.count(name) == 1));
+    }
+    for (const auto& [name, handler] : handlers) {
+        INFO(name);
+        CHECK(mcp_is_tool(name));
+    }
+}
+
+TEST_CASE("MCP bridge: tool calls become MCP results", "[mcp]")
+{
+    const json unknown = mcp_handle_message(request(6, "tools/call", {{"name", "no_such_tool"}}), no_tinman);
+    CHECK(unknown["error"]["code"] == -32602);
+
+    const McpToolCaller tinman = [](const std::string& tool, const json& arguments) {
+        return json{{"ok", true}, {"result", {{"tool", tool}, {"slot", arguments["slot"]}}}};
+    };
+    const json ok = mcp_handle_message(request(7, "tools/call", {{"name", "list_presets"}, {"arguments", {{"slot", 2}}}}), tinman);
+    CHECK(ok["result"]["isError"] == false);
+    const json body = json::parse(ok["result"]["content"][0]["text"].get<std::string>());
+    CHECK(body["tool"] == "list_presets");
+    CHECK(body["slot"] == 2);
+
+    const json failed = mcp_handle_message(request(8, "tools/call", {{"name", "status"}}), no_tinman);
+    CHECK(failed["result"]["isError"] == true);
+    CHECK(failed["result"]["content"][0]["text"].get<std::string>().find("not running") != std::string::npos);
+}
+
+TEST_CASE("MCP bridge: stdio loop answers line by line and survives bad input", "[mcp]")
+{
+    const auto data_dir = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("tinman-mcp-%%%%-%%%%");
+    boost::filesystem::create_directories(data_dir);
+
+    std::istringstream in("not json\n\n" + request(1, "ping").dump() + "\n" +
+                          request(2, "tools/call", {{"name", "status"}}).dump() + "\n" +
+                          json{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "initialize"}, {"params", {{"protocolVersion", 7}}}}.dump() + "\n");
+    std::ostringstream out;
+    CHECK(run_mcp_bridge(data_dir.string(), in, out) == 0);
+
+    std::istringstream lines(out.str());
+    std::string        line;
+    std::vector<json>  replies;
+    while (std::getline(lines, line))
+        replies.push_back(json::parse(line));
+    REQUIRE(replies.size() == 4);
+    CHECK(replies[0]["error"]["code"] == -32700);
+    CHECK(replies[1]["id"] == 1);
+    // No Tinman runs on this data directory, so the call explains how to start it.
+    CHECK(replies[2]["result"]["isError"] == true);
+    CHECK(replies[2]["result"]["content"][0]["text"].get<std::string>().find("Preferences") != std::string::npos);
+    // A protocolVersion of the wrong type is an error reply, not a crash.
+    CHECK(replies[3]["error"]["code"] == -32602);
+
+    boost::filesystem::remove_all(data_dir);
+}

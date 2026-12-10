@@ -281,6 +281,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/HMSPanel.hpp
     GUI/HttpServer.cpp
     GUI/HttpServer.hpp
+    GUI/McpControlServer.cpp
+    GUI/McpControlServer.hpp
+    GUI/McpTools.cpp
+    GUI/McpTools.hpp
     GUI/I18N.cpp
     GUI/I18N.hpp
     GUI/DragDropPanel.cpp
@@ -791,6 +795,9 @@ set(SLIC3R_GUI_SOURCES
     Utils/HexFile.hpp
     Utils/Http.cpp
     Utils/Http.hpp
+    Utils/McpBridge.cpp
+    Utils/McpBridge.hpp
+    Utils/McpToolDefinitions.cpp
     Utils/json_diff.cpp
     Utils/json_diff.hpp
     Utils/minilzo_extension.cpp
