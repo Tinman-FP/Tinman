@@ -382,3 +382,38 @@ TEST_CASE("Seam metadata restores only recognized modes on compatible base types
         CHECK_FALSE(helper.config.has("notes"));
     }
 }
+
+TEST_CASE("A Prusa 3MF volume_type outranks the legacy modifier flag in either key order", "[PreciseSeam3mf][Regression]")
+{
+    // Writers put modifier=1 only on modifiers, before volume_type. A hand-built file may list it after
+    // volume_type=SupportBlocker, which used to turn the blocker into a plain modifier that blocks nothing.
+    const int variant = GENERATE(0, 1, 2);
+    CAPTURE(variant);
+    Scene source;
+    auto *object = source.model.add_object();
+    object->name = "blocked part";
+    object->add_volume(make_cube(20, 20, 2))->name = "printable";
+    auto *blocker = object->add_volume(make_cube(2, 3, 4));
+    blocker->name = "blocker";
+    blocker->set_type(ModelVolumeType::SUPPORT_BLOCKER);
+    object->add_instance();
+    ScopedTemporaryFile original(".3mf"), edited(".3mf");
+    save(original.string(), Backend::Prusa, source);
+    Archive archive = read_archive(original.string());
+    auto &xml = model_xml(archive, Backend::Prusa);
+    const std::string base   = "<metadata type=\"volume\" key=\"volume_type\" value=\"SupportBlocker\"/>";
+    const std::string legacy = "<metadata type=\"volume\" key=\"modifier\" value=\"1\"/>";
+    if (variant == 0)
+        replace_once(xml, base, base + legacy); // the legacy flag after the base type
+    else if (variant == 1)
+        replace_once(xml, base, legacy + base); // before it, where writers put it
+    else
+        replace_once(xml, base, legacy); // alone, as slicers without volume_type wrote it
+    write_archive(edited.string(), archive);
+    Scene destination;
+    load(edited.string(), Backend::Prusa, destination);
+    REQUIRE(destination.model.objects.size() == 1);
+    REQUIRE(destination.model.objects.front()->volumes.size() == 2);
+    CHECK(destination.model.objects.front()->volumes[1]->type() ==
+          (variant == 2 ? ModelVolumeType::PARAMETER_MODIFIER : ModelVolumeType::SUPPORT_BLOCKER));
+}
