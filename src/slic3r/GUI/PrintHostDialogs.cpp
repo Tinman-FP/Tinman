@@ -1576,6 +1576,19 @@ bool PrintHostQueueDialog::has_active_job(const std::string &host)
     get_active_jobs(jobs);
     return std::any_of(jobs.begin(), jobs.end(), [&host](const auto &job) { return job.first == host; });
 }
+
+std::vector<PrintHostQueueDialog::JobStatus> PrintHostQueueDialog::job_statuses()
+{
+    static const char *const names[] = {"queued", "uploading", "error", "cancelling", "cancelled", "completed"};
+    std::vector<JobStatus>   jobs;
+    for (int i = 0; i < job_list->GetItemCount() && i < static_cast<int>(upload_names.size()); ++i) {
+        wxVariant error;
+        job_list->GetValue(error, i, COL_ERRORMSG);
+        jobs.push_back({names[get_state(i)], upload_names[i].first, upload_names[i].second, into_u8(error.GetString())});
+    }
+    return jobs;
+}
+
 void PrintHostQueueDialog::save_user_data(int udt)
 {
     const auto em = GetTextExtent("m").x;

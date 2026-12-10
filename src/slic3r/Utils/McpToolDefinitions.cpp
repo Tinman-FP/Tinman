@@ -35,7 +35,8 @@ json build_definitions()
     json tools = json::array();
     tools.push_back(tool("status",
                          "What Tinman shows now: version, project, selected printer, process and filaments (and whether they have "
-                         "unsaved edits), plates, objects, whether a slice is running, and any open dialog."));
+                         "unsaved edits), plates, objects, whether a slice is running, any open dialog, whether the user allows sending "
+                         "jobs to printers, and the latest uploads to printers."));
     tools.push_back(tool("list_presets",
                          "The entries of a preset dropdown, as the user sees them, with the selected one marked. For printers this "
                          "includes the physical printers.",
@@ -108,6 +109,17 @@ json build_definitions()
                          object_schema({{"path", {{"type", "string"}, {"description", "Absolute path."}}},
                                         {"all_plates", {{"type", "boolean"}}}},
                                        {"path"})));
+    tools.push_back(tool("print",
+                         "Sends the current plate to the selected printer, as the Print button does. Only works when the user has "
+                         "turned on Preferences > General > \"Allow AI assistants to send jobs to printers\", and only for "
+                         "printers reached through a print host such as Moonraker, PrusaLink or OctoPrint. Slice first, check the "
+                         "warnings, check the printer and its host in `status`, and follow the user's rules for when a print may start. "
+                         "Tinman then opens its send dialog: "
+                         "read it and answer it with the `dialog` tool. A button such as \"Upload and Print\" starts the printer, "
+                         "\"Upload\" only stores the file, Cancel sends nothing. The reply follows the upload until it has finished "
+                         "or failed; some printers finish only once they report printing, which can take minutes. If the "
+                         "reply comes before that, the upload carries on and `status` lists it.",
+                         object_schema({{"timeout_s", {{"type", "integer"}, {"minimum", 30}, {"description", "Default 900."}}}})));
     tools.push_back(tool("calibrate",
                          "Starts a test from the Calibration menu for the selected printer and filament. Most tests open their "
                          "settings dialog: read it and answer it with the `dialog` tool (fill the fields, press OK). Tuning Guide "
