@@ -17377,9 +17377,6 @@ SLAPrint&       Plater::sla_print()         { return p->sla_print; }
 
 int Plater::new_project(bool skip_confirm, bool silent, const wxString& project_name, bool reload_presets)
 {
-    model().calib_pa_pattern.reset(nullptr);
-    model().plates_custom_gcodes.clear();
-
     bool transfer_preset_changes = false;
     // BBS: save confirm
     auto check = [this,&transfer_preset_changes](bool yes_or_no) {
@@ -17400,6 +17397,9 @@ int Plater::new_project(bool skip_confirm, bool silent, const wxString& project_
     int result;
     if (!skip_confirm && (result = close_with_confirm(check)) == wxID_CANCEL)
         return wxID_CANCEL;
+
+    model().calib_pa_pattern.reset(nullptr);
+    model().plates_custom_gcodes.clear();
 
     m_only_gcode = false;
     m_exported_file = false;
@@ -18187,7 +18187,8 @@ void Plater::calib_pa(const Calib_Params& params)
         }
     }
     const auto calib_pa_name = _L("Pressure Advance Test");
-    new_project(false, false, calib_pa_name);
+    if (new_project(false, false, calib_pa_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     auto print_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
     auto printer_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
@@ -18772,7 +18773,8 @@ void Plater::calib_temp(const Calib_Params& params) {
     }
 
     const auto calib_temp_name = _L("Nozzle temperature test");
-    new_project(false, false, calib_temp_name);
+    if (new_project(false, false, calib_temp_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Temp_Tower)
         return;
@@ -19046,7 +19048,8 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
 void Plater::calib_max_vol_speed(const Calib_Params& params)
 {
     const auto calib_vol_speed_name = _L("Max volumetric speed test");
-    new_project(false, false, calib_vol_speed_name);
+    if (new_project(false, false, calib_vol_speed_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Vol_speed_Tower)
         return;
@@ -19126,7 +19129,8 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
 void Plater::calib_retraction(const Calib_Params& params)
 {
     const auto calib_retraction_name = _L("Retraction");
-    new_project(false, false, calib_retraction_name);
+    if (new_project(false, false, calib_retraction_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Retraction_tower)
         return;
@@ -19195,7 +19199,8 @@ void Plater::calib_retraction(const Calib_Params& params)
 void Plater::calib_VFA(const Calib_Params& params)
 {
     const auto calib_vfa_name = _L("VFA test");
-    new_project(false, false, calib_vfa_name);
+    if (new_project(false, false, calib_vfa_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_VFA_Tower)
         return;
@@ -19325,7 +19330,8 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
 void Plater::calib_input_shaping_freq(const Calib_Params& params)
 {
     const auto calib_input_shaping_name = _L("Input shaping Frequency test");
-    new_project(false, false, calib_input_shaping_name);
+    if (new_project(false, false, calib_input_shaping_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Input_shaping_freq)
         return;
@@ -19392,7 +19398,8 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
 void Plater::calib_input_shaping_damp(const Calib_Params& params)
 {
     const auto calib_input_shaping_name = _L("Input shaping Damping test");
-    new_project(false, false, calib_input_shaping_name);
+    if (new_project(false, false, calib_input_shaping_name) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Input_shaping_damp)
         return;
@@ -19458,7 +19465,8 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
 void Plater::Calib_Cornering(const Calib_Params& params)
 {
     const auto Calib_Cornering = _L("Cornering test");
-    new_project(false, false, Calib_Cornering);
+    if (new_project(false, false, Calib_Cornering) == wxID_CANCEL)
+        return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Cornering)
         return;
