@@ -523,7 +523,11 @@ bool ImGuiWrapper::update_mouse_data(wxMouseEvent& evt)
     unsigned buttons = (evt.LeftIsDown() ? 1 : 0) | (evt.RightIsDown() ? 2 : 0) | (evt.MiddleIsDown() ? 4 : 0);
     m_mouse_buttons = buttons;
 
-    if (want_mouse())
+    // io.WantCaptureMouse is decided where the last frame started. The canvas draws only when something changes,
+    // so that can be where the pointer was before it jumped onto an ImGui window, or before a window opened under
+    // it. A press read from it would go to the scene behind the window: a click on a Move field deselected
+    // everything, and the keys meant for the field then reached the canvas. Start a frame for each press.
+    if (evt.ButtonDown() || evt.ButtonDClick() || want_mouse())
         new_frame();
     return want_mouse();
 }
