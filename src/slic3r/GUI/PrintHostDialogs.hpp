@@ -101,6 +101,13 @@ public:
     // The host and file name of every job that is waiting or uploading.
     void get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret);
     bool has_active_job(const std::string &host);
+    // Every job as the list shows it, oldest first, for the assistant tools. `state` is queued,
+    // uploading, error, cancelling, cancelled or completed.
+    struct JobStatus
+    {
+        std::string state, host, file, error;
+    };
+    std::vector<JobStatus> job_statuses();
 
     virtual bool Show(bool show = true) override
     {

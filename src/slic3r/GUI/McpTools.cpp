@@ -22,8 +22,10 @@
 
 #include "ActionRegistry.hpp"
 #include "BackgroundSlicingProcess.hpp"
+#include "Event.hpp"
 #include "GCodeViewer.hpp"
 #include "GLCanvas3D.hpp"
+#include "GLToolbar.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "GUI_ObjectList.hpp"
@@ -38,9 +40,11 @@
 #include "PartPlate.hpp"
 #include "Plater.hpp"
 #include "PresetComboBoxes.hpp"
+#include "PrintHostDialogs.hpp"
 #include "Tab.hpp"
 #include "TinManBuildInfo.hpp"
 
+#include "libslic3r/Config.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
@@ -294,6 +298,33 @@ std::vector<int> plates_with_objects(bool all_plates)
     return indices;
 }
 
+// The jobs View > Print Host Upload Queue lists, oldest first.
+std::vector<PrintHostQueueDialog::JobStatus> upload_jobs()
+{
+    PrintHostQueueDialog* queue = wxGetApp().mainframe->printhost_queue_dlg();
+    return queue != nullptr ? queue->job_statuses() : std::vector<PrintHostQueueDialog::JobStatus>{};
+}
+
+// A printer address without a user and password written into it ("http://user:pw@host").
+std::string without_credentials(const std::string& address)
+{
+    const size_t scheme = address.find("://");
+    const size_t start  = scheme == std::string::npos ? 0 : scheme + 3;
+    const size_t at     = address.substr(0, address.find('/', start)).rfind('@'); // In the host part only
+    return at == std::string::npos || at < start ? address : address.substr(0, start) + address.substr(at + 1);
+}
+
+// The host's reason, without the "Error uploading to print host:" line the queue puts first.
+std::string upload_error(const PrintHostQueueDialog::JobStatus& job) { return job.error.substr(job.error.find('\n') + 1); }
+
+json upload_json(const PrintHostQueueDialog::JobStatus& job)
+{
+    json entry = {{"host", without_credentials(job.host)}, {"file", job.file}, {"state", job.state}};
+    if (!job.error.empty())
+        entry["error"] = upload_error(job);
+    return entry;
+}
+
 // ---- Tools ----
 
 McpToolOutcome status(const json&)
@@ -308,6 +339,9 @@ McpToolOutcome status(const json&)
     json printer = preset_state(Preset::TYPE_PRINTER);
     if (bundle().physical_printers.has_selection())
         printer["physical_printer"] = bundle().physical_printers.get_selected_full_printer_name();
+    const auto* host = bundle().printers.get_edited_preset().config.option<ConfigOptionString>("print_host");
+    if (host != nullptr && !host->value.empty())
+        printer["host"] = without_credentials(host->value); // Where `print` sends
     json filaments = json::array();
     for (size_t i = 0; i < bundle().filament_presets.size(); ++i) {
         const Preset& preset = settings_preset(Preset::TYPE_FILAMENT, static_cast<int>(i) + 1);
@@ -322,6 +356,14 @@ McpToolOutcome status(const json&)
     result["objects"]       = p.model().objects.size();
     result["view"]          = p.is_preview_shown() ? "preview" : p.is_view3D_shown() ? "prepare" : "other";
     result["slicing"]       = p.is_background_process_slicing();
+    result["printing_allowed"] = wxGetApp().app_config->get_bool("assistant_print");
+    const auto jobs            = upload_jobs();
+    if (!jobs.empty()) {
+        json recent = json::array(); // The last few, newest last
+        for (size_t i = jobs.size() > 5 ? jobs.size() - 5 : 0; i < jobs.size(); ++i)
+            recent.push_back(upload_json(jobs[i]));
+        result["uploads"] = recent;
+    }
     return {result};
 }
 
@@ -686,6 +728,55 @@ McpToolOutcome export_sliced(const json& args)
     return outcome;
 }
 
+// The Print button for a printer reached through its print host (Moonraker, PrusaLink, OctoPrint and
+// the like): the same handler asks about G-code conflicts and running uploads, then opens the send
+// dialog, which the assistant answers. The upload is then followed until it ends.
+McpToolOutcome print_plate(const json& args)
+{
+    if (!wxGetApp().app_config->get_bool("assistant_print"))
+        throw McpError("Sending jobs to printers is off. Only the user can turn it on, in Preferences > General > "
+                       "\"Allow AI assistants to send jobs to printers\".");
+    Plater&    p    = plater();
+    MainFrame& main = *wxGetApp().mainframe;
+    if (bundle().use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents"))
+        throw McpError("This printer is sent to through the Bambu Lab print dialog, which these tools don't use. Press Print in Tinman.");
+    if (!main.can_send_gcode())
+        throw McpError("The selected printer has no connection to send to. Pick a printer that has one.");
+    PartPlateList& plates = p.get_partplate_list();
+    if (!plates.get_curr_plate()->is_slice_result_valid())
+        throw McpError("Plate " + std::to_string(plates.get_curr_plate_index() + 1) + " is not sliced; slice it and check its warnings first.");
+
+    const size_t jobs_before = upload_jobs().size();
+    SimpleEvent  event(EVT_GLTOOLBAR_SEND_GCODE);
+    p.GetEventHandler()->ProcessEvent(event); // Returns once its dialogs are answered
+    if (!p.background_process().is_upload_scheduled() && upload_jobs().size() == jobs_before)
+        return {json{{"sent", false}, {"note", "Nothing was sent."}}};
+
+    McpToolOutcome outcome;
+    // Some hosts finish only once the printer reports printing, which a FibreSeek may take ten minutes to.
+    outcome.timeout = std::chrono::seconds(std::max(30, args.value("timeout_s", 900)));
+    outcome.poll    = [jobs_before]() -> std::optional<json> {
+        const auto jobs = upload_jobs();
+        if (jobs.size() <= jobs_before) {
+            // The G-code is written for the upload before it joins the queue.
+            const BackgroundSlicingProcess& process = plater().background_process();
+            if (process.running() || process.is_upload_scheduled())
+                return std::nullopt;
+            throw McpError("Tinman stopped before uploading, while writing the G-code; see the window for the reason.");
+        }
+        const PrintHostQueueDialog::JobStatus& job = jobs[jobs_before];
+        if (job.state == "queued" || job.state == "uploading" || job.state == "cancelling")
+            return std::nullopt;
+        if (job.state == "error")
+            throw McpError("The upload to " + without_credentials(job.host) + " failed: " + upload_error(job) +
+                           " Tinman shows this in a dialog too; close it with `dialog` (OK).");
+        json result    = upload_json(job);
+        result["sent"] = job.state == "completed";
+        return result;
+    };
+    return outcome;
+}
+
 McpToolOutcome calibrate(const json& args)
 {
     static const std::map<std::string, std::string> speed_dial = {
@@ -788,6 +879,7 @@ std::map<std::string, McpToolHandler> mcp_tool_handlers()
             {"slice", slice},
             {"show", show},
             {"export", export_sliced},
+            {"print", print_plate},
             {"calibrate", calibrate},
             {"list_commands", list_commands},
             {"run_command", run_command},

@@ -233,7 +233,6 @@ class MainFrame : public DPIFrame
     bool can_export_gcode() const;
     bool can_export_all_gcode() const;
     bool can_print_3mf() const;
-    bool can_send_gcode() const;
     //bool can_export_gcode_sd() const;
     //bool can_eject() const;
     bool can_slice() const;
@@ -335,6 +334,8 @@ protected:
 #endif
 
 public:
+    // Whether the selected printer has a print host to send to; also used by the assistant tools.
+    bool can_send_gcode() const;
     MainFrame();
     ~MainFrame();
 #ifdef __APPLE__

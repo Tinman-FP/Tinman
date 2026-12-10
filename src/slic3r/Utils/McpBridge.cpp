@@ -57,7 +57,8 @@ const char* const INSTRUCTIONS =
     "These tools drive a running Tinman slicer in its own window, so the user can watch without giving up "
     "the mouse or keyboard. Call `status` first. Every tool waits until Tinman has finished; slicing returns "
     "print time, filament and warnings. If Tinman opens a dialog the reply says so: read it and answer it "
-    "with the `dialog` tool. Nothing here sends anything to a printer.";
+    "with the `dialog` tool. Only `print` sends a job to a printer, and only if the user has allowed it in "
+    "Tinman's Preferences.";
 
 } // namespace
 

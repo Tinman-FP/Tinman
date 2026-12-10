@@ -1060,6 +1060,9 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxString too
     checkbox->SetToolTip(tip);
 
     if (param == "sync_user_preset") { m_sync_user_preset_checkbox = checkbox; }
+    // The assistant's `dialog` tool refuses to change a control with this name (McpControlServer.cpp),
+    // so only the user can let assistants send jobs to printers.
+    if (param == "assistant_print") { checkbox->SetName("user_only"); }
     if (param == SETTING_OPENGL_SKIP_IDENTICAL_FRAMES) { m_skip_identical_frames_checkbox = checkbox; }
 
     m_sizer->Add(checkbox, 0, wxALIGN_CENTER);
@@ -1847,9 +1850,16 @@ void PreferencesDialog::create_items()
     auto item_assistant_control = create_item_checkbox(_L("Allow AI assistants to control Tinman"),
         _L("With this option enabled, an AI assistant on this computer, such as Claude, can open projects, choose presets, "
            "slice and export through Tinman's MCP tools while you watch. Only programs on this computer that can read "
-           "this data folder can connect. Nothing is sent to printers."),
+           "this data folder can connect. Nothing is sent to printers unless you also turn on the option below."),
         "assistant_control");
     g_sizer->Add(item_assistant_control);
+
+    auto item_assistant_print = create_item_checkbox(_L("Allow AI assistants to send jobs to printers"),
+        _L("With this option and the one above enabled, an AI assistant can press Print for the selected printer. Tinman "
+           "opens its send dialog as it does for you, and the job goes to the printer only when the assistant answers it. "
+           "Printers that use the Bambu Lab print dialog are not included. Assistants cannot change this option."),
+        "assistant_print");
+    g_sizer->Add(item_assistant_print);
 
 #ifdef SLIC3R_CAD
     auto item_cad_feature      = create_item_checkbox(_L("CAD feature (experimental)"),

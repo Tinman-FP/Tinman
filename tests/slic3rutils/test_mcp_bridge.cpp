@@ -61,9 +61,13 @@ TEST_CASE("MCP bridge: tools are listed with object schemas and unique names", "
     CHECK(names.count("status") == 1);
     CHECK(names.count("slice") == 1);
     CHECK(names.count("dialog") == 1);
-    // Sending to printers is not offered.
+    // `print` is the one tool that sends to a printer, and it names the switch only the user can turn on.
     for (const std::string& name : names)
-        CHECK(name.find("print") == std::string::npos);
+        CHECK((name == "print" || name.find("print") == std::string::npos));
+    CHECK(names.count("print") == 1);
+    for (const json& tool : mcp_tool_definitions())
+        if (tool["name"] == "print")
+            CHECK(tool["description"].get<std::string>().find("Allow AI assistants to send jobs to printers") != std::string::npos);
 }
 
 TEST_CASE("MCP bridge: every tool has an implementation in Tinman", "[mcp]")

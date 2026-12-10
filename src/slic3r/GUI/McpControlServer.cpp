@@ -266,6 +266,10 @@ bool check_value(wxWindow* window)
     return false;
 }
 
+// Preferences names the controls only the user may change, such as the option that lets assistants
+// send jobs to printers.
+bool user_only(const wxWindow* window) { return window->GetName() == "user_only"; }
+
 json describe_dialog(wxDialog* dialog)
 {
     DialogParts parts;
@@ -301,6 +305,8 @@ json describe_dialog(wxDialog* dialog)
         }
         if (!control.window->IsEnabled())
             entry["enabled"] = false;
+        if (user_only(control.window))
+            entry["user_only"] = true;
         controls.push_back(entry);
     }
     // Texts that only label a control are left to the control.
@@ -330,6 +336,8 @@ void notify_changed(wxWindow* window, wxEventType type, int value)
 void set_control(const DialogControl& control, const json& value)
 {
     wxWindow* window = control.window;
+    if (user_only(window))
+        throw McpError("Only the user can change \"" + control_label(control) + "\".");
     if (!window->IsEnabled())
         throw McpError("\"" + control_label(control) + "\" is disabled.");
     switch (control.kind) {

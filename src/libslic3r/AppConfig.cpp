@@ -363,6 +363,9 @@ void AppConfig::set_defaults()
     // Assistant control over MCP: off unless the user turns it on.
     if (get("assistant_control").empty())
         set_bool("assistant_control", false);
+    // Sending jobs to printers through those tools: off unless the user turns it on as well.
+    if (get("assistant_print").empty())
+        set_bool("assistant_print", false);
 
 #ifdef SLIC3R_CAD
     // Experimental parametric Design tab. Off by default: the tab is not created at all
