@@ -401,14 +401,17 @@ TEST_CASE("A Prusa 3MF volume_type outranks the legacy modifier flag in either k
     save(original.string(), Backend::Prusa, source);
     Archive archive = read_archive(original.string());
     auto &xml = model_xml(archive, Backend::Prusa);
+    // store_3mf spells the type the Bambu way; PrusaSlicer's files, like the one that hit this, use SupportBlocker.
+    const std::string written = "<metadata type=\"volume\" key=\"volume_type\" value=\"" +
+                                ModelVolume::type_to_string(ModelVolumeType::SUPPORT_BLOCKER) + "\"/>";
     const std::string base   = "<metadata type=\"volume\" key=\"volume_type\" value=\"SupportBlocker\"/>";
     const std::string legacy = "<metadata type=\"volume\" key=\"modifier\" value=\"1\"/>";
     if (variant == 0)
-        replace_once(xml, base, base + legacy); // the legacy flag after the base type
+        replace_once(xml, written, base + legacy); // the legacy flag after the base type
     else if (variant == 1)
-        replace_once(xml, base, legacy + base); // before it, where writers put it
+        replace_once(xml, written, legacy + base); // before it, where writers put it
     else
-        replace_once(xml, base, legacy); // alone, as slicers without volume_type wrote it
+        replace_once(xml, written, legacy); // alone, as slicers without volume_type wrote it
     write_archive(edited.string(), archive);
     Scene destination;
     load(edited.string(), Backend::Prusa, destination);
