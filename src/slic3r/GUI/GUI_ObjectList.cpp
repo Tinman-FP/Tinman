@@ -4547,6 +4547,9 @@ void ObjectList::delete_from_model_and_list(const std::vector<ItemForDelete>& it
                     m_objects_model->UpdateWarningIcon(parent, get_warning_icon_name(obj->get_object_stl_stats()));
                 }
 #endif
+                // Tinman: the object's warning icon must reflect only the parts that remain, as in del_subobject_item().
+                m_objects_model->UpdateWarningIcon(m_objects_model->GetItemById(item->obj_idx),
+                                                   get_warning_icon_name(object(item->obj_idx)->get_object_stl_stats()));
                 wxGetApp().plater()->canvas3D()->ensure_on_bed(item->obj_idx, printer_technology() != ptSLA);
             }
             else
