@@ -114,6 +114,7 @@ class SpeedDialWebDialog;
 class TerminalDialog;
 class ActionRegistry;
 class HttpServer;
+class McpControlServer;
 class ImGuiWrapper;
 class OpenGLManager;
 class UpgradeNetworkJob;
@@ -384,6 +385,7 @@ private:
     bool             m_show_error_msgdlg{false};
     wxString         m_info_dialog_content;
     std::unique_ptr<HttpServer> m_http_server;
+    std::unique_ptr<McpControlServer> m_mcp_control; // "Allow AI assistants to control Tinman"
     bool             m_show_gcode_window{true};
     boost::thread    m_check_network_thread;
 public:
@@ -663,6 +665,8 @@ public:
     void            start_http_server(const std::string& provider = ORCA_CLOUD_PROVIDER);
     void            start_http_server(int port, const std::string& provider = ORCA_CLOUD_PROVIDER);
     void            stop_http_server();
+    // Starts or stops assistant control to match the "assistant_control" setting.
+    void            update_assistant_control();
 
     void            on_show_check_privacy_dlg(int online_login = 0, const std::string& provider = ORCA_CLOUD_PROVIDER);
     void            show_check_privacy_dlg(wxCommandEvent& evt);

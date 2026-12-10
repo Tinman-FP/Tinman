@@ -176,6 +176,7 @@ using json = nlohmann::json;
     // which only a SLIC3R_GUI build links (see target_link_libraries(OrcaSlicer libslic3r_gui)
     // in CMakeLists).
     #include "slic3r/Utils/BBLPrinterAgent.hpp"
+    #include "slic3r/Utils/McpBridge.hpp"
 #endif /* SLIC3R_GUI */
 
 using namespace Slic3r;
@@ -1352,6 +1353,24 @@ int CLI::run(int argc, char **argv)
         boost::nowide::cerr << text.c_str() << std::endl;
         return CLI_ENVIRONMENT_ERROR;
     }
+
+#ifdef SLIC3R_GUI
+    // `--mcp [--datadir DIR]` is the MCP stdio server an AI assistant starts (McpBridge.hpp). It only
+    // forwards calls to a running Tinman, so it skips the start-up below, which may write to stdout.
+    if (std::any_of(argv + 1, argv + argc, [](const char* arg) { return std::strcmp(arg, "--mcp") == 0; })) {
+        std::string mcp_data_dir;
+        for (int i = 1; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--datadir" && i + 1 < argc)
+                mcp_data_dir = argv[++i];
+            else if (boost::starts_with(arg, "--datadir="))
+                mcp_data_dir = arg.substr(std::strlen("--datadir="));
+        }
+        if (mcp_data_dir.empty())
+            mcp_data_dir = mcp_default_data_dir(argv[0]);
+        return run_mcp_bridge(mcp_data_dir, std::cin, std::cout);
+    }
+#endif /* SLIC3R_GUI */
 
     if (!this->setup(argc, argv))
     {

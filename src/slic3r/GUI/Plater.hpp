@@ -388,7 +388,8 @@ public:
     int new_project(bool skip_confirm = false, bool silent = false, const wxString& project_name = wxString(), bool reload_presets = true);
     // BBS: save & backup
     void load_project(wxString const & filename = "", wxString const & originfile = "-");
-    int save_project(bool saveAs = false);
+    // `path` saves there without asking.
+    int save_project(bool saveAs = false, const wxString& path = wxString());
     //BBS download project by project id
     void import_model_id(wxString download_info);
     void download_project(const wxString& project_id);
@@ -585,7 +586,8 @@ public:
     void merge(size_t obj_idx, std::vector<int> &vol_indeces);
 
     void send_to_printer(bool isall = false);
-    void export_gcode(bool prefer_removable);
+    // `output_to` exports there without asking.
+    void export_gcode(bool prefer_removable, const boost::filesystem::path& output_to = boost::filesystem::path());
     void export_gcode_3mf(bool export_all = false);
     void send_gcode_finish(wxString name);
     void export_core_3mf();
@@ -891,6 +893,8 @@ public:
     void set_bed_position(Vec2d& pos);
     //BBS: is the background process slicing currently
     bool is_background_process_slicing() const;
+    // The text of the last slicing error, empty since slicing last started.
+    const std::string& last_slicing_error() const;
     //BBS: update slicing context
     void update_slicing_context_to_current_partplate();
     //BBS: show object info

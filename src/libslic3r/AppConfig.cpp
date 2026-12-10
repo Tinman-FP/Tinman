@@ -360,6 +360,10 @@ void AppConfig::set_defaults()
     if (get("zoom_to_mouse").empty())
         set_bool("zoom_to_mouse", false);
 
+    // Assistant control over MCP: off unless the user turns it on.
+    if (get("assistant_control").empty())
+        set_bool("assistant_control", false);
+
 #ifdef SLIC3R_CAD
     // Experimental parametric Design tab. Off by default: the tab is not created at all
     // until this is turned on, so nothing it builds reaches an unsuspecting user.

@@ -1087,6 +1087,9 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxString too
             }
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " sync_user_preset: " << (sync ? "true" : "false");
         }
+        else if (param == "assistant_control") {
+            wxGetApp().update_assistant_control();
+        }
         else if (param == SETTING_OPENGL_SCENE_CACHE) {
             if (m_skip_identical_frames_checkbox) m_skip_identical_frames_checkbox->Enable(checkbox->GetValue());
         }
@@ -1840,6 +1843,13 @@ void PreferencesDialog::create_items()
         SPEED_DIAL_RECENT_COUNT_MIN,
         SPEED_DIAL_RECENT_COUNT_MAX);
     g_sizer->Add(item_speed_dial_recents);
+
+    auto item_assistant_control = create_item_checkbox(_L("Allow AI assistants to control Tinman"),
+        _L("With this option enabled, an AI assistant on this computer, such as Claude, can open projects, choose presets, "
+           "slice and export through Tinman's MCP tools while you watch. Only programs on this computer that can read "
+           "this data folder can connect. Nothing is sent to printers."),
+        "assistant_control");
+    g_sizer->Add(item_assistant_control);
 
 #ifdef SLIC3R_CAD
     auto item_cad_feature      = create_item_checkbox(_L("CAD feature (experimental)"),

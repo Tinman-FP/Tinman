@@ -255,6 +255,7 @@
 #include "slic3r/GUI/ConfigWizardTypes.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/HttpServer.hpp"
+#include "slic3r/GUI/McpControlServer.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/ParamsDialog.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
@@ -1232,6 +1233,8 @@ void GUI_App::post_init()
     if (m_startup_cloud_report)
         std::exchange(m_startup_cloud_report, nullptr)();
 
+    update_assistant_control();
+
     BOOST_LOG_TRIVIAL(info) << "finished post_init";
 //BBS: remove the single instance currently
 #ifdef _WIN32
@@ -1309,6 +1312,7 @@ void GUI_App::shutdown()
     }
 
     stop_http_server();
+    m_mcp_control.reset();
     // Orca: plugins stop making calls before the agents they use go away.
     Slic3r::PluginManager::instance().set_shutting_down();
     stop_bambu_file_systems();
@@ -8262,6 +8266,19 @@ void GUI_App::start_http_server(int port, const std::string& provider)
 void GUI_App::stop_http_server()
 {
     m_http_server->stop();
+}
+
+void GUI_App::update_assistant_control()
+{
+    const bool wanted = app_config != nullptr && app_config->get_bool("assistant_control") && !is_closing();
+    if (wanted && !m_mcp_control) {
+        m_mcp_control = std::make_unique<McpControlServer>(data_dir());
+        m_mcp_control->start();
+        if (!m_mcp_control->is_running())
+            m_mcp_control.reset();
+    } else if (!wanted) {
+        m_mcp_control.reset();
+    }
 }
 
 #ifdef __linux__
