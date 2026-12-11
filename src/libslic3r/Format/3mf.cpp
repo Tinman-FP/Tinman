@@ -2232,14 +2232,18 @@ ModelVolumeType type_from_string(const std::string &s)
 
             // Apply the seam mode after all base-type metadata, regardless of XML key order.
             ModelVolumeType precise_seam_type = ModelVolumeType::INVALID;
+            // Tinman: volume_type is the base type and overrides the legacy modifier flag in either key order,
+            // as the writer below intends. A hand-built file may list modifier=1 after volume_type=SupportBlocker.
+            bool            legacy_modifier = false;
+            ModelVolumeType base_type       = ModelVolumeType::INVALID;
             // apply the remaining volume's metadata
             for (const Metadata& metadata : volume_data.metadata) {
                 if (metadata.key == NAME_KEY)
                     volume->name = metadata.value;
                 else if ((metadata.key == MODIFIER_KEY) && (metadata.value == "1"))
-					volume->set_type(ModelVolumeType::PARAMETER_MODIFIER);
+                    legacy_modifier = true;
                 else if (metadata.key == VOLUME_TYPE_KEY)
-                    volume->set_type(type_from_string(metadata.value));
+                    base_type = type_from_string(metadata.value);
                 else if (metadata.key == PRECISE_SEAM_TYPE_KEY)
                     precise_seam_type = ModelVolume::type_from_string(metadata.value);
                 else if (boost::starts_with(metadata.key, PRECISE_SEAM_CONFIG_PREFIX))
@@ -2263,6 +2267,10 @@ ModelVolumeType type_from_string(const std::string &s)
                 else
                     volume->config.set_deserialize(metadata.key, metadata.value, config_substitutions);
             }
+            if (base_type != ModelVolumeType::INVALID)
+                volume->set_type(base_type);
+            else if (legacy_modifier)
+                volume->set_type(ModelVolumeType::PARAMETER_MODIFIER);
 
             // Missing or unknown seam modes retain the ordinary modifier fallback.
             // Ignore seam metadata on other base types; legacy inline seam types still load above.
