@@ -27,6 +27,7 @@
 #include <array>
 #include <cstdint>
 #include <float.h>
+#include <functional>
 #include <map>
 #include <set>
 #include "slic3r/GUI/MeshUtils.hpp"
@@ -534,6 +535,8 @@ public:
     void set_translucent_filaments(bool value) { m_viewer.set_translucent_filaments(value); }
 
     void set_layers_z_range(const std::array<unsigned int, 2>& layers_z_range);
+    // Shows every layer while `draw` runs, then the layers and moves shown before. The sliders are left alone.
+    void with_all_layers(const std::function<void()>& draw);
 
     bool is_legend_shown() const { return m_legend_visible && m_legend_enabled; }
     void show_legend(bool show) { m_legend_visible = show; }

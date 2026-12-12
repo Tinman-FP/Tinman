@@ -1,20 +1,25 @@
 #include "McpTools.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <exception>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/beast/core/detail/base64.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <miniz.h>
+#include <nlohmann/json.hpp>
 
 #include <wx/app.h>
 #include <wx/event.h>
@@ -22,6 +27,7 @@
 
 #include "ActionRegistry.hpp"
 #include "BackgroundSlicingProcess.hpp"
+#include "Camera.hpp"
 #include "Event.hpp"
 #include "GCodeViewer.hpp"
 #include "GLCanvas3D.hpp"
@@ -44,7 +50,9 @@
 #include "Tab.hpp"
 #include "TinManBuildInfo.hpp"
 
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/ConfigResolutionTrace.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
@@ -53,6 +61,7 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/calib.hpp"
 #include "libslic3r/libslic3r.h"
@@ -325,6 +334,25 @@ json upload_json(const PrintHostQueueDialog::JobStatus& job)
     return entry;
 }
 
+// The sources Help > Profile Overview names, as identifiers.
+const char* origin_kind(ConfigOriginKind kind)
+{
+    switch (kind) {
+    case ConfigOriginKind::Defaults: return "defaults";
+    case ConfigOriginKind::SystemPreset: return "system_preset";
+    case ConfigOriginKind::UserPreset: return "user_preset";
+    case ConfigOriginKind::ImportedPreset: return "imported_preset";
+    case ConfigOriginKind::ProjectPreset: return "project_preset";
+    case ConfigOriginKind::UnsavedEdit: return "unsaved_edit";
+    case ConfigOriginKind::Project: return "project";
+    case ConfigOriginKind::ToolVariant: return "tool_variant";
+    case ConfigOriginKind::Generated: return "derived";
+    case ConfigOriginKind::HardwareContract: return "hardware_contract";
+    case ConfigOriginKind::Normalization: return "normalization";
+    }
+    return "unknown";
+}
+
 // ---- Tools ----
 
 McpToolOutcome status(const json&)
@@ -446,6 +474,15 @@ McpToolOutcome get_settings(const json& args)
         values[key] = preset.config.opt_serialize(key);
     }
     result["values"] = values;
+    if (args.value("sources", false)) {
+        // The resolution Help > Profile Overview shows, which changes nothing.
+        ConfigResolutionTrace trace;
+        bundle().full_config(true, std::nullopt, std::nullopt, &trace);
+        json sources = json::object();
+        for (const std::string& key : keys)
+            sources[key] = mcp_setting_source(key, trace, slot, plater().model());
+        result["sources"] = sources;
+    }
     return {result};
 }
 
@@ -684,6 +721,100 @@ McpToolOutcome show(const json& args)
     return outcome;
 }
 
+// The longest side `screenshot` draws, in pixels.
+constexpr int SCREENSHOT_MAX_SIDE = 2048;
+
+// A PNG of the 3D view, drawn off screen at the size asked for, so it works while the window is in the
+// background. It changes no settings; like `show`, it switches the window to the view and plate first.
+McpToolOutcome screenshot(const json& args)
+{
+    static const std::set<std::string> cameras = {"iso", "top", "bottom", "front", "rear", "left", "right", "current"};
+    Plater&           p          = plater();
+    const std::string view       = args.value("view", p.is_preview_shown() ? "preview" : "prepare");
+    const std::string camera     = args.value("camera", "iso");
+    const std::string fit        = args.value("fit", "objects");
+    const bool        all_layers = args.value("all_layers", false);
+    const int         width      = std::clamp(args.value("width", 1024), 64, SCREENSHOT_MAX_SIDE);
+    const int         height     = std::clamp(args.value("height", 768), 64, SCREENSHOT_MAX_SIDE);
+    if (view != "prepare" && view != "preview")
+        throw McpError("`view` is prepare or preview.");
+    if (cameras.count(camera) == 0)
+        throw McpError("`camera` is iso, top, bottom, front, rear, left, right or current.");
+    if (fit != "objects" && fit != "plate")
+        throw McpError("`fit` is objects or plate.");
+
+    // A plate that is already current is not selected again: selecting one adds an undo step.
+    json show_args = {{"view", view}};
+    if (args.contains("plate") && args["plate"].get<int>() != p.get_partplate_list().get_curr_plate_index() + 1)
+        show_args["plate"] = args["plate"];
+    const McpToolOutcome shown = show(show_args);
+
+    McpToolOutcome outcome;
+    outcome.timeout = std::chrono::seconds(30);
+    outcome.poll    = [shown, view, camera, fit, all_layers, width, height, started = Clock::now()]() -> std::optional<json> {
+        std::optional<json> state = shown.poll ? shown.poll() : std::optional<json>(shown.result);
+        if (!state)
+            return std::nullopt;
+        Plater&     p       = plater();
+        const bool  preview = view == "preview";
+        GLCanvas3D* canvas  = preview ? p.get_preview_canvas3D() : p.get_view3D_canvas3D();
+        if (canvas == nullptr)
+            throw McpError("That view is not available.");
+        GCodeViewer&  gcode = canvas->get_gcode_viewer();
+        PartPlate&    plate = *p.get_partplate_list().get_curr_plate();
+        BoundingBoxf3 box   = preview && gcode.has_data() ? gcode.get_paths_bounding_box() : plate.get_objects_bounding_box();
+        if (fit == "plate" || !box.defined) {
+            BoundingBoxf3 bed = plate.get_bounding_box(true);
+            bed.min.z() = bed.max.z() = 0.;
+            box.merge(bed);
+        }
+        const Size window = canvas->get_canvas_size();
+        const auto place  = [&camera, &box, &window](Camera& image_camera) {
+            if (camera == "current") { // The window's view, fitted into the image
+                const std::array<int, 4>& image = image_camera.get_viewport();
+                image_camera.set_zoom(image_camera.get_zoom() * std::min(static_cast<double>(image[2]) / std::max(1, window.get_width()),
+                                                                         static_cast<double>(image[3]) / std::max(1, window.get_height())));
+            } else {
+                image_camera.select_view(camera);
+                image_camera.zoom_to_box(box);
+            }
+        };
+        std::vector<unsigned char> rgb;
+        bool                       drawn = false;
+        const auto draw = [&]() { drawn = canvas->render_offscreen(rgb, static_cast<unsigned int>(width), static_cast<unsigned int>(height), place); };
+        if (preview && all_layers)
+            gcode.with_all_layers(draw);
+        else
+            draw();
+        if (!drawn) {
+            if (Clock::now() - started < std::chrono::seconds(5)) // A view just switched to may not be drawn yet
+                return std::nullopt;
+            throw McpError("Tinman could not draw the view off screen. Its window may be hidden, or OpenGL lacks framebuffer objects.");
+        }
+
+        size_t png_size = 0; // Flipped, since OpenGL's rows start at the bottom
+        void*  png      = tdefl_write_image_to_png_file_in_memory_ex(rgb.data(), width, height, 3, &png_size, MZ_DEFAULT_LEVEL, MZ_TRUE);
+        if (png == nullptr)
+            throw McpError("Tinman could not encode the image.");
+        std::string data(boost::beast::detail::base64::encoded_size(png_size), '\0');
+        data.resize(boost::beast::detail::base64::encode(data.data(), png, png_size));
+        mz_free(png);
+
+        json result      = std::move(*state); // The view and plate, and in Preview its layer count or why it has none
+        result["camera"] = camera;
+        result["size"]   = {width, height};
+        if (preview && gcode.has_data()) {
+            const auto& range      = gcode.get_layers_z_range();
+            result["layers_shown"] = all_layers ? json{1, gcode.get_layers_count()} : json{range[0] + 1, range[1] + 1};
+            result["color_by"]     = GCodeViewer::view_type_to_config_name(gcode.get_view_type());
+        }
+        // The bridge hands this to the assistant as an image.
+        result["image"] = {{"data", std::move(data)}, {"mimeType", "image/png"}};
+        return result;
+    };
+    return outcome;
+}
+
 McpToolOutcome export_sliced(const json& args)
 {
     Plater&           p          = plater();
@@ -878,6 +1009,7 @@ std::map<std::string, McpToolHandler> mcp_tool_handlers()
             {"arrange", arrange},
             {"slice", slice},
             {"show", show},
+            {"screenshot", screenshot},
             {"export", export_sliced},
             {"print", print_plate},
             {"calibrate", calibrate},
@@ -890,6 +1022,57 @@ void mcp_announce_control()
 {
     if (NotificationManager* notifications = wxGetApp().notification_manager())
         notifications->push_notification(_u8L("An AI assistant is controlling Tinman. Turn this off in Preferences."));
+}
+
+json mcp_setting_source(const std::string& key, const ConfigResolutionTrace& trace, int slot, const Model& model)
+{
+    json source = json::object();
+    if (const auto found = trace.settings().find(key); found != trace.settings().end() && !found->second.empty()) {
+        const ConfigResolutionStep& step = found->second.back();
+        // A filament setting has an origin per slot; only the slot asked about is reported.
+        const auto in_slot  = [slot](const ConfigValueOrigin& origin) { return slot > 0 && origin.material == static_cast<size_t>(slot); };
+        const bool per_slot = std::any_of(step.origins.begin(), step.origins.end(), in_slot);
+        json       from     = json::array();
+        for (const ConfigValueOrigin& origin : step.origins) {
+            if (per_slot && !in_slot(origin))
+                continue;
+            json entry = {{"kind", origin_kind(origin.kind)}};
+            if (!origin.preset.empty())
+                entry["preset"] = origin.preset;
+            if (!origin.parent.empty())
+                entry["parent"] = origin.parent;
+            if (origin.material != 0)
+                entry["slot"] = origin.material;
+            if (origin.projected)
+                entry["tool_variant"] = true;
+            if (origin.kind == ConfigOriginKind::UnsavedEdit)
+                entry["saved_value"] = origin.saved_value;
+            from.push_back(std::move(entry));
+        }
+        source["effective_value"] = step.value;
+        source["from"]            = std::move(from);
+    }
+
+    // What the object list shows as an object's, part's or height range's own settings.
+    json overrides = json::array();
+    for (size_t i = 0; i < model.objects.size(); ++i) {
+        const ModelObject& object = *model.objects[i];
+        const auto         add    = [&](const ModelConfig& config, json entry) {
+            if (!config.has(key))
+                return;
+            entry["object"] = i + 1;
+            entry["value"]  = config.opt_serialize(key);
+            overrides.push_back(std::move(entry));
+        };
+        add(object.config, {{"name", object.name}});
+        for (const ModelVolume* volume : object.volumes)
+            add(volume->config, {{"part", volume->name}});
+        for (const auto& [range, config] : object.layer_config_ranges)
+            add(config, {{"height_range_mm", {range.first, range.second}}});
+    }
+    if (!overrides.empty())
+        source["overrides"] = std::move(overrides);
+    return source;
 }
 
 } // namespace Slic3r::GUI
