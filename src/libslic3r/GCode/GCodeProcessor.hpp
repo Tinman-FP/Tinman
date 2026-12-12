@@ -1346,6 +1346,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         float m_travel_dist; // mm
         float m_fan_speed; // percentage
         float m_z_offset; // mm
+        double m_used_filament_compensation; // multiplier for the filament statistics, never the moves
 // ORCA: Add Pressure Advance visualization support
         float m_pressure_advance;
         ExtrusionRole m_extrusion_role;

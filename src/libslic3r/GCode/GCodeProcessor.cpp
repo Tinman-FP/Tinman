@@ -3423,6 +3423,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
     if (z_offset != nullptr)
         m_z_offset = z_offset->value;
 
+    m_used_filament_compensation = config.used_filament_compensation.value;
 }
 
 void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
@@ -3870,6 +3871,11 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
     if (z_offset != nullptr)
         m_z_offset = z_offset->value;
 
+    // Also read from PrusaSlicer G-code, which writes the same key.
+    const ConfigOptionFloat* used_filament_compensation = config.option<ConfigOptionFloat>("used_filament_compensation");
+    if (used_filament_compensation != nullptr)
+        m_used_filament_compensation = used_filament_compensation->value;
+
     // Reprocessing an existing g-code (from-previous reload / imported g-code) reaches apply_config
     // through this DynamicPrintConfig overload; rebuild the per-filament nozzle grouping onto the
     // result so the multi-nozzle device GUI can map filaments to physical nozzles. The normal
@@ -3922,6 +3928,7 @@ void GCodeProcessor::reset()
     m_travel_dist = 0.0f;
     m_fan_speed = 0.0f;
     m_z_offset = 0.0f;
+    m_used_filament_compensation = 1.0;
 
     m_extrusion_role = erNone;
 
@@ -8611,6 +8618,25 @@ void GCodeProcessor::update_estimated_times_stats()
     m_result.print_statistics.flush_per_filament      = m_used_filaments.flush_per_filament;
     m_result.print_statistics.used_filaments_per_role   = m_used_filaments.filaments_per_role;
     m_result.print_statistics.total_volumes_per_extruder = m_used_filaments.total_volumes_per_filament;
+
+    // Compensate for printers extruding more or less than commanded: only the statistics (G-code header,
+    // print statistics, preview), never the moves. Ported from PrusaSlicer 3.0.0-alpha13
+    // (ProcessorImpl::update_basic_statistics). The continuous fibre below is measured by its path, so it
+    // stays uncompensated.
+    if (const double compensation = m_used_filament_compensation; compensation != 1.0) {
+        PrintEstimatedStatistics& stats = m_result.print_statistics;
+        for (double& v : stats.volumes_per_color_change)
+            v *= compensation;
+        for (std::map<size_t, double>* volumes : { &stats.model_volumes_per_extruder, &stats.wipe_tower_volumes_per_extruder,
+                                                   &stats.support_volumes_per_extruder, &stats.flush_per_filament,
+                                                   &stats.total_volumes_per_extruder })
+            for (auto& [id, v] : *volumes)
+                v *= compensation;
+        for (auto& [role, filament] : stats.used_filaments_per_role) {
+            filament.first *= compensation;
+            filament.second *= compensation;
+        }
+    }
 
     if (m_orcaslicer_codex_continuous_fiber_filament_id >= 0 &&
         static_cast<size_t>(m_orcaslicer_codex_continuous_fiber_filament_id) < m_result.filament_diameters.size() &&

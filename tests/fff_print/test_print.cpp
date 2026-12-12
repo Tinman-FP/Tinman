@@ -1258,6 +1258,72 @@ TEST_CASE("Print statistics in custom G-code cannot be used in a calculation", "
     CHECK_THROWS_WITH(Slic3r::Test::gcode(print), Catch::Matchers::ContainsSubstring("known only after the G-code is generated"));
 }
 
+TEST_CASE("Used filament compensation scales the filament estimates, not the extrusion", "[Print]")
+{
+    struct Sliced
+    {
+        std::string     gcode;
+        PrintStatistics stats;
+    };
+    const auto slice = [](double compensation) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({
+            { "used_filament_compensation", compensation },
+            { "filament_density",           "1.25" },
+            { "filament_cost",              "20" },
+            { "machine_end_gcode",          "; volume at the end={extruded_volume_total}\n" },
+        });
+        Print print;
+        Model model;
+        init_print({ cube(20) }, print, model, config);
+        Sliced sliced;
+        sliced.gcode = Slic3r::Test::gcode(print);
+        sliced.stats = print.print_statistics();
+        return sliced;
+    };
+    const auto value_after = [](const std::string &gcode, const std::string &prefix) {
+        const size_t start = gcode.find("\n" + prefix);
+        REQUIRE(start != std::string::npos);
+        return std::stod(gcode.substr(start + 1 + prefix.size()));
+    };
+    // The G-code without its comments, the statistics among them.
+    const auto commands = [](const std::string &gcode) {
+        std::istringstream in(gcode);
+        std::string        out;
+        for (std::string line; std::getline(in, line);)
+            if (!boost::starts_with(line, ";"))
+                out += line + "\n";
+        return out;
+    };
+    const Sliced plain       = slice(1.);
+    const Sliced compensated = slice(0.955);
+
+    // At the default of 1 the estimate is the filament the extrusion moves feed.
+    double extruded = 0.;
+    GCodeReader reader;
+    reader.parse_buffer(plain.gcode, [&extruded](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.extruding(self) && line.dist_XY(self) > 0.f)
+            extruded += line.dist_E(self);
+    });
+    REQUIRE(extruded > 0.);
+    CHECK_THAT(plain.stats.total_used_filament, Catch::Matchers::WithinRel(extruded, 1e-4));
+    CHECK_THAT(value_after(plain.gcode, "; filament used [mm] ="), Catch::Matchers::WithinAbs(plain.stats.total_used_filament, 0.006));
+
+    // At 0.955 every estimate is that share of it, the G-code header and custom G-code variables included.
+    CHECK_THAT(compensated.stats.total_used_filament, Catch::Matchers::WithinRel(0.955 * plain.stats.total_used_filament, 1e-9));
+    CHECK_THAT(compensated.stats.total_extruded_volume, Catch::Matchers::WithinRel(0.955 * plain.stats.total_extruded_volume, 1e-9));
+    CHECK_THAT(compensated.stats.total_weight, Catch::Matchers::WithinRel(0.955 * plain.stats.total_weight, 1e-9));
+    CHECK_THAT(compensated.stats.total_cost, Catch::Matchers::WithinRel(0.955 * plain.stats.total_cost, 1e-9));
+    for (const std::string prefix : { "; filament used [mm] =", "; filament used [g] =", "; filament cost =" }) {
+        CAPTURE(prefix);
+        CHECK_THAT(value_after(compensated.gcode, prefix), Catch::Matchers::WithinAbs(0.955 * value_after(plain.gcode, prefix), 0.01));
+    }
+    CHECK_THAT(value_after(compensated.gcode, "; volume at the end="),
+               Catch::Matchers::WithinRel(0.955 * value_after(plain.gcode, "; volume at the end="), 1e-4));
+    // The moves stay the same.
+    CHECK(commands(compensated.gcode) == commands(plain.gcode));
+}
+
 TEST_CASE("export_gcode writes G-code without a result pointer", "[Print][export_gcode]")
 {
     Print print;
