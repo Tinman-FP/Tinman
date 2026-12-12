@@ -135,7 +135,7 @@ TEST_CASE("MCP bridge: tool calls become MCP results", "[mcp]")
 TEST_CASE("MCP bridge: a picture in a result becomes image content", "[mcp]")
 {
     const McpToolCaller tinman = [](const std::string&, const json&) {
-        return json{{"ok", true}, {"result", {{"view", "preview"}, {"image", {{"data", "iVBORw0KGgo="}, {"mimeType", "image/png"}}}}}}};
+        return json{{"ok", true}, {"result", {{"view", "preview"}, {"image", {{"data", "iVBORw0KGgo="}, {"mimeType", "image/png"}}}}}};
     };
     const json reply = mcp_handle_message(request(9, "tools/call", {{"name", "screenshot"}}), tinman);
     CHECK(reply["result"]["isError"] == false);
