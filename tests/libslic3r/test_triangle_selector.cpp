@@ -256,8 +256,8 @@ TEST_CASE("A 0.1 mm brush paints a disc of its size without over-splitting", "[T
     REQUIRE(painted_area(painted) <= PI * sqr(0.1) + 1e-6);
     REQUIRE(painted_area(painted) >= PI * sqr(0.1 - 0.02) - 1e-6);
 
-    // The selector splits down to radius / 5 along the brush edge, so the smaller dab costs about what a 0.4 mm one does.
-    REQUIRE(fine_bits < 2 * coarse_bits);
+    // The selector splits down to radius / 5 along the brush edge, so the smaller dab costs no more than a 0.4 mm one.
+    REQUIRE(fine_bits <= coarse_bits);
 
     SECTION("the painting saves and loads back unchanged") {
         TriangleSelector restored(mesh);
