@@ -296,6 +296,8 @@ PresetComboBox::PresetComboBox(wxWindow* parent, Preset::Type preset_type, const
     // parameters for an icon's drawing
     fill_width_height();
     Bind(wxEVT_COMBOBOX, &PresetComboBox::OnSelect, this);
+    // Typing into the open list filters it: users with many tuned presets no longer scroll for one.
+    GetDropDown().SetSearchable(true);
 }
 
 void PresetComboBox::OnSelect(wxCommandEvent& evt)
