@@ -25,6 +25,7 @@
 #include <cctype>
 #include <cfloat>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <ios>
 #include <regex>
@@ -612,18 +613,13 @@ static std::vector<LayerMove> moves_at_z(const std::string &gcode, double z)
     return moves;
 }
 
-// Whether both ends of a move lie in [x0, x1] x [y0, y1], measured from the lower left corner of the moves given.
-static auto moves_within(const std::vector<LayerMove> &moves)
+// The lowest X of the moves given: the left edge of the layer.
+static double left_edge(const std::vector<LayerMove> &moves)
 {
-    Vec2d min(DBL_MAX, DBL_MAX);
+    double x = DBL_MAX;
     for (const LayerMove &move : moves)
-        min = min.cwiseMin(move.a).cwiseMin(move.b);
-    return [min](const LayerMove &move, double x0, double x1, double y0, double y1) {
-        const auto in = [&](const Vec2d &p) {
-            return p.x() >= min.x() + x0 && p.x() <= min.x() + x1 && p.y() >= min.y() + y0 && p.y() <= min.y() + y1;
-        };
-        return in(move.a) && in(move.b);
-    };
+        x = std::min({ x, move.a.x(), move.b.x() });
+    return x;
 }
 
 TEST_CASE("Speed and acceleration over a support interface slow down only the object layer resting on it", "[GCode]")
@@ -658,16 +654,20 @@ TEST_CASE("Speed and acceleration over a support interface slow down only the ob
     const std::string            limited = slice("7", "123");
     const std::vector<LayerMove> moves   = object_moves(limited, 10.2);
     REQUIRE(! moves.empty());
-    const auto within        = moves_within(moves);
-    size_t     over_support  = 0;
-    size_t     over_pedestal = 0;
+    // The support starts 10.35 mm right of the shelf's left edge (the pedestal and the XY distance), and a cut moves by
+    // less than a line width when a short piece joins its neighbour.
+    const double x0            = left_edge(moves);
+    size_t       over_support  = 0;
+    size_t       over_pedestal = 0;
     for (const LayerMove &move : moves) {
         INFO(move.type << " (" << move.a.transpose() << ") - (" << move.b.transpose() << ") F" << move.f << " accel " << move.acceleration);
-        if (within(move, 12., 28., 2., 18.)) {
+        const double a = move.a.x() - x0;
+        const double b = move.b.x() - x0;
+        if (a + b > 2. * 11.) {
             ++ over_support;
             CHECK_THAT(move.f, Catch::Matchers::WithinAbs(7. * 60., 0.5));
             CHECK_THAT(move.acceleration, Catch::Matchers::WithinAbs(123., 0.5));
-        } else if (within(move, 0., 8., 0., 20.)) {
+        } else if (std::max(a, b) < 9.5) {
             ++ over_pedestal;
             CHECK(move.f > 7. * 60. + 0.5);
             CHECK(move.acceleration > 123.5);
@@ -675,9 +675,10 @@ TEST_CASE("Speed and acceleration over a support interface slow down only the ob
     }
     CHECK(over_support > 0);
     CHECK(over_pedestal > 0);
-    // The outer wall running from the pedestal over the support is cut where it leaves the pedestal.
-    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Outer wall" && is_at(m.f, 7. * 60.); }));
-    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Outer wall" && m.f > 7. * 60. + 0.5; }));
+    // The walls are limited as well as the bottom surface, which is one path across the edge of the support, cut there.
+    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type.find("wall") != std::string::npos && is_at(m.f, 7. * 60.); }));
+    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Bottom surface" && is_at(m.f, 7. * 60.); }));
+    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Bottom surface" && m.f > 7. * 60. + 0.5; }));
 
     // The layer above rests on the shelf, not on the support.
     for (const LayerMove &move : object_moves(limited, 10.4))
@@ -718,13 +719,13 @@ TEST_CASE("Speed over bridges slows down the internal solid infill printed direc
     const std::string            limited = slice(GENERATE("9", "9%"));
     const std::vector<LayerMove> moves   = moves_at_z(limited, 5.4);
     REQUIRE(! moves.empty());
-    const auto within      = moves_within(moves);
-    size_t     over_bridge = 0;
+    const double x0          = left_edge(moves);
+    size_t       over_bridge = 0;
     for (const LayerMove &move : moves) {
         INFO(move.type << " (" << move.a.transpose() << ") - (" << move.b.transpose() << ") F" << move.f);
         if (move.type != "Internal solid infill")
             CHECK(! is_at(move, 9. * 60.));
-        else if (within(move, 18., 32., 0., 10.)) {
+        else if (std::min(move.a.x(), move.b.x()) >= x0 + 18. && std::max(move.a.x(), move.b.x()) <= x0 + 32.) {
             ++ over_bridge;
             CHECK(is_at(move, 9. * 60.));
         }

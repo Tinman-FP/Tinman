@@ -34,7 +34,9 @@
 #include "GCode/TimelapsePosPicker.hpp"
 #include "libslic3r_version.h"
 
+#include "AABBTreeLines.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <cstdio>
 #include <array>

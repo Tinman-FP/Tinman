@@ -25,6 +25,7 @@
 #include "Layer.hpp"
 #include "Polygon.hpp"
 #include "Polyline.hpp"
+#include "Surface.hpp"
 #include "PrintBase.hpp"
 #include "ConnectedBodies.hpp"
 #include "PrintConfig.hpp"
