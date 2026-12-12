@@ -656,6 +656,8 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             Total_Cost_Placeholder,
             Total_Wipe_Tower_Cost_Placeholder,
             Total_Wipe_Tower_Filament_Placeholder,
+            Moving_Unretract_Start,
+            Moving_Unretract_End,
         };
 
         static const std::string& reserved_tag(ETags tag) { return reserved_tag(tag, s_IsBBLPrinter); }
@@ -1261,6 +1263,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         ExclusionVolumePathChecker m_exclusion_volume_path_checker;
         CachedPosition m_cached_position;
         bool m_wiping;
+        bool m_moving_unretract;
         bool m_flushing; // mark a section with real flush
         bool m_virtual_flushing; // mark a section with virtual flush, only for statistics
         bool m_wipe_tower;

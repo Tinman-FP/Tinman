@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <numeric>
+#include <optional>
 #include <memory>
 #include <sstream>
 #include <iomanip>
@@ -511,6 +512,19 @@ public:
 	WipeTowerWriter2& travel(const Vec2f &dest, float f = 0.f) 
 		{ return extrude_explicit(dest.x(), dest.y(), 0.f, f); }
 
+    // With set_print_travels() (tool changers), a travel that WipeTowerIntegration::append_tcr2 prints like a
+    // travel of the print, with its retraction and Z-hop (PrusaSlicer 3.0.0-alpha13, PD-21127). Otherwise a travel.
+    WipeTowerWriter2& print_travel(const Vec2f &dest, float f = 0.f)
+    {
+        const size_t gcode_length = m_gcode.size();
+        travel(dest, f);
+        if (m_print_travels && m_gcode.size() > gcode_length)
+            m_gcode.insert(m_gcode.size() - 1, " " + WipeTower::print_travel_tag());
+        return *this;
+    }
+
+    WipeTowerWriter2& set_print_travels(bool enable) { m_print_travels = enable; return *this; }
+
 	// Extrude a line from current position to x, y with the extrusion amount given by m_extrusion_flow.
 	WipeTowerWriter2& extrude(float x, float y, float f = 0.f)
 	{
@@ -535,8 +549,12 @@ public:
         if (y()-ld.y() > ld.y()+height-y())   // closer to the top
             index_of_closest = (index_of_closest==0 ? 3 : 2);
 
-        travel(corners[index_of_closest].x(), y());      // travel to the closest corner
-        travel(x(),corners[index_of_closest].y());
+        if (m_print_travels)
+            print_travel(corners[index_of_closest]); // travel to the closest corner
+        else {
+            travel(corners[index_of_closest].x(), y());      // travel to the closest corner
+            travel(x(),corners[index_of_closest].y());
+        }
 
         int i = index_of_closest;
         do {
@@ -913,7 +931,7 @@ public:
 
         int index_of_closest = get_closet_idx(segments);
         int i                = index_of_closest;
-        travel(segments[i].start); // travel to the closest points
+        print_travel(segments[i].start); // travel to the closest points
         segments[i].is_arc ? extrude_arc(segments[i].arcsegment, feedrate) : extrude(segments[i].end, feedrate);
         do {
             i = (i + 1) % segments.size();
@@ -953,6 +971,7 @@ private:
     float         m_used_filament_length = 0.f;
     GCodeFlavor   m_gcode_flavor;
     bool          m_enable_arc_fitting = false;
+    bool          m_print_travels = false;
     const std::vector<WipeTower2::FilamentParameters>& m_filpar;
 
 	std::string   set_format_X(float x)
@@ -1089,6 +1108,8 @@ WipeTower2::WipeTower2(const PrintConfig& config, const PrintRegionConfig& defau
     if (m_perimeter_speed == 0.f)
         m_perimeter_speed = 80.f;
 
+    m_deretraction_spread_ratio = float(config.wipe_tower_deretraction_spread_ratio.value);
+
 
     // If this is a single extruder MM printer, we will use all the SE-specific config values.
     // Otherwise, the defaults will be used to turn off the SE stuff.
@@ -1218,6 +1239,7 @@ void WipeTower2::set_extruder(size_t idx, const PrintConfig& config)
         // rounding issues with small volumes and high flow).
         m_filpar[idx].ramming_speed.push_back(flow);
         m_filpar[idx].multitool_ramming_time = flow > 0.f ? vol/flow : 0.f;
+        m_filpar[idx].multitool_ramming_volume = vol;
     }
 
     m_used_filament_length.resize(std::max(m_used_filament_length.size(), idx + 1)); // makes sure that the vector is big enough so we don't have to check later
@@ -1393,6 +1415,8 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
 	if (m_set_extruder_trimpot)
 		writer.set_extruder_trimpot(750);
 
+    std::optional<WipeTower::ToolChangeResult::DeretractionSpread> deretraction_spread;
+
     // Ram the hot material out of the melt zone, retract the filament into the cooling tubes and let it cool.
     if (tool != (unsigned int)-1){ 			// This is not the last change.
         // Without a ram — or with the boundary wipe start, where the ram band is
@@ -1409,9 +1433,20 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
         int wait_for_temp = interface_layer && m_filpar[tool].interface_print_temperature > 0 ?
                                 m_filpar[tool].interface_print_temperature :
                                 (is_first_layer() || m_filpar[tool].temperature == 0 ? m_filpar[tool].first_layer_temperature : m_filpar[tool].temperature);
+        // Tool changers: the purge starts one perimeter width down the road (see below). When the de-retraction
+        // is spread, the tool change returns right there and the spread ends there.
+        const Vec2f purge_start(writer.x(), writer.y() - m_perimeter_width);
+        const float spread_length = deretraction_spread_length(cleaning_box, purge_start.x(), tool);
+        if (spread_length > 0.f)
+            writer.set_position(purge_start);
         toolchange_Change(writer, tool, m_filpar[tool].material, wait_for_temp, true); // Change the tool, set a speed override for soluble and flex materials.
+        if (spread_length > 0.f)
+            deretraction_spread = WipeTower::ToolChangeResult::DeretractionSpread{
+                writer.rotated(purge_start + Vec2f((m_left_to_right ? 1.f : -1.f) * spread_length, 0.f)),
+                writer.pos_rotated(), purge_speed()};
         toolchange_Load(writer, cleaning_box);
-        writer.travel(writer.x(), writer.y()-m_perimeter_width); // cooling and loading were done a bit down the road
+        if (spread_length == 0.f)
+            writer.travel(writer.x(), writer.y()-m_perimeter_width); // cooling and loading were done a bit down the road
         int base_temp = is_first_layer() ? m_filpar[tool].first_layer_temperature : m_filpar[tool].temperature;
         if (interface_layer) {
             int interface_temp = m_filpar[tool].interface_print_temperature;
@@ -1435,6 +1470,8 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
                 writer.set_extruder_temp(base_temp, false, {}, m_gcode_flavor != gcfKlipper); // on Klipper M400 would stall the head over the tower
         }
         writer.append(";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Wipe_Tower_End) + "\n");
+        if (!m_semm)
+            m_purge_end = writer.pos();
         ++ m_num_tool_changes;
     } else
         toolchange_Unload(writer, cleaning_box, m_filpar[m_current_tool].material, m_filpar[m_current_tool].temperature, m_filpar[m_current_tool].temperature);
@@ -1455,7 +1492,9 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
     if (m_current_tool < m_used_filament_length.size())
         m_used_filament_length[m_current_tool] += writer.get_and_reset_used_filament_length();
 
-    return construct_tcr(writer, false, old_tool, false, interface_layer);
+    WipeTower::ToolChangeResult result = construct_tcr(writer, false, old_tool, false, interface_layer);
+    result.deretraction_spread = deretraction_spread;
+    return result;
 }
 
 
@@ -1832,10 +1871,13 @@ void WipeTower2::toolchange_Change(
     // Travel to where we assume we are. Custom toolchange or some special T code handling (parking extruder etc)
     // gcode could have left the extruder somewhere, we cannot just start extruding. We should also inform the
     // postprocessor that we absolutely want to have this in the gcode, even if it thought it is the same as before.
+    // On tool changers it is tagged for append_tcr2, which drops it when it spreads the de-retraction. The
+    // postprocessor removes the never skip tag up to the line end, so that goes last.
     Vec2f current_pos = writer.pos_rotated();
     writer.feedrate(m_travel_speed * 60.f) // see https://github.com/prusa3d/PrusaSlicer/issues/5483
           .append(std::string("G1 X") + Slic3r::float_to_string_decimal_point(current_pos.x())
                              +  " Y"  + Slic3r::float_to_string_decimal_point(current_pos.y())
+                             + (m_semm ? std::string() : " " + WipeTower::toolchange_travel_tag())
                              + never_skip_tag() + "\n"
     );
 
@@ -1910,8 +1952,7 @@ void WipeTower2::toolchange_Wipe(
 	float dy = wipe_row_spacing(is_first_layer()); // Don't use the extra spacing for the first layer, but do use the spacing resulting from increased flow.
     // All the calculations in all other places take the spacing into account for all the layers.
 
-	// If spare layers are excluded->if 1 or less toolchange has been done, it must be sill the first layer, too.So slow down.
-    const float target_speed = is_first_layer() || (m_num_tool_changes <= 1 && m_sparse_layers_skipped) ? m_first_layer_speed * 60.f : std::min(m_wipe_tower_max_purge_speed * 60.f, m_infill_speed * 60.f);
+    const float target_speed = purge_speed();
     float wipe_speed = 0.33f * target_speed;
 
     // if there is less than 2.5*line_width to the edge, advance straightaway (there is likely a blob anyway)
@@ -1969,7 +2010,10 @@ void WipeTower2::toolchange_Wipe(
         // completely (quantizing the purge up to the planned rows) so the next block
         // can start right above it without a blank band in between.
         if (!fill_box && x_to_wipe < WT_EPSILON) {
-            writer.travel(m_left_to_right ? xl + 1.5f*line_width : xr - 1.5f*line_width, writer.y(), 7200);
+            // Tool changers start finish_layer() where the purge ended instead of travelling back over the purge line
+            // (PrusaSlicer 3.0.0-alpha13, PD-21127).
+            if (m_semm)
+                writer.travel(m_left_to_right ? xl + 1.5f*line_width : xr - 1.5f*line_width, writer.y(), 7200);
 			break;
 		}
 		// stepping to the next line:
@@ -1992,6 +2036,32 @@ void WipeTower2::toolchange_Wipe(
 
 
 
+
+float WipeTower2::purge_speed() const
+{
+    // If spare layers are excluded->if 1 or less toolchange has been done, it must be sill the first layer, too.So slow down.
+    return is_first_layer() || (m_num_tool_changes <= 1 && m_sparse_layers_skipped) ? m_first_layer_speed * 60.f :
+                                                                                       std::min(m_wipe_tower_max_purge_speed * 60.f, m_infill_speed * 60.f);
+}
+
+// Ported from PrusaSlicer 3.0.0-alpha13, WipeTower::deretraction_spread_length() (PD-21127).
+float WipeTower2::deretraction_spread_length(const WipeTower::box_coordinates &cleaning_box, float purge_start_x, size_t new_tool) const
+{
+    if (m_semm || m_deretraction_spread_ratio <= 0.f || m_filpar[new_tool].multitool_ramming_volume <= 0.f)
+        return 0.f;
+
+    // Mirrors the start of toolchange_Wipe(): close to the edge it advances to the next line, otherwise it purges up to the edge.
+    const float line_width       = wipe_line_width();
+    const float distance_to_edge = m_left_to_right ? cleaning_box.rd.x() - purge_start_x : purge_start_x - cleaning_box.ld.x();
+    if (distance_to_edge < 2.5f * line_width)
+        return 0.f;
+
+    // The first purge line ends at the edge, or 1.5 line widths before it when purging to the left.
+    const float max_length = m_left_to_right ? distance_to_edge : distance_to_edge - 1.5f * line_width;
+    const float length     = volume_to_length(m_filpar[new_tool].multitool_ramming_volume, m_perimeter_width, m_layer_height) /
+                         m_extra_flow * m_deretraction_spread_ratio;
+    return std::min(length, max_length);
+}
 
 WipeTower::ToolChangeResult WipeTower2::finish_layer()
 {
@@ -2018,8 +2088,13 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer()
                              m_wipe_tower_width - 2 * m_perimeter_width, current_depth-m_perimeter_width);
 
 
-    writer.set_initial_position((m_left_to_right ? fill_box.ru : fill_box.lu), // so there is never a diagonal travel
-                                 m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation);
+    Vec2f start_position = m_left_to_right ? fill_box.ru : fill_box.lu; // so there is never a diagonal travel
+    if (m_purge_end)
+        // Tool changers start where the last purge ended (PrusaSlicer 3.0.0-alpha13, PD-21127). The tool change
+        // writer is shifted by the layer depth on reversed layers.
+        start_position = *m_purge_end + Vec2f(0.f, m_current_shape == SHAPE_REVERSED ? m_layer_info->depth : 0.f);
+    writer.set_initial_position(start_position, m_wipe_tower_width, m_wipe_tower_depth, m_internal_rotation)
+          .set_print_travels(!m_semm);
 
     bool toolchanges_on_layer = m_layer_info->toolchanges_depth() > WT_EPSILON;
 
@@ -2027,9 +2102,11 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer()
     if (fill_box.ru.y() - fill_box.rd.y() > m_perimeter_width - WT_EPSILON)
         writer.rectangle(fill_box.ld, fill_box.rd.x()-fill_box.ld.x(), fill_box.ru.y()-fill_box.rd.y(), feedrate);
 
-    // we are in one of the corners, travel to ld along the perimeter:
-    if (writer.x() > fill_box.ld.x()+EPSILON) writer.travel(fill_box.ld.x(),writer.y());
-    if (writer.y() > fill_box.ld.y()+EPSILON) writer.travel(writer.x(),fill_box.ld.y());
+    // we are in one of the corners, travel to ld along the perimeter (tool changers travel straight to the infill):
+    if (m_semm) {
+        if (writer.x() > fill_box.ld.x()+EPSILON) writer.travel(fill_box.ld.x(),writer.y());
+        if (writer.y() > fill_box.ld.y()+EPSILON) writer.travel(writer.x(),fill_box.ld.y());
+    }
 
     // Extrude infill to support the material to be printed above.
     const float dy = (fill_box.lu.y() - fill_box.ld.y() - m_perimeter_width);
@@ -2037,7 +2114,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer()
     float right = fill_box.ru.x() - 2 * m_perimeter_width;
     if (dy > m_perimeter_width)
     {
-        writer.travel(fill_box.ld + Vec2f(m_perimeter_width * 2, 0.f))
+        writer.print_travel(fill_box.ld + Vec2f(m_perimeter_width * 2, 0.f))
             .append(";--------------------\n"
                     "; CP EMPTY GRID START\n")
             .comment_with_value(" layer #", m_num_layer_changes + 1);
@@ -2079,7 +2156,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer()
             const float dx = (right-left)/n;
             for (int i=1;i<=n;++i) {
                 float x=left+dx*i;
-                writer.travel(x,writer.y());
+                writer.print_travel(Vec2f(x, writer.y()));
                 writer.extrude(x,i%2 ? fill_box.rd.y() : fill_box.ru.y());
             }
         }
@@ -2115,7 +2192,7 @@ WipeTower::ToolChangeResult WipeTower2::finish_layer()
         for (size_t i = 0; i < loops_num; ++ i) {
             poly = offset(poly, scale_(spacing)).front();
             int cp = poly.closest_point_index(Point::new_scale(writer.x(), writer.y()));
-            writer.travel(unscale(poly.points[cp]).cast<float>());
+            writer.print_travel(unscale(poly.points[cp]).cast<float>());
             for (int i=cp+1; true; ++i ) {
                 if (i==int(poly.points.size()))
                     i = 0;
@@ -2431,8 +2508,10 @@ int WipeTower2::first_toolchange_to_nonsoluble_nonsupport(
     return 0;
 }
 
+// print_travel: tool changers print the joining travel like a travel of the print (see WipeTower::print_travel_tag()).
 static WipeTower::ToolChangeResult merge_tcr(WipeTower::ToolChangeResult& first,
-                                             WipeTower::ToolChangeResult& second)
+                                             WipeTower::ToolChangeResult& second,
+                                             bool print_travel)
 {
     assert(first.new_tool == second.initial_tool);
     WipeTower::ToolChangeResult out = first;
@@ -2440,13 +2519,15 @@ static WipeTower::ToolChangeResult merge_tcr(WipeTower::ToolChangeResult& first,
     if (first.end_pos != second.start_pos)
         out.gcode += "G1 X" + Slic3r::float_to_string_decimal_point(second.start_pos.x(), 3)
                      + " Y" + Slic3r::float_to_string_decimal_point(second.start_pos.y(), 3)
-                     + " F7200\n";
+                     + " F7200" + (print_travel ? " " + WipeTower::print_travel_tag() : std::string()) + "\n";
     out.gcode += second.gcode;
     out.extrusions.insert(out.extrusions.end(), second.extrusions.begin(), second.extrusions.end());
     out.end_pos = second.end_pos;
     out.wipe_path = second.wipe_path;
     out.initial_tool = first.initial_tool;
     out.new_tool = second.new_tool;
+    if (!out.deretraction_spread)
+        out.deretraction_spread = second.deretraction_spread;
     return out;
 }
 
@@ -2571,11 +2652,11 @@ void WipeTower2::generate(std::vector<std::vector<WipeTower::ToolChangeResult>> 
         }
         else {
             if (idx == -1) {
-                layer_result[0] = merge_tcr(finish_layer_tcr, layer_result[0]);
+                layer_result[0] = merge_tcr(finish_layer_tcr, layer_result[0], !m_semm);
                 layer_result[0].force_travel = true;
             }
             else
-                layer_result[idx] = merge_tcr(layer_result[idx], finish_layer_tcr);
+                layer_result[idx] = merge_tcr(layer_result[idx], finish_layer_tcr, !m_semm);
         }
 
         if (layer.combined_away)
@@ -2775,7 +2856,7 @@ Polygon WipeTower2::generate_support_cone_wall(
             }
         }
     }
-    writer.travel(pts[start_i].first);
+    writer.print_travel(pts[start_i].first);
 
     // Now actually extrude the boundary (and possibly infill):
     int i = start_i + 1 == int(pts.size()) ? 0 : start_i + 1;
@@ -2787,11 +2868,11 @@ Polygon WipeTower2::generate_support_cone_wall(
                 // Extrude the infill and travel back to where we were.
                 bool mirror = ((pts[i].first.y() - center.y()) * (unscale(polylines.front().points.front()).y() - center.y())) < 0.;
                 for (const Polyline& line : polylines) {
-                    writer.travel(center - (mirror ? 1.f : -1.f) * (unscale(line.points.front()).cast<float>() - center));
+                    writer.print_travel(center - (mirror ? 1.f : -1.f) * (unscale(line.points.front()).cast<float>() - center));
                     for (size_t i = 0; i < line.points.size(); ++i)
                         writer.extrude(center - (mirror ? 1.f : -1.f) * (unscale(line.points[i]).cast<float>() - center));
                 }
-                writer.travel(pts[i].first);
+                writer.print_travel(pts[i].first);
             }
         }
         if (++i == int(pts.size()))

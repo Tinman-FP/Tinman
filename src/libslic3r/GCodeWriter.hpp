@@ -125,6 +125,12 @@ public:
     // extra_retract adds a small over-extrusion to the deretract move (PETG pre-extrusion).
     // Default 0 -> byte-identical to the plain deretract.
     std::string unretract(float extra_retract = 0.f);
+    // Whether unretract() would de-retract the current filament and the de-retraction can be done while moving
+    // (PrusaSlicer 3.0.0-alpha13, PD-21127).
+    bool        can_unretract_while_moving() const;
+    // De-retracts while moving from the current position to end, so the material is spread along the move.
+    // max_feedrate (mm/min) limits the feedrate that keeps the de-retraction speed.
+    std::string unretract_while_moving(const Vec2d &end, double max_feedrate);
     // do lift instantly
     std::string eager_lift(const LiftType type);
     // record a lift request, do realy lift in next travel

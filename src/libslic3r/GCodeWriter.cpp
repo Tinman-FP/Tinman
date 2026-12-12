@@ -1562,6 +1562,42 @@ std::string GCodeWriter::unretract(float extra_retract)
 }
 
 
+bool GCodeWriter::can_unretract_while_moving() const
+{
+    // Firmware de-retraction cannot move and MakerWare needs its extruder-on command. Without a retraction there is
+    // nothing to spread.
+    const Extruder *extruder = filament();
+    if (extruder == nullptr || config.use_firmware_retraction || FLAVOR_IS(gcfMakerWare))
+        return false;
+    const double retracted = extruder->is_share_extruder() ? extruder->get_share_retracted_length() : extruder->retracted();
+    return GCodeFormatter::quantize_e(retracted + extruder->restart_extra(), high_precision()) != 0.;
+}
+
+std::string GCodeWriter::unretract_while_moving(const Vec2d &end, double max_feedrate)
+{
+    assert(can_unretract_while_moving());
+    const double dE          = filament()->unretract();
+    const double move_length = (end - m_pos.head<2>()).norm();
+    // The feedrate that keeps the de-retraction speed, unless that is faster than max_feedrate. Without a move,
+    // the de-retraction speed.
+    const double feedrate    = std::min(max_feedrate, (move_length > EPSILON ? move_length / dE : 1.) * filament()->deretract_speed() * 60.);
+    m_pos.x() = end.x();
+    m_pos.y() = end.y();
+    this->set_current_position_clear(true);
+
+    const Vec2d point_on_plate = { end.x() - m_x_offset, end.y() - m_y_offset };
+    const bool  high_precision = this->high_precision();
+    GCodeG1Formatter w(high_precision);
+    if (has_axis_remap())
+        w.emit_xyz(apply_axis_remap(Vec3d(point_on_plate.x(), point_on_plate.y(), m_pos.z())));
+    else
+        w.emit_xy(point_on_plate);
+    w.emit_e(filament()->E_to_emit(high_precision));
+    w.emit_f(feedrate);
+    w.emit_comment(GCodeWriter::full_gcode_comment, " ; unretract");
+    return w.string();
+}
+
 std::string GCodeWriter::unlift()
 {
     std::string gcode;
