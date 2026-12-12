@@ -181,9 +181,9 @@ TEST_CASE("Discarded backups are kept, newest first, up to the limit", "[Project
     }
 
     SECTION("only the newest are kept, and nothing else is touched") {
-        for (int hour = 1; hour <= 7; ++hour)
-            make_backup(dir / ("2026-12-0" + std::to_string(hour) + "_10-00-00_P" + std::to_string(hour)), DEAD_PID, true,
-                        local_time(2026, 12, hour, 10, 0, 0));
+        for (int day = 1; day <= 7; ++day)
+            make_backup(dir / ("2026-12-0" + std::to_string(day) + "_10-00-00_P" + std::to_string(day)), DEAD_PID, true,
+                        local_time(2026, 12, day, 10, 0, 0));
         const fs::path mine = dir / "my notes";
         fs::create_directories(mine);
         save_string_file(dir / "readme.txt", "keep");
@@ -192,8 +192,8 @@ TEST_CASE("Discarded backups are kept, newest first, up to the limit", "[Project
         REQUIRE(removed.size() == 2);
         CHECK_FALSE(fs::exists(dir / "2026-12-01_10-00-00_P1"));
         CHECK_FALSE(fs::exists(dir / "2026-12-02_10-00-00_P2"));
-        for (int hour = 3; hour <= 7; ++hour)
-            CHECK(fs::exists(dir / ("2026-12-0" + std::to_string(hour) + "_10-00-00_P" + std::to_string(hour))));
+        for (int day = 3; day <= 7; ++day)
+            CHECK(fs::exists(dir / ("2026-12-0" + std::to_string(day) + "_10-00-00_P" + std::to_string(day))));
         CHECK(fs::exists(mine));
         CHECK(fs::exists(dir / "readme.txt"));
 
