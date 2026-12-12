@@ -2053,7 +2053,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             // Orca: pass the configured lift type, as append_tcr does above. lazy_lift() keeps
             // the first type it is given, so the NormalLift default would pin this hop to a
             // standing move.
-            gcode += gcodegen.retract(false, false, travel_lift_type(gcodegen));
+            gcode += gcodegen.retract(false, false, travel_lift_type(gcodegen, false));
             gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
             if (!tcr.priming && gcodegen.last_pos_defined())
                 gcode += travel_to_tower_gap(gcodegen, gcodegen.last_pos(), start_wipe_pos);
@@ -2431,14 +2431,16 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
     }
 
     // The lift type of the print's travels for the current filament. Slope and spiral lifts need a known head position.
-    LiftType WipeTowerIntegration::travel_lift_type(GCode &gcodegen) const
+    // Auto Lift spirals on the travel to the tower; inside the tower it slopes, as GCode::needs_retraction() does for a
+    // travel that crosses no overhang.
+    LiftType WipeTowerIntegration::travel_lift_type(GCode &gcodegen, bool inside_tower) const
     {
         if (gcodegen.writer().filament() == nullptr || !gcodegen.writer().is_current_position_clear())
             return LiftType::NormalLift;
         ZHopType z_hop_type = ZHopType(gcodegen.config().z_hop_types.get_at(
             gcodegen.get_filament_config_index((int) gcodegen.writer().filament()->id())));
         if (z_hop_type == ZHopType::zhtAuto)
-            z_hop_type = ZHopType::zhtSpiral;
+            z_hop_type = inside_tower ? ZHopType::zhtSlope : ZHopType::zhtSpiral;
         return gcodegen.to_lift_type(z_hop_type);
     }
 
@@ -2503,7 +2505,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             writer.set_position(Vec3d(travel_start.x() + plate_origin.x(), travel_start.y() + plate_origin.y(), z));
             writer.set_current_position_clear(true);
             gcodegen.m_wipe.reset_path();
-            out += gcodegen.retract(false, false, travel_lift_type(gcodegen));
+            out += gcodegen.retract(false, false, travel_lift_type(gcodegen, true));
             out += writer.travel_to_xyz(Vec3d(position.x() + plate_origin.x(), position.y() + plate_origin.y(), z), "Travel in the wipe tower");
             out += writer.unlift();
             // De-retract after the travel, unless only the tool change follows and its retraction is longer than the

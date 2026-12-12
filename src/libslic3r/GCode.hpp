@@ -176,7 +176,7 @@ private:
     // by travels with the print retraction and Z-hop. position, the nozzle position in G-code coordinates, follows
     // the G-code.
     std::string expand_print_travels(GCode &gcodegen, const std::string &tower_gcode, Vec2f &position, double z) const;
-    LiftType travel_lift_type(GCode &gcodegen) const;
+    LiftType travel_lift_type(GCode &gcodegen, bool inside_tower) const;
     // Left / right edges of the wipe tower, for the planning of wipe moves.
     const float                                                  m_left;
     const float                                                  m_right;
