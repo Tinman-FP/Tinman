@@ -9,6 +9,7 @@
 #include <vector>
 #include <utility>
 #include <iterator>
+#include <wx/chartype.h>
 #include <wx/dc.h>
 #include <wx/dcclient.h>
 #include <wx/display.h>
@@ -17,6 +18,7 @@
 #include <wx/event.h>
 #include <wx/popupwin.h>
 #include <wx/stattext.h>
+#include <wx/string.h>
 #include <wx/gdicmn.h>
 #include <wx/tokenzr.h>
 #include <wx/window.h>
@@ -360,7 +362,7 @@ void DropDown::paintNow()
     Refresh();
 }
 
-static wxSize GetBmpSize(wxBitmap & bmp)
+static wxSize GetBmpSize(const wxBitmap &bmp)
 {
     if (!bmp.IsOk())
         return wxSize(0, 0);
