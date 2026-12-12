@@ -177,6 +177,13 @@ bool GLGizmoMmuSegmentation::on_init()
         toggle_wireframe_shortcut
     };
 
+    m_shortcuts_height_range = {
+        paint_shortcut,
+        erase_shortcut,
+        {ctrl + _L("Mouse wheel"), m_desc["height_range"]},
+        toggle_wireframe_shortcut
+    };
+
     init_extruders_data();
 
     return true;
@@ -308,7 +315,7 @@ void GLGizmoMmuSegmentation::render_tooltip_button(float x, float y)
 {
     auto get_shortcuts = [this]() -> std::vector<std::pair<wxString, wxString>> {
         switch (m_tool_type) {
-        case ToolType::BRUSH: return m_shortcuts_brush;
+        case ToolType::BRUSH: return m_cursor_type == TriangleSelector::HEIGHT_RANGE ? m_shortcuts_height_range : m_shortcuts_brush;
 
         case ToolType::BUCKET_FILL:
         case ToolType::SMART_FILL: return m_shortcuts_bucket_fill;
@@ -623,15 +630,8 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
     else if (m_current_tool == ImGui::HeightRangeIcon) {
         m_tool_type   = ToolType::BRUSH;
         m_cursor_type = TriangleSelector::CursorType::HEIGHT_RANGE;
-        ImGui::AlignTextToFramePadding();
-        m_imgui->text(m_desc["height_range"] + ":");
-        ImGui::SameLine(sliders_left_width);
-        ImGui::PushItemWidth(sliders_width);
-        std::string format_str = std::string("%.2f") + I18N::translate_utf8("mm", "Height range," "Facet in [cursor z, cursor z + height] will be selected.");
-        m_imgui->bbl_slider_float_style("##cursor_height", &m_cursor_height, CursorHeightMin, CursorHeightMax, format_str.data(), 1.0f, true);
-        ImGui::SameLine(drag_left_width + sliders_left_width);
-        ImGui::PushItemWidth(1.5 * slider_icon_width);
-        ImGui::BBLDragFloat("##cursor_height_input", &m_cursor_height, 0.05f, 0.0f, 0.0f, "%.2f");
+        render_cursor_height_input(m_desc["height_range"] + ":", sliders_left_width, sliders_width, drag_left_width + sliders_left_width,
+                                   1.5f * slider_icon_width);
     }
     else if (m_current_tool == ImGui::GapFillIcon) {
         m_tool_type = ToolType::GAP_FILL;
