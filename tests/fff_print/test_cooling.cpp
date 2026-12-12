@@ -480,6 +480,26 @@ int most_common_outer_wall_fan(const std::string &gcode)
     return std::max_element(moves.begin(), moves.end(), [](const auto &l, const auto &r) { return l.second < r.second; })->first;
 }
 
+// Fan commands of the layers from the third up that the next fan command replaces before anything is extruded.
+int superseded_fan_commands(const std::string &gcode)
+{
+    std::istringstream input(gcode);
+    std::string line;
+    int  layer = -1, superseded = 0;
+    bool fan_set = false;
+    while (std::getline(input, line)) {
+        if (line.rfind(";TEST_LAYER=", 0) == 0) {
+            layer = std::stoi(line.substr(12));
+        } else if (line.rfind("M106 S", 0) == 0 || line.rfind("M107", 0) == 0) {
+            superseded += fan_set && layer >= 2 ? 1 : 0;
+            fan_set = true;
+        } else if (line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos) {
+            fan_set = false;
+        }
+    }
+    return superseded;
+}
+
 // The G-code without its comments, such as the configuration block.
 std::string gcode_commands(const std::string &gcode)
 {
@@ -582,7 +602,10 @@ TEST_CASE("With the overhang fan on too, the higher of the two fan speeds is use
     });
     const auto [overhang, expected] = GENERATE(table<double, int>({ { 0.25, 50 }, { 0.5, 60 } }));
     CAPTURE(overhang);
-    const auto [lowest, highest] = outer_wall_fan_range(slice({ overhanging_frustum(overhang) }, config));
+    const std::string gcode = slice({ overhanging_frustum(overhang) }, config);
+    const auto [lowest, highest] = outer_wall_fan_range(gcode);
     CHECK(lowest >= expected - 5);
     CHECK(highest <= expected + 5);
+    // Both fans change at the start of each outer wall, with one fan command.
+    CHECK(superseded_fan_commands(gcode) == 0);
 }
