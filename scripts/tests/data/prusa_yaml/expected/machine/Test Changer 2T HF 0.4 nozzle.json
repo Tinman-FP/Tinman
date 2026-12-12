@@ -1,0 +1,96 @@
+{
+    "type": "machine",
+    "name": "Test Changer 2T HF 0.4 nozzle",
+    "inherits": "",
+    "from": "User",
+    "instantiation": "true",
+    "version": "2.5.1.0",
+    "change_filament_gcode": "{tools_used = tools_used + 1}\nG1 E-{retraction_length[current_extruder]} F{retraction_speed[current_extruder] * 60}\nM109 S{nozzle_temperature[next_extruder]}\n{if (filament_flush_volumetric_speed[next_extruder] / (3.14159 * filament_diameter[next_extruder] * filament_diameter[next_extruder] / 4)) > 0}G1 E5 F{(filament_flush_volumetric_speed[next_extruder] / (3.14159 * filament_diameter[next_extruder] * filament_diameter[next_extruder] / 4)) * 60}{endif}\n{if travel_ramping_lift[next_extruder]}G1 Z{z_hop[next_extruder]}{endif}\n{if !is_nil(filament_retract_length_toolchange[next_extruder])}G1 E{retract_length_toolchange[next_extruder]}{endif}",
+    "default_bed_type": "Textured PEI Plate",
+    "default_filament_profile": [
+        "Test PLA @Test Changer 2T HF 0.4",
+        "Test PLA @Test Changer 2T HF 0.4"
+    ],
+    "default_nozzle_volume_type": [
+        "High Flow",
+        "High Flow"
+    ],
+    "default_print_profile": "0.20mm Normal @Test Changer 2T HF 0.4",
+    "deretraction_speed": [
+        "30",
+        "30"
+    ],
+    "disable_m73": "0",
+    "emit_machine_limits_to_gcode": "1",
+    "extruder_type": [
+        "Direct Drive",
+        "Direct Drive"
+    ],
+    "extruder_variant_list": [
+        "Direct Drive High Flow",
+        "Direct Drive High Flow"
+    ],
+    "gcode_flavor": "marlin2",
+    "machine_max_speed_x": [
+        "300",
+        "150"
+    ],
+    "machine_start_gcode": "{global tools_used = 0}\nM862.1 P{nozzle_diameter[0]} A{((required_nozzle_HRC[0] > 0) ? 1 : 0)} F{(true ? 1 : 0)}\nM104 S{nozzle_temperature_initial_layer[initial_tool]} ; \"temperature\" outside braces stays\nM140 S[bed_temperature_initial_layer]\nM104 S{if (idle_temperature[initial_tool] == 0)}100{else}{idle_temperature[initial_tool]}{endif}\n; wall width {outer_wall_line_width}\n",
+    "machine_tool_change_time": "10",
+    "max_layer_height": [
+        "0.3",
+        "0.3"
+    ],
+    "min_layer_height": [
+        "0.07",
+        "0.07"
+    ],
+    "nozzle_diameter": [
+        "0.4",
+        "0.4"
+    ],
+    "printable_area": [
+        "0x0",
+        "200x0",
+        "200x200",
+        "0x200"
+    ],
+    "printable_height": "220",
+    "printer_extruder_id": [
+        "1",
+        "2"
+    ],
+    "printer_extruder_variant": [
+        "Direct Drive High Flow",
+        "Direct Drive High Flow"
+    ],
+    "printer_model": "Test Changer 2T",
+    "printer_notes": "Generated from PrusaSlicer 3.0 vendor presets TestVendor 0.0.1, printer configuration tc-2t (TESTCHANGER2T).",
+    "printer_variant": "0.4",
+    "retract_before_wipe": [
+        "80%",
+        "80%"
+    ],
+    "retraction_length": [
+        "0.7",
+        "0.7"
+    ],
+    "retraction_speed": [
+        "45",
+        "45"
+    ],
+    "thumbnails": "16x16/QOI,300x200/PNG",
+    "travel_slope": [
+        "2",
+        "2"
+    ],
+    "z_hop": [
+        "1.5",
+        "1.5"
+    ],
+    "z_hop_types": [
+        "Slope Lift",
+        "Slope Lift"
+    ],
+    "printer_settings_id": "Test Changer 2T HF 0.4 nozzle"
+}

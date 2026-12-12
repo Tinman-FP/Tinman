@@ -1,0 +1,48 @@
+kind: print
+id: '*common print*'
+values:
+  perimeters: 2
+  fill_density: 15%
+  fill_pattern: stars
+  top_fill_pattern: monotoniclines
+  seam_position: rear
+  support_material: enforcers_only
+  support_material_style: organic
+  ironing_type: top
+  external_perimeters_first: 0
+  arc_fitting: emit_center
+  gcode_label_objects: firmware
+  max_print_speed: 200
+  perimeter_extruder: 1
+  wipe_tower: true
+  output_filename_format: '{input_filename_base}_{temperature[0]}.gcode'
+---
+kind: print
+id: test prints
+inherits: ['*common print*']
+condition: printer.model == "TESTCHANGER"
+match_mode: all_matches
+values:
+  default_tool_print: 0.20mm Normal ★
+  default_material: Test PLA
+variants:
+- condition: tool.nozzle_diameter >= 0.6
+  id: n06
+  variants:
+  - name: 0.30mm
+    id: p030
+    values:
+      layer_height: 0.3
+- condition: tool.nozzle_diameter == 0.4
+  id: n04
+  variants:
+  - name: 0.15mm
+    id: p015
+    values:
+      layer_height: 0.15
+      first_layer_height: 0.2
+  - name: 0.20mm
+    id: p020
+    values:
+      layer_height: 0.2
+      first_layer_height: 0.2

@@ -1,0 +1,53 @@
+{
+    "type": "process",
+    "name": "0.20mm Normal @Test Changer 2T HF 0.4",
+    "inherits": "",
+    "from": "User",
+    "instantiation": "true",
+    "version": "2.5.1.0",
+    "compatible_printers": [
+        "Test Changer 2T HF 0.4 nozzle"
+    ],
+    "compatible_printers_condition": "",
+    "enable_arc_fitting": "enabled",
+    "enable_prime_tower": "1",
+    "enable_support": "1",
+    "filename_format": "{input_filename_base}_{nozzle_temperature[0]}.gcode",
+    "gcode_label_objects": "1",
+    "initial_layer_line_width": "0.5",
+    "initial_layer_print_height": "0.2",
+    "inner_wall_speed": [
+        "200"
+    ],
+    "ironing_type": "no ironing",
+    "layer_height": "0.2",
+    "outer_wall_line_width": "0.45",
+    "outer_wall_speed": [
+        "150"
+    ],
+    "print_extruder_id": [
+        "1"
+    ],
+    "print_extruder_variant": [
+        "Direct Drive High Flow"
+    ],
+    "seam_position": "back",
+    "small_perimeter_speed": [
+        "100"
+    ],
+    "sparse_infill_density": "15%",
+    "sparse_infill_pattern": "tri-hexagon",
+    "support_interface_speed": [
+        "80"
+    ],
+    "support_object_xy_distance": "0.27",
+    "support_speed": [
+        "100"
+    ],
+    "support_style": "organic",
+    "support_type": "tree(manual)",
+    "top_surface_pattern": "monotonicline",
+    "wall_loops": "2",
+    "wall_sequence": "inner wall/outer wall",
+    "print_settings_id": "0.20mm Normal @Test Changer 2T HF 0.4"
+}

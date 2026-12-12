@@ -5,6 +5,7 @@ Top-level scripts:
 - `collect_baseline_manifest.py` records a local installed-app manifest. Review output before committing because local runs may include private paths or machine details.
 - `verify_orcaslicer_codex.py` validates an installed TinManX1 app on a local machine.
 - `install_orcaslicer_codex_app.py` supports local app installation workflows.
+- `prusa_yaml/prusa_yaml_to_tinman.py` generates Tinman presets from PrusaSlicer 3.0's YAML vendor presets, such as the CORE One INDX, and compares them with the bundled ones. See `prusa_yaml/README.md`.
 
 `source-helpers/` is the single editable source for TinManX1 helper scripts:
 
