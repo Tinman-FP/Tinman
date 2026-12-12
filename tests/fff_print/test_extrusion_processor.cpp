@@ -318,7 +318,8 @@ constexpr double edge_affected_length = 3. * caged_wall_width;
 std::vector<ExtendedPoint<2>> sampled_wall_along_edge(double                              wall_end_x,
                                                       const std::function<float(float)>& distance_to_speed,
                                                       float                               min_distance,
-                                                      float                               fan_overlap_threshold)
+                                                      float                               fan_overlap_threshold,
+                                                      const std::function<float(float)>& distance_to_fan = {})
 {
     const AABBTreeLines::LinesDistancer<Linef> prev_layer(std::vector<Linef>{
         {{0., 0.}, {edge_run_length + 10., 0.}},
@@ -330,7 +331,7 @@ std::vector<ExtendedPoint<2>> sampled_wall_along_edge(double                    
     const Points wall{Point::new_scale(edge_run_length, wall_y), Point::new_scale(wall_end_x, wall_y)};
 
     return estimate_points_properties<true, true, true, true>(wall, prev_layer, caged_wall_width, -1.f, min_distance,
-                                                              distance_to_speed, fan_overlap_threshold);
+                                                              distance_to_speed, fan_overlap_threshold, distance_to_fan);
 }
 
 // Length printed with the overhang fan on: segments with either end's overlap at or below the threshold.
@@ -583,6 +584,42 @@ TEST_CASE("A wall is left whole where neither its speed nor its cooling changes"
                                                                          fan_overlap_threshold);
 
     REQUIRE(points.size() == 3);
+}
+
+TEST_CASE("The graded overhang fan interpolates between its speeds", "[ExtrusionProcessor]")
+{
+    const std::array<int, 4> speeds{100, 80, 60, 40}; // At 0, 25, 50 and 75% overlap
+    CHECK(graded_overhang_fan_speed(-0.5f, speeds) == 100.f);
+    CHECK(graded_overhang_fan_speed(0.f, speeds) == 100.f);
+    CHECK(graded_overhang_fan_speed(0.5f, speeds) == 60.f);
+    CHECK(graded_overhang_fan_speed(0.75f, speeds) == 40.f);
+    CHECK_THAT(graded_overhang_fan_speed(0.6f, speeds), Catch::Matchers::WithinAbs(52., 1e-4));
+    CHECK_THAT(graded_overhang_fan_speed(0.875f, speeds), Catch::Matchers::WithinAbs(20., 1e-4));
+    CHECK(graded_overhang_fan_speed(1.f, speeds) == 0.f);
+    CHECK(graded_overhang_fan_speed(1.5f, speeds) == 0.f);
+}
+
+// With one speed and no threshold fan, the graded fan alone splits the wall, so only the part beside the step is
+// cooled, and more where it overhangs more.
+TEST_CASE("A wall is split where only the graded overhang fan changes", "[ExtrusionProcessor]")
+{
+    const std::function<float(float)> distance_to_speed = [](float) { return 70.f; };
+    const std::array<int, 4>          speeds{100, 80, 60, 40};
+    const std::function<float(float)> distance_to_fan   = [&speeds](float distance) {
+        return graded_overhang_fan_speed(1.f - distance / float(caged_wall_width), speeds);
+    };
+
+    const std::vector<ExtendedPoint<2>> points = sampled_wall_along_edge(-edge_wall_end_past, distance_to_speed, -1.f, -1.f,
+                                                                         distance_to_fan);
+    REQUIRE(points.size() > 3);
+    double cooled = 0.;
+    for (size_t i = 0; i + 1 < points.size(); ++i)
+        if (distance_to_fan(std::max(points[i].distance, points[i + 1].distance)) > graded_overhang_fan_min_change)
+            cooled += (points[i + 1].position - points[i].position).norm();
+    CHECK(cooled > 0.);
+    CHECK(cooled < edge_affected_length);
+    // The step past the previous layer asks for more than the edge crossing before it.
+    CHECK(distance_to_fan(points.back().distance) > distance_to_fan(points[points.size() - 2].distance) + 20.f);
 }
 
 namespace {

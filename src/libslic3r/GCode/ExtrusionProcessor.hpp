@@ -21,6 +21,7 @@
 
 #include <Eigen/Core>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,24 @@ template<int Dim> struct ExtendedPoint
     float curvature;
 };
 
+// Tinman: the graded overhang fan, PrusaSlicer's dynamic fan speeds (calc_fan_speed_sections() in
+// src/libslic3r/src/libslic3r/GCode/ExtrusionProcessor.cpp, PrusaSlicer version_3.0.0-alpha15). The part cooling fan speed
+// (%) a wall asks for at `overlap` with the layer below (1 - overhang distance / line width): `speeds` at 0, 25, 50 and
+// 75% overlap, linear in between, and down to nothing (0) at full overlap.
+inline float graded_overhang_fan_speed(float overlap, const std::array<int, 4> &speeds)
+{
+    const float  x  = std::clamp(overlap, 0.f, 1.f) * 4.f;
+    const size_t i  = std::min(size_t(x), size_t(3));
+    const float  lo = float(speeds[i]);
+    const float  hi = i < 3 ? float(speeds[i + 1]) : 0.f;
+    return lo + (x - float(i)) * (hi - lo);
+}
+
+// Tinman: a change of the graded overhang fan speed of no more than this (%) keeps the speed requested, so an overhang
+// that grows slowly does not send a fan command at every point. PrusaSlicer's MIN_FAN_SPEED_NEGATIVE_CHANGE_TO_EMIT,
+// which it applies to drops only.
+constexpr float graded_overhang_fan_min_change = 3.f;
+
 // A KNOWN_DISTANCES functor that knows no distances, so every input point is queried.
 struct NoKnownDistances
 {
@@ -60,6 +79,9 @@ std::vector<ExtendedPoint<L::Dim>> estimate_points_properties(const POINTS&     
                                                               // Overlap (1 - distance / flow_width) at or below which the overhang
                                                               // fan switches on; negative when the fan does not depend on overlap.
                                                               float                                   fan_overlap_threshold = -1.0f,
+                                                              // Tinman: the graded overhang fan speed (%) an overhang distance asks for;
+                                                              // empty when that fan is off.
+                                                              const std::function<float(float)>&      distance_to_fan = {},
                                                               // Returns an input point's signed distance if already known, else nullptr.
                                                               const KNOWN_DISTANCES&                  known_distance = KNOWN_DISTANCES{})
 {
@@ -156,16 +178,20 @@ std::vector<ExtendedPoint<L::Dim>> estimate_points_properties(const POINTS&     
     auto fan_on = [fan_overlap_threshold, width_inv](float distance) {
         return fan_overlap_threshold >= 0.f && 1.f - distance * width_inv <= fan_overlap_threshold;
     };
+    // Tinman: the graded overhang fan speed an overhang distance asks for, 0 when that fan is off.
+    auto graded_fan = [&distance_to_fan](float distance) { return distance_to_fan ? distance_to_fan(distance) : 0.f; };
     // Whether two overhang distances are interchangeable ie have the same speed (beyond a 1mm/sec threshold that gcode.cpp filters out on) 
     // and the same fan state.
-    auto same_speed_and_fan = [&distance_to_speed, &fan_on](float a, float b) {
-        return std::abs(distance_to_speed(a) - distance_to_speed(b)) <= 1.f && fan_on(a) == fan_on(b);
+    auto same_speed_and_fan = [&distance_to_speed, &fan_on, &graded_fan](float a, float b) {
+        return std::abs(distance_to_speed(a) - distance_to_speed(b)) <= 1.f && fan_on(a) == fan_on(b) &&
+               std::abs(graded_fan(a) - graded_fan(b)) <= graded_overhang_fan_min_change;
     };
     // Whether the first overhang distance prints slower than the second, beyond the 1mm/sec gcode.cpp tolerance, or turns the overhang
     // fan on where the second does not. Against a supported point (overhang distance 0) it tells whether an end is
     // affected by the overhang.
-    auto slower_or_cooled = [&distance_to_speed, &fan_on](float a, float b) {
-        return distance_to_speed(a) < distance_to_speed(b) - 1.f || (fan_on(a) && !fan_on(b));
+    auto slower_or_cooled = [&distance_to_speed, &fan_on, &graded_fan](float a, float b) {
+        return distance_to_speed(a) < distance_to_speed(b) - 1.f || (fan_on(a) && !fan_on(b)) ||
+               graded_fan(a) > graded_fan(b) + graded_overhang_fan_min_change;
     };
 
     // ORCA: Interior sampling
@@ -175,9 +201,10 @@ std::vector<ExtendedPoint<L::Dim>> estimate_points_properties(const POINTS&     
     // and bisect either side of each one, so a span that is only partly unsupported gets points where its support actually changes 
     // instead of one reading being spread across all of it.
     // Skipped where there is nothing to find: min_distance <= 0 when no overhang can slow this path down, and
-    // fan_overlap_threshold < 0 when no overhang switches the fan on. It also needs distance_to_speed to tell which of
-    // the points it could add would change the G-code.
-    if (PREV_LAYER_BOUNDARY_OFFSET && ADD_INTERSECTIONS && distance_to_speed && (min_distance > 0 || fan_overlap_threshold >= 0.f)) {
+    // fan_overlap_threshold < 0 and no distance_to_fan when no overhang changes the fan. It also needs distance_to_speed
+    // to tell which of the points it could add would change the G-code.
+    if (PREV_LAYER_BOUNDARY_OFFSET && ADD_INTERSECTIONS && distance_to_speed &&
+        (min_distance > 0 || fan_overlap_threshold >= 0.f || distance_to_fan)) {
         // Probe at least this densely before treating matching samples as evidence that a span is uniform. The
         // segmentation pass below only splits lines of 2mm or more, and every pass here drops points closer
         // together than min_spacing, so finer discovery would not produce a more precise transition.
@@ -546,7 +573,10 @@ public:
                                                            bool								   slowdown_for_curled_edges,
                                                            // Overlap at or below which the overhang fan switches on; negative when the fan
                                                            // does not depend on overlap.
-                                                           float                               fan_overlap_threshold = -1.0f)
+                                                           float                               fan_overlap_threshold = -1.0f,
+                                                           // Tinman: the graded overhang fan speed (%) an overhang distance asks for;
+                                                           // empty when that fan is off.
+                                                           const std::function<float(float)>  &distance_to_fan = {})
     {
         size_t                               speed_sections_count = std::min(overlaps.values.size(), speeds.values.size());
         std::vector<std::pair<float, float>> speed_sections;
@@ -636,7 +666,7 @@ public:
         std::vector<ExtendedPoint<3>> extended_points =
             estimate_points_properties<true, true, true, true, false>(path.polyline.points, prev_boundaries, path.width, -1,
                                                                smallest_distance_with_lower_speed, effective_speed, fan_overlap_threshold,
-                                                               known_distance);
+                                                               distance_to_fan, known_distance);
         const auto width_inv = 1.0f / path.width;
         std::vector<ProcessedPoint> processed_points;
         processed_points.reserve(extended_points.size());
