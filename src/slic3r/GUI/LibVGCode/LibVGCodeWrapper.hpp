@@ -10,6 +10,7 @@
 #include <../../src/libvgcode/include/GCodeInputData.hpp>
 #include <../../src/libvgcode/include/ColorRange.hpp>
 #include <stddef.h>
+#include <array>
 #include <string>
 #include <vector>
 #include <cstddef>
