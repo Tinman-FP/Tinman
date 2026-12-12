@@ -690,6 +690,12 @@ static const t_config_enum_values s_keys_map_OverhangFanThreshold = {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(OverhangFanThreshold)
 
+static const t_config_enum_values s_keys_map_CoolingSlowdownLogic = {
+    { "uniform_cooling",    int(CoolingSlowdownLogic::UniformCooling) },
+    { "consistent_surface", int(CoolingSlowdownLogic::ConsistentSurface) },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(CoolingSlowdownLogic)
+
 // BBS
 static const t_config_enum_values s_keys_map_BedType = {
     { "Default Plate",      btDefault },
@@ -3186,6 +3192,35 @@ void PrintConfigDef::init_fff_params()
                      "2. To avoid changes in external wall speed which may create slight wall artifacts that appear like Z banding\n"
                      "3. To avoid printing at speeds which cause VFAs (fine artifacts) on the external walls");
     def->set_default_value(new ConfigOptionBools { false });
+
+    // Tinman: ported from PrusaSlicer 2.9.3 (commit a709bad74, "cooling_slowdown_logic").
+    def = this->add("cooling_slowdown_logic", coEnums);
+    def->label = L("Cooling slowdown logic");
+    def->tooltip = L("How the print slows down when a layer would be faster than the minimum layer time.\n"
+                     "Uniform cooling: every slowable feature slows down together, the outer wall included, "
+                     "so the outer wall's speed changes from layer to layer.\n"
+                     "Consistent surface: the infill, the other inner walls and the other features slow down first, "
+                     "and the outer wall and the first inner wall keep their speed. They slow down only when the rest "
+                     "cannot make up the time at the minimum print speed. This keeps the surface finish even on "
+                     "layers that need slowing.");
+    def->enum_keys_map = &ConfigOptionEnum<CoolingSlowdownLogic>::get_enum_values();
+    def->enum_values.emplace_back("uniform_cooling");
+    def->enum_values.emplace_back("consistent_surface");
+    def->enum_labels.emplace_back(L("Uniform cooling"));
+    def->enum_labels.emplace_back(L("Consistent surface"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnumsGeneric{ int(CoolingSlowdownLogic::UniformCooling) });
+
+    // Tinman: ported from PrusaSlicer 2.9.3 (commit a709bad74, "cooling_perimeter_transition_distance").
+    def = this->add("cooling_perimeter_transition_distance", coFloats);
+    def->label = L("Perimeter transition distance");
+    def->tooltip = L("With the consistent surface logic, the last extrusions of a slowed-down layer keep their "
+                     "original speed over this distance, so the flow is back up to speed when the next layer starts "
+                     "with its walls. 0 turns it off.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats{ 0. });
 
     def = this->add("fan_cooling_layer_time", coFloats);
     def->label = L("Layer time");

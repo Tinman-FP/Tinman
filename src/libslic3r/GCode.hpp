@@ -836,7 +836,10 @@ protected:
     // of the G-code lines: _EXTRUDE_SET_SPEED, _WIPE, _OVERHANG_FAN_START, _OVERHANG_FAN_END
     // Those comments are received and consumed (removed from the G-code) by the CoolingBuffer.pm Perl module.
     bool                                m_enable_cooling_markers;
-    
+    // Tinman: the wall index (inset_idx, 0 for the outer wall) of the loop or multi-path being extruded, -1 outside
+    // them. With the consistent surface cooling logic, _extrude() marks the first two walls for the CoolingBuffer.
+    int                                 m_cooling_wall_index { -1 };
+
     bool m_enable_exclude_object;
     std::vector<size_t> m_label_objects_ids;
     // Object label names by instance, built on first use from the ids assign_object_label_ids() assigns.

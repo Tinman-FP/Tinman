@@ -83,6 +83,8 @@ private:
     float                           m_current_pos[5];
     size_t                          m_current_extruder;
     ExtrusionRole     m_current_extrusion_role;
+    // Tinman: the current speed block is tagged ";_SURFACE_PERIMETER" (consistent surface cooling, see CoolingBuffer).
+    bool                            m_current_surface_perimeter = false;
     bool                            m_retracted;
     bool                            m_use_relative_e_distances;
     bool                            m_high_precision;
@@ -163,6 +165,8 @@ private:
         size_t      extruder_id;
         // Extrusion role of this segment.
         ExtrusionRole extrusion_role;
+        // Tinman: the segment belongs to a speed block tagged ";_SURFACE_PERIMETER".
+        bool        surface_perimeter = false;
 
         // Current volumetric extrusion rate.
         float       volumetric_extrusion_rate;
