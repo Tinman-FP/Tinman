@@ -48,10 +48,15 @@ json build_definitions()
                          object_schema({{"type", PRESET_TYPE}, {"name", {{"type", "string"}}}, {"slot", SLOT}}, {"type", "name"})));
     tools.push_back(tool("get_settings",
                          "Reads settings of the selected printer, process or a filament slot's preset, including unsaved edits. "
-                         "Without keys it lists the settings that have unsaved edits.",
+                         "Without keys it lists the settings that have unsaved edits. With sources, it also says where the value "
+                         "slicing uses comes from, as Help > Profile Overview does: the preset (system, user, imported or project) "
+                         "and the system preset it inherits from, an unsaved edit and its saved value, project settings, tool "
+                         "variants or derived values; and which objects, parts and height ranges override it. Printer connection "
+                         "addresses and secrets read \"(hidden)\".",
                          object_schema({{"type", PRESET_TYPE},
                                         {"keys", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Setting keys, e.g. \"layer_height\"."}}},
-                                        {"slot", SLOT}},
+                                        {"slot", SLOT},
+                                        {"sources", {{"type", "boolean"}, {"description", "Add each value's source. Default false."}}}},
                                        {"type"})));
     tools.push_back(tool("change_settings",
                          "Edits settings in the selected printer, process or a filament slot's preset, as typing them into the "
@@ -96,12 +101,28 @@ json build_definitions()
                          object_schema({{"all_plates", {{"type", "boolean"}}},
                                         {"timeout_s", {{"type", "integer"}, {"minimum", 10}, {"description", "Default 900."}}}})));
     tools.push_back(tool("show",
-                         "Switches the main window to Prepare or Preview, optionally to a plate and a layer, so a screenshot of "
-                         "the window shows it.",
+                         "Switches the main window to Prepare or Preview, optionally to a plate and a layer, so the user sees it.",
                          object_schema({{"view", {{"type", "string"}, {"enum", {"prepare", "preview"}}}},
                                         {"plate", {{"type", "integer"}, {"minimum", 1}}},
                                         {"layer", {{"type", "integer"}, {"minimum", 1}, {"description", "Preview only."}}}},
                                        {"view"})));
+    tools.push_back(tool("screenshot",
+                         "A PNG of the 3D view in Prepare or Preview, without toolbars, sliders or legend, drawn at the size asked "
+                         "for while Tinman's window may stay in the background. Changes no settings. If the window shows the other "
+                         "view, or another plate is asked for, Tinman switches to it first, as `show` does. Camera presets frame the "
+                         "plate's objects (in Preview its toolpaths), or with fit \"plate\" the whole plate; \"current\" uses the "
+                         "window's own camera. Preview shows the layers its layer slider shows, unless all_layers is true. The reply "
+                         "also gives the layers shown and what the toolpath colours show (color_by).",
+                         object_schema({{"view", {{"type", "string"}, {"enum", {"prepare", "preview"}}, {"description", "Default: the view the window shows."}}},
+                                        {"camera",
+                                         {{"type", "string"},
+                                          {"enum", {"iso", "top", "bottom", "front", "rear", "left", "right", "current"}},
+                                          {"description", "Default iso."}}},
+                                        {"fit", {{"type", "string"}, {"enum", {"objects", "plate"}}, {"description", "Default objects."}}},
+                                        {"plate", {{"type", "integer"}, {"minimum", 1}, {"description", "Default: the current plate."}}},
+                                        {"all_layers", {{"type", "boolean"}, {"description", "Preview: show every layer. Default false."}}},
+                                        {"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 2048}, {"description", "Pixels. Default 1024."}}},
+                                        {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 2048}, {"description", "Pixels. Default 768."}}}})));
     tools.push_back(tool("export",
                          "Exports the sliced result to `path`: a path ending in .gcode writes the current plate's G-code, one "
                          "ending in .gcode.3mf writes a sliced 3MF (all plates with all_plates). Slice first. Nothing is sent to "

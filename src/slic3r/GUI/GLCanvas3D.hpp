@@ -939,6 +939,8 @@ public:
     std::array<unsigned int, 2> m_ssao_texture_size{ { 0, 0 } };
     // The last scene pass, for frames that only rebuild the overlay.
     SceneCache m_scene_cache;
+    // The image's size while render_offscreen() draws, which get_canvas_size() reports meanwhile.
+    std::optional<Size> m_offscreen_size;
     // Signature of the overlay on screen; empty after render(), a paint request or a frame drawn but
     // not shown, so the next frame is presented regardless.
     std::optional<size_t> m_presented_signature;
@@ -1207,6 +1209,14 @@ public:
                                  Camera::ViewAngleType     camera_view_angle_type = Camera::ViewAngleType::Iso,
                                  bool                      for_picking  = false,
                                  bool                      ban_light    = false);
+    // Draws the 3D scene this canvas shows, as render() does but without the gizmo, toolbars, sliders,
+    // legend and other overlays, into `rgb` off screen: w x h opaque RGB pixels, bottom row first. Unlike
+    // render_thumbnail(), which draws only the objects, it includes the bed and the toolpaths. The image's
+    // camera starts as the user's, with the image's viewport set, and `place_camera` may turn and zoom it;
+    // the user's camera is left as it was. False if the canvas is not on screen or not yet drawn, or the
+    // OpenGL driver has no framebuffer objects.
+    bool render_offscreen(std::vector<unsigned char>& rgb, unsigned int w, unsigned int h,
+                          const std::function<void(Camera&)>& place_camera);
     static void render_thumbnail_internal(ThumbnailData& thumbnail_data, const ThumbnailsParams& thumbnail_params, PartPlateList& partplate_list, ModelObjectPtrs& model_objects,
         const GLVolumeCollection& volumes, std::vector<ColorRGBA>& extruder_colors,
                                           GLShaderProgram *                  shader,

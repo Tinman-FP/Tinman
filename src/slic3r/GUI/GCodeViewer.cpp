@@ -3470,6 +3470,20 @@ void GCodeViewer::set_layers_z_range(const std::array<unsigned int, 2>& layers_z
     update_moves_slider(true);
 }
 
+void GCodeViewer::with_all_layers(const std::function<void()>& draw)
+{
+    if (m_viewer.get_layers_count() == 0) {
+        draw();
+        return;
+    }
+    const libvgcode::Interval layers = m_viewer.get_layers_view_range();
+    const libvgcode::Interval moves  = m_viewer.get_view_visible_range();
+    m_viewer.set_layers_view_range(0, m_viewer.get_layers_count() - 1);
+    draw();
+    m_viewer.set_layers_view_range(layers);
+    m_viewer.set_view_visible_range(moves[0], moves[1]);
+}
+
 class ToolpathsObjExporter
 {
 public:

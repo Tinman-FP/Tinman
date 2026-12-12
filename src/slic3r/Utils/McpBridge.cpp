@@ -57,8 +57,8 @@ const char* const INSTRUCTIONS =
     "These tools drive a running Tinman slicer in its own window, so the user can watch without giving up "
     "the mouse or keyboard. Call `status` first. Every tool waits until Tinman has finished; slicing returns "
     "print time, filament and warnings. If Tinman opens a dialog the reply says so: read it and answer it "
-    "with the `dialog` tool. Only `print` sends a job to a printer, and only if the user has allowed it in "
-    "Tinman's Preferences.";
+    "with the `dialog` tool. `screenshot` returns a picture of the 3D view in Prepare or Preview. Only `print` "
+    "sends a job to a printer, and only if the user has allowed it in Tinman's Preferences.";
 
 } // namespace
 
@@ -177,7 +177,15 @@ json mcp_handle_message(const json& message, const McpToolCaller& call_tool)
         const bool ok    = reply.value("ok", false);
         json       body  = ok ? reply.value("result", json::object()) : reply;
         body.erase("ok");
-        return rpc_result(id, {{"content", json::array({{{"type", "text"}, {"text", body.dump(2)}}})}, {"isError", !ok}});
+        // A picture in the result, such as `screenshot`'s, goes to the client as image content.
+        const json image = body.is_object() ? body.value("image", json()) : json();
+        const bool has_image = image.is_object() && image.value("data", json()).is_string() && image.value("mimeType", json()).is_string();
+        if (has_image)
+            body.erase("image");
+        json content = json::array({{{"type", "text"}, {"text", body.dump(2)}}});
+        if (has_image)
+            content.push_back({{"type", "image"}, {"data", image["data"]}, {"mimeType", image["mimeType"]}});
+        return rpc_result(id, {{"content", std::move(content)}, {"isError", !ok}});
     }
     return rpc_error(id, -32601, "Method not found: " + method);
 }
