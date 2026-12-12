@@ -10913,6 +10913,15 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         // cap speed with max_volumetric_speed anyway (even if user is not using autospeed)
         speed = std::min(speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
     }
+    // Tinman: cap sparse infill at the printing filament's own limit, a separate one for patterns whose lines
+    // cross within the layer. Ported from PrusaSlicer 2.8 (cap_speed() in src/libslic3r/GCode.cpp, version_2.9.0).
+    if (path.role() == erInternalInfill) {
+        const unsigned int filament_id = m_writer.filament()->id();
+        const double infill_cap = path.maybe_self_crossing ? m_config.filament_infill_max_crossing_speed.get_at(filament_id) :
+                                                             m_config.filament_infill_max_speed.get_at(filament_id);
+        if (infill_cap > 0)
+            speed = std::min(speed, infill_cap);
+    }
     // ORCA: resonance‑avoidance on short external perimeters
 {
     double ref_speed = speed;  // stash the pre‑cap speed

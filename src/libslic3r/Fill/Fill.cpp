@@ -54,14 +54,11 @@ namespace Slic3r::FillLightning { class Generator; }
 
 namespace Slic3r {
 
-static void tag_wave_overhang_floor_recursive(ExtrusionEntity *entity, int8_t distance)
+// Calls tag(path) on every ExtrusionPath in entity, descending into loops, multi-paths and collections.
+template<typename Tag> static void tag_paths_recursive(ExtrusionEntity *entity, const Tag &tag)
 {
     if (entity == nullptr)
         return;
-    auto tag = [distance](ExtrusionPath &path) {
-        path.wave_overhang_floor = true;
-        path.wave_overhang_floor_distance = distance;
-    };
     if (auto *path = dynamic_cast<ExtrusionPath *>(entity))
         tag(*path);
     else if (auto *loop = dynamic_cast<ExtrusionLoop *>(entity))
@@ -72,7 +69,7 @@ static void tag_wave_overhang_floor_recursive(ExtrusionEntity *entity, int8_t di
             tag(path);
     else if (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(entity))
         for (ExtrusionEntity *child : collection->entities)
-            tag_wave_overhang_floor_recursive(child, distance);
+            tag_paths_recursive(child, tag);
 }
 
 // Calculate infill rotation angle (in radians) for a given layer from a rotation template.
@@ -1432,7 +1429,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 
     for (SurfaceFill &surface_fill : surface_fills) {
         auto &dst_entities = m_regions[surface_fill.region_id]->fills.entities;
-        const size_t wave_floor_start = dst_entities.size();
+        const size_t fill_start = dst_entities.size();
         // Create the filler object.
         std::unique_ptr<Fill> f = std::unique_ptr<Fill>(Fill::new_from_type(surface_fill.params.pattern));
         f->set_bounding_box(bbox);
@@ -1584,9 +1581,18 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 				dst_entities);
 		}
         if (surface_fill.params.wave_overhang_floor) {
-            for (size_t i = wave_floor_start; i < dst_entities.size(); ++i)
-                tag_wave_overhang_floor_recursive(dst_entities[i], surface_fill.params.wave_overhang_floor_distance);
+            const int8_t distance = surface_fill.params.wave_overhang_floor_distance;
+            for (size_t i = fill_start; i < dst_entities.size(); ++i)
+                tag_paths_recursive(dst_entities[i], [distance](ExtrusionPath &path) {
+                    path.wave_overhang_floor          = true;
+                    path.wave_overhang_floor_distance = distance;
+                });
         }
+        // Tinman: mark sparse infill whose lines cross within the layer for the per-filament crossing speed cap,
+        // as PrusaSlicer 2.8 does from f->is_self_crossing() (src/libslic3r/Fill/Fill.cpp, version_2.9.0).
+        if (surface_fill.params.extrusion_role == erInternalInfill && f->is_self_crossing())
+            for (size_t i = fill_start; i < dst_entities.size(); ++i)
+                tag_paths_recursive(dst_entities[i], [](ExtrusionPath &path) { path.maybe_self_crossing = true; });
     }
 
     // add thin fill regions
