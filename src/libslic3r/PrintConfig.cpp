@@ -9963,6 +9963,16 @@ void PrintConfigDef::init_fff_params()
     def->min = 10;
     def->set_default_value(new ConfigOptionFloat(90.));
 
+    def = this->add("wipe_tower_deretraction_spread_ratio", coFloat);
+    def->label = L("De-retraction spread ratio");
+    def->tooltip = L("On printers with multiple tools, the de-retraction after a tool change is done while moving back over "
+                     "the start of the purge line instead of standing still, so the material does not form a blob. "
+                     "The length of the move is the multi-tool ramming volume of the new filament converted to purge line length, "
+                     "multiplied by this ratio. Set zero to de-retract without moving.");
+    def->mode = comAdvanced;
+    def->min = 0;
+    def->set_default_value(new ConfigOptionFloat(0.125));
+
     def = this->add("wipe_tower_wall_type", coEnum);
     def->label = L("Wall type");
     def->tooltip = L("Wipe tower outer wall type.\n"

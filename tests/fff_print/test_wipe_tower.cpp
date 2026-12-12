@@ -1074,3 +1074,75 @@ TEST_CASE("Smooth timelapse prints each tower layer's wall once when a layer joi
     slice_precise_z_pair(config, "type1", 10.004, print);
     CHECK(count_joined_layers(print) > 0);
 }
+
+// A tool change on every layer of a two-filament print, as a tool changer when `semm` is false. With comments, which
+// name the travels in the tower that retract, and a retraction from 0.5 mm travels, as this small tower's are short.
+// A soluble second filament makes the tower print the rest of its layer before the tool changes to it.
+static std::string slice_tool_changes(bool semm, bool soluble = false, GCodeProcessorResult *result = nullptr)
+{
+    DynamicPrintConfig config = wipe_tower_toolchange_config("marlin2");
+    config.set_deserialize_strict({ { "single_extruder_multi_material", semm ? "1" : "0" },
+                                    { "filament_soluble", soluble ? "0,1" : "0,0" },
+                                    { "gcode_comments", "1" },
+                                    { "retraction_minimum_travel", "0.5" } });
+    Print print;
+    Model model;
+    init_print({ cube(10) }, print, model, config);
+    print.apply(model, config); // see slice_with_prime_tower
+    return gcode(print, result);
+}
+
+TEST_CASE("Tool changers de-retract while moving over the start of the purge line", "[WipeTower]")
+{
+    // PrusaSlicer 3.0.0-alpha13: the de-retraction after a tool change is spread over the first purge line, so the
+    // nozzle does not leave a blob where it stood.
+    const bool soluble = GENERATE(false, true);
+    CAPTURE(soluble);
+    GCodeProcessorResult result;
+    const std::string    gcode   = slice_tool_changes(false, soluble, &result);
+    const std::string    start   = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Moving_Unretract_Start) + "\n";
+    const std::string    end     = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Moving_Unretract_End) + "\n";
+    size_t               spreads = 0;
+    for (size_t pos = gcode.find(start); pos != std::string::npos; pos = gcode.find(start, pos + 1), ++spreads) {
+        const size_t      line_start = pos + start.size();
+        const std::string line       = gcode.substr(line_start, gcode.find('\n', line_start) - line_start);
+        CAPTURE(line);
+        GCodeReader::GCodeLine move;
+        GCodeReader().parse_line(line, [&move](GCodeReader &, const GCodeReader::GCodeLine &l) { move = l; });
+        CHECK((move.has_x() || move.has_y()));
+        CHECK(move.e() > 0.f);
+        CHECK(gcode.compare(line_start + line.size() + 1, end.size(), end) == 0);
+    }
+    CHECK(spreads > 0);
+    // The tags of the tower for the G-code generator never reach the G-code.
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("_GCODE_WIPE_TOWER_"));
+
+    // The preview shows a de-retraction there, which the used filament leaves out, as it does a standing one.
+    CHECK(std::adjacent_find(result.moves.begin(), result.moves.end(), [](const auto &prev, const auto &move) {
+              return move.type == EMoveType::Unretract && (move.position.template head<2>() - prev.position.template head<2>()).norm() > 1.f;
+          }) != result.moves.end());
+
+    // The travels inside the tower retract and lift like the travels of the print.
+    double      retracted = 0.;
+    size_t      travels   = 0;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.has_e())
+            retracted = line.has_x() || line.has_y() ? 0. : std::max(0., retracted - line.dist_E(self));
+        else if (line.comment().find("Travel in the wipe tower") != std::string_view::npos) {
+            CAPTURE(line.raw());
+            CHECK(retracted > 0.);
+            ++travels;
+        }
+    });
+    CHECK(travels > 0);
+}
+
+TEST_CASE("Single extruder multi-material printers keep the tower's standing de-retraction and travels", "[WipeTower]")
+{
+    const std::string gcode = slice_tool_changes(true);
+    REQUIRE_FALSE(wipe_tower_regions(gcode).empty());
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring(GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Moving_Unretract_Start)));
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("Travel in the wipe tower"));
+    CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("_GCODE_WIPE_TOWER_"));
+}

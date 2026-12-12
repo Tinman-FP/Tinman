@@ -44,6 +44,13 @@ class WipeTower
 public:
     friend class WipeTowerWriter;
     static const std::string never_skip_tag() { return "_GCODE_WIPE_TOWER_NEVER_SKIP_TAG"; }
+    // Tool changers (WipeTower2 without single_extruder_multi_material) only, after PrusaSlicer 3.0.0-alpha13
+    // (PD-21127). Marks a travel that WipeTowerIntegration::append_tcr2 prints like a travel of the print, with
+    // its retraction and Z-hop.
+    static const std::string print_travel_tag() { return "_GCODE_WIPE_TOWER_PRINT_TRAVEL_TAG"; }
+    // Marks the travel back to the purge start after the tool change. append_tcr2 drops it when the
+    // de-retraction is spread over the start of the purge line (ToolChangeResult::deretraction_spread).
+    static const std::string toolchange_travel_tag() { return "_GCODE_WIPE_TOWER_TOOLCHANGE_TRAVEL_TAG"; }
 
 	// WipeTower height to minimum depth map
 	static const std::map<float, float> min_depth_per_height;
@@ -178,6 +185,16 @@ public:
 		// Orca: set by WipeTower2 (non-BBL tower) to force a travel to the tower even when the
 		// previous position is unknown; read by WipeTowerIntegration::append_tcr2 (GCode.cpp).
 		bool force_travel = false;
+
+        // Tool changers: the de-retraction after the tool change is done while moving from start back to
+        // end, the start of the purge line, so it does not leave a blob (PrusaSlicer 3.0.0-alpha13, PD-21127).
+        struct DeretractionSpread
+        {
+            Vec2f start;        // in the frame of end_pos
+            Vec2f end;          // in the frame of end_pos
+            float max_feedrate; // mm/min
+        };
+        std::optional<DeretractionSpread> deretraction_spread;
 	};
 
     struct box_coordinates

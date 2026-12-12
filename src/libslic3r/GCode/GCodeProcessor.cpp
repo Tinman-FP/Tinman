@@ -256,7 +256,9 @@ const std::vector<std::string> GCodeProcessor::Reserved_Tags = {
     "@TOTAL_WEIGHT@",
     "@TOTAL_COST@",
     "@TOTAL_WIPE_TOWER_COST@",
-    "@TOTAL_WIPE_TOWER_FILAMENT@"
+    "@TOTAL_WIPE_TOWER_FILAMENT@",
+    " MOVING_UNRETRACT_START",
+    " MOVING_UNRETRACT_END"
 };
 
 const std::vector<std::string> GCodeProcessor::Reserved_Tags_compatible = {
@@ -289,7 +291,9 @@ const std::vector<std::string> GCodeProcessor::Reserved_Tags_compatible = {
     "@TOTAL_WEIGHT@",
     "@TOTAL_COST@",
     "@TOTAL_WIPE_TOWER_COST@",
-    "@TOTAL_WIPE_TOWER_FILAMENT@"
+    "@TOTAL_WIPE_TOWER_FILAMENT@",
+    "MOVING_UNRETRACT_START",
+    "MOVING_UNRETRACT_END"
 };
 
 
@@ -3896,6 +3900,7 @@ void GCodeProcessor::reset()
     m_exclusion_volume_path_checker.clear();
     m_cached_position.reset();
     m_wiping = false;
+    m_moving_unretract = false;
     m_flushing = false;
     m_virtual_flushing = false;
     m_wipe_tower = false;
@@ -4777,6 +4782,18 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
         return;
     }
 
+    // A de-retraction spread over a move (tool changers, see WipeTowerIntegration::append_tcr2) is a de-retraction,
+    // not an extrusion.
+    if (boost::starts_with(comment, reserved_tag(ETags::Moving_Unretract_Start))) {
+        m_moving_unretract = true;
+        return;
+    }
+
+    if (boost::starts_with(comment, reserved_tag(ETags::Moving_Unretract_End))) {
+        m_moving_unretract = false;
+        return;
+    }
+
     if (boost::starts_with(comment, reserved_tag(ETags::Wipe_Tower_Start))) {
         m_wipe_tower = true;
         return;
@@ -5616,7 +5633,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
             if (delta_pos[X] == 0.0f && delta_pos[Y] == 0.0f)
                 return (delta_pos[Z] == 0.0f) ? EMoveType::Unretract : EMoveType::Travel;
             else if (delta_pos[X] != 0.0f || delta_pos[Y] != 0.0f)
-                return EMoveType::Extrude;
+                return m_moving_unretract ? EMoveType::Unretract : EMoveType::Extrude;
         }
         else if (delta_pos[X] != 0.0f || delta_pos[Y] != 0.0f || delta_pos[Z] != 0.0f)
             return EMoveType::Travel;

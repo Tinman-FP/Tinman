@@ -118,6 +118,7 @@ public:
 		m_layer_height			= layer_height;
 		m_depth_traversed  = 0.f;
         m_current_layer_finished = false;
+        m_purge_end.reset();
         m_prev_layer_had_interface = m_current_layer_has_interface;
 
 		
@@ -199,6 +200,7 @@ public:
         float               filament_area;
 		bool			    multitool_ramming;
 		float               multitool_ramming_time = 0.f;
+		float               multitool_ramming_volume = 0.f;
 		float               filament_minimal_purge_on_wipe_tower = 0.f;
         float               retract_length;
         float               retract_speed;
@@ -246,6 +248,7 @@ private:
     float  m_travel_speed       = 0.f;
 	float  m_infill_speed       = 0.f;
     float  m_wipe_tower_max_purge_speed   = 90.f;
+    float  m_deretraction_spread_ratio    = 0.f;
 	float  m_perimeter_speed    = 0.f;
     float  m_first_layer_speed  = 0.f;
     size_t m_first_layer_idx    = size_t(-1);
@@ -312,6 +315,9 @@ private:
 	float			m_extra_flow      = 1.f;
 	float			m_extra_spacing_wipe    = 1.f;
 	float			m_extra_spacing_ramming = 1.f;
+
+    // Tool changers: nozzle position after the last purge on the current layer, where finish_layer() starts.
+    std::optional<Vec2f> m_purge_end;
 
     bool is_first_layer() const { return size_t(m_layer_info - m_plan.begin()) == m_first_layer_idx; }
 
@@ -429,6 +435,11 @@ private:
         bool interface_layer,
         bool priming = false,
         bool fill_box = false);
+
+    // Feedrate (mm/min) the purge lines of toolchange_Wipe() speed up to.
+    float purge_speed() const;
+    // Tool changers: length of the purge line start over which the de-retraction after the tool change is spread.
+    float deretraction_spread_length(const WipeTower::box_coordinates &cleaning_box, float purge_start_x, size_t new_tool) const;
 
 
     Polygon generate_support_rib_wall(WipeTowerWriter2&                 writer,
