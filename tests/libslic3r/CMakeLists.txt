@@ -48,6 +48,7 @@ add_executable(${_TEST_NAME}_tests
     test_profile_scope_migration.cpp
     test_project_copy_fallback.cpp
     test_project_preset_recovery.cpp
+    test_project_backups.cpp
     test_cloud_preset_recovery.cpp
     test_cloud_preset_removal.cpp
     test_cloud_profile_snapshot.cpp

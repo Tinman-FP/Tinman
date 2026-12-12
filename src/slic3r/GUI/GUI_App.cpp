@@ -179,6 +179,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ProjectBackups.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/TinManMachineProfileContract.hpp"
 #include "libslic3r/InstanceLock.hpp"
@@ -2898,6 +2899,8 @@ void GUI_App::init_app_config()
     } else {
         m_datadir_redefined = true;
     }
+    // Unsaved-project backups go in the data directory, where the OS does not clean them up.
+    ProjectBackups::set_root(boost::filesystem::path(data_dir()) / ProjectBackups::ROOT_NAME);
 
     // start log here
     std::time_t       t        = std::time(0);
