@@ -34,7 +34,9 @@
 #include "GCode/TimelapsePosPicker.hpp"
 #include "libslic3r_version.h"
 
+#include "AABBTreeLines.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <cstdio>
 #include <array>
@@ -994,9 +996,20 @@ protected:
     // The path that the travel being emitted leads to, for the writer's first-layer test on a
     // belt; null for any other travel.
     const ExtrusionPath *m_belt_travel_target{nullptr};
-    // For a path cut at the edges of the bands above a belt (see _extrude()), the length, mm,
-    // of the uncut line each of its lines comes from; null for any other path.
+    // For a path cut at the edges of the bands above a belt or of the speed limit regions (see
+    // _extrude()), the length, mm, of the uncut line each of its lines comes from; null for any other path.
     const std::vector<double> *m_belt_uncut_line_lengths{nullptr};
+
+    // Tinman: why a piece of a path is slowed down, after PrusaSlicer 3.0's ExtrusionSpeedLimit.
+    enum SpeedLimit : uint8_t { slOverSupportInterface = 1, slOverBridge = 2 };
+    // The outline of the areas of an object layer that one of the speed limits covers, computed when
+    // the layer first prints a path the limit applies to (see cut_at_speed_limit_regions()).
+    struct SpeedLimitRegion {
+        const Layer                        *layer{nullptr};
+        AABBTreeLines::LinesDistancer<Line> boundary;
+    };
+    SpeedLimitRegion m_over_support_interface_region;
+    SpeedLimitRegion m_over_bridge_region;
 
     std::set<unsigned int>                  m_initial_layer_extruders;
     std::vector<std::vector<unsigned int>>  m_sorted_layer_filaments;
@@ -1009,8 +1022,11 @@ protected:
     double      calc_max_volumetric_speed(const double layer_height, const double line_width, const std::string co_str);
     std::string _extrude(const ExtrusionPath &path, const std::string &path_description = "", double speed = -1);
     ExtrusionPaths belt_cut_at_band_edges(const ExtrusionPath &path, std::vector<std::vector<double>> &uncut_line_lengths) const;
-    // _extrude() of a path that stays in one band above the belt (see belt_cut_at_band_edges()).
-    std::string _extrude_piece(const ExtrusionPath &path, const std::string &path_description, double speed);
+    ExtrusionPaths cut_at_speed_limit_regions(const ExtrusionPath &path, std::vector<std::vector<double>> &uncut_line_lengths,
+                                              std::vector<uint8_t> &speed_limits);
+    // _extrude() of a path that stays in one band above the belt (see belt_cut_at_band_edges()), slowed
+    // down by the SpeedLimit flags given (see cut_at_speed_limit_regions()).
+    std::string _extrude_piece(const ExtrusionPath &path, const std::string &path_description, double speed, uint8_t speed_limits = 0);
     bool _needSAFC(const ExtrusionPath &path);
     void print_machine_envelope(GCodeOutputStream& file, Print& print);
     void _print_first_layer_bed_temperature(GCodeOutputStream &file, Print &print, const std::string &gcode, unsigned int first_printing_extruder_id, bool wait);

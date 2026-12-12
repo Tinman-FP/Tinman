@@ -2181,6 +2181,20 @@ void PrintConfigDef::init_fff_params()
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsOrPercentsNullable{FloatOrPercent(150, true)});
 
+    // Tinman: ported from PrusaSlicer 3.0.0-alpha15 (src/slic3r-domain/src/Slic3r/Domain/ConfigDefsFDM.cpp).
+    def = this->add("over_bridge_speed", coFloatOrPercent);
+    def->label = L("Over bridges");
+    def->full_label = L("Speed over bridges");
+    def->category = L("Speed");
+    def->tooltip = L("Maximum speed for the internal solid infill printed directly above an external bridge. "
+                     "It only limits the speed, it never increases it. If expressed as a percentage, it is calculated "
+                     "based on the internal solid infill speed. Set to 0 to disable the limit.");
+    def->sidetext = L("mm/s or %");
+    def->ratio_over = "internal_solid_infill_speed";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
+
     def = this->add("brim_width", coFloat);
     def->label = L("Brim width");
     def->category = L("Support");
@@ -2507,6 +2521,19 @@ void PrintConfigDef::init_fff_params()
     def->ratio_over = "outer_wall_acceleration";
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsOrPercentsNullable{FloatOrPercent(50,true)});
+
+    // Tinman: ported from PrusaSlicer 3.0.0-alpha15 (src/slic3r-domain/src/Slic3r/Domain/ConfigDefsFDM.cpp).
+    def = this->add("over_support_interface_acceleration", coFloat);
+    def->label = L("Over support interface");
+    def->full_label = L("Acceleration over support interface");
+    def->category = L("Speed");
+    def->tooltip = L("Maximum acceleration for the parts of the object printed directly on the support, which happens only "
+                     "with a top Z distance of 0 (soluble or tight interfaces). It only limits the acceleration, it never increases it. "
+                     "Set to 0 to disable the limit.");
+    def->sidetext = L(u8"mm/s²");	// millimeters per second per second, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
 
     def = this->add("default_filament_profile", coStrings);
     def->label = L("Default filament profile");
@@ -9183,6 +9210,19 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{80});
+
+    // Tinman: ported from PrusaSlicer 3.0.0-alpha15 (src/slic3r-domain/src/Slic3r/Domain/ConfigDefsFDM.cpp).
+    def = this->add("over_support_interface_speed", coFloat);
+    def->label = L("Over support interface");
+    def->full_label = L("Speed over support interface");
+    def->category = L("Speed");
+    def->tooltip = L("Maximum speed for the parts of the object printed directly on the support, which happens only "
+                     "with a top Z distance of 0 (soluble or tight interfaces). It only limits the speed, it never increases it. "
+                     "Set to 0 to disable the limit.");
+    def->sidetext = L("mm/s");	// millimeters per second, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
 
     def = this->add("support_base_pattern", coEnum);
     def->label = L("Base pattern");

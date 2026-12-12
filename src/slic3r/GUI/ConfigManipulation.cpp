@@ -1137,6 +1137,10 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // Orca:
     for (auto el : {"small_support_perimeter_speed", "small_support_perimeter_threshold"})
         toggle_field(el, config->opt_bool("enable_support"), -1, enable_support_reason);
+    // Tinman: the object rests on the support only with a top Z distance of 0.
+    for (auto el : {"over_support_interface_speed", "over_support_interface_acceleration"})
+        toggle_field(el, have_support_soluble, -1,
+                     have_support_material ? _L("Set the top Z distance to 0 to edit this setting.") : support_reason);
 
     // BBS
     //toggle_field("support_material_synchronize_layers", have_support_soluble);
