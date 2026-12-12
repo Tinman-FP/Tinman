@@ -10042,6 +10042,8 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         }
         if (load_config) strategy = strategy | LoadStrategy::CheckVersion;
         bool is_project_file = false;
+        // Tinman: the plate of each object of a PrusaSlicer 3.x project, which is the number of its bed there.
+        std::map<ObjectID, int> prusa3_plates;
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": is_project_file %1%, type_3mf %2%") % is_project_file % type_3mf;
         try {
             if (type_3mf) {
@@ -10350,6 +10352,15 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                     // ORCA: legacy feature-filament default migration (1 -> 0) is now handled
                     // uniformly in PrintConfigDef::handle_legacy() via the old->new key rename
                     // (wall_filament -> wall_filament_id, etc.), which also covers saved presets.
+
+                    // Tinman: a PrusaSlicer 3.x project lists the objects of each bed; they are placed on plates below.
+                    if (en_3mf_file_type == En3mfType::From_Prusa && !plate_data.empty()) {
+                        for (const PlateData* plate : plate_data)
+                            for (const auto& [obj_idx, inst_idx] : plate->objects_and_instances)
+                                if (load_model && obj_idx >= 0 && size_t(obj_idx) < model.objects.size())
+                                    prusa3_plates[model.objects[obj_idx]->id()] = plate->plate_index;
+                        release_PlateData_list(plate_data);
+                    }
 
                     // plate data
                     if (plate_data.size() > 0) {
@@ -10966,8 +10977,23 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         }
 
         if (one_by_one) {
+            if (!prusa3_plates.empty()) {
+                // Tinman: each object of a PrusaSlicer 3.x project keeps its place on its bed, on the plate of the
+                // same number, with that bed's custom G-code. Plates are added first, as adding one may move the others.
+                int plate_count = 1;
+                for (const auto& [object_id, plate_idx] : prusa3_plates)
+                    plate_count = std::max(plate_count, std::min(plate_idx + 1, int(PartPlateList::MAX_PLATES_COUNT)));
+                while (partplate_list.get_plate_count() < plate_count)
+                    if (partplate_list.create_plate() < 0)
+                        break;
+                for (ModelObject* object : model.objects)
+                    if (const auto plate = prusa3_plates.find(object->id()); plate != prusa3_plates.end())
+                        object->translate_instances(partplate_list.get_plate(std::min(plate->second, partplate_list.get_plate_count() - 1))->get_origin());
+                for (const auto& [plate_idx, custom_gcodes] : model.plates_custom_gcodes)
+                    this->model.plates_custom_gcodes[plate_idx] = custom_gcodes;
+            }
             // BBS: add load_old_project logic
-            if (type_3mf && !is_project_file && !load_old_project)
+            else if (type_3mf && !is_project_file && !load_old_project)
                 // if (type_3mf && !is_project_file)
                 model.center_instances_around_point(this->bed.build_volume().bed_center());
             // BBS: add auxiliary files logic
