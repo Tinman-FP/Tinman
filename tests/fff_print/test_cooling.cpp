@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
+#include <map>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/GCode.hpp"
@@ -468,6 +470,16 @@ std::pair<int, int> outer_wall_fan_range(const std::string &gcode, int first_lay
     return range;
 }
 
+// The fan most outer wall extrusions of the layers from the third up run at.
+int most_common_outer_wall_fan(const std::string &gcode)
+{
+    std::map<int, int> moves;
+    for (const auto &[layer, fan] : outer_wall_fans(gcode))
+        if (layer >= 2)
+            ++ moves[fan];
+    return std::max_element(moves.begin(), moves.end(), [](const auto &l, const auto &r) { return l.second < r.second; })->first;
+}
+
 // The G-code without its comments, such as the configuration block.
 std::string gcode_commands(const std::string &gcode)
 {
@@ -487,8 +499,10 @@ TEST_CASE("The graded overhang fan follows how much the outer wall overhangs", "
     CAPTURE(overhang);
     const std::string gcode = slice({ overhanging_frustum(overhang) }, graded_fan_config());
 
+    CHECK(std::abs(most_common_outer_wall_fan(gcode) - expected) <= 3);
+    // Where the simplified wall cuts inside the circle, as beside the seam, it overhangs a little less.
     const auto [lowest, highest] = outer_wall_fan_range(gcode);
-    CHECK(lowest >= expected - 5);
+    CHECK(lowest >= expected - 10);
     CHECK(highest <= expected + 5);
     CHECK(gcode.find(";_GRADED_FAN") == std::string::npos);
 
