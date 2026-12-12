@@ -8,6 +8,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/calib.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Print.hpp"
@@ -520,6 +521,102 @@ TEST_CASE("Z hop follows the lift settings of the filament printing", "[GCode]")
         CHECK(first > 1. - EPSILON);
     else
         CHECK(last < 0.2 + EPSILON);
+}
+
+namespace {
+// An acceleration that no other move of the test print uses (bridges run at 50% of the outer wall's 500).
+constexpr int short_travel_acceleration = 275;
+
+struct TravelAccelerations
+{
+    std::vector<std::pair<float, int>> travels; // XY length of each travel move, and the travel acceleration it runs at
+    std::set<int> while_extruding;              // travel accelerations in force during extrusion moves
+    float         print_time = 0.f;
+};
+
+// Slice a 20 mm cube with two walls. Each layer travels a short way from the inner wall to the outer wall.
+TravelAccelerations slice_travel_accelerations(const std::string &flavor, const std::string &travel_acceleration,
+                                               const std::string &short_distance_acceleration)
+{
+    Print print;
+    Model model;
+    Test::init_print({Test::cube(20)}, print, model, {
+        {"gcode_flavor", flavor},
+        {"wall_loops", "2"},
+        {"default_acceleration", "1000"},
+        {"outer_wall_acceleration", "500"},
+        {"travel_acceleration", travel_acceleration},
+        {"machine_max_acceleration_extruding", "20000"},
+        {"machine_max_acceleration_travel", "20000"},
+        {"machine_max_acceleration_x", "20000"},
+        {"machine_max_acceleration_y", "20000"},
+        {"retraction_minimum_travel", "2"},
+        {"travel_short_distance_acceleration", short_distance_acceleration},
+    });
+    GCodeProcessorResult result;
+    const std::string    gcode = Test::gcode(print, &result);
+
+    // Marlin 2 keeps a travel acceleration of its own (M204 T); Klipper has one acceleration for every move.
+    TravelAccelerations out;
+    int acceleration = 0;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        float value;
+        if (line.cmd_is("M204") && line.has_value('T', value))
+            acceleration = int(value);
+        else if (line.cmd_is("SET_VELOCITY_LIMIT")) {
+            const size_t pos = line.raw().find(" ACCEL=");
+            if (pos != std::string::npos)
+                acceleration = std::stoi(line.raw().substr(pos + 7));
+        } else if (line.extruding(self))
+            out.while_extruding.insert(acceleration);
+        else if (line.travel() && line.dist_XY(self) > 0.f)
+            out.travels.emplace_back(line.dist_XY(self), acceleration);
+    });
+    out.print_time = result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    return out;
+}
+} // namespace
+
+TEST_CASE("A short travel to an outer wall uses the short distance travel acceleration", "[GCode]")
+{
+    const std::string flavor = GENERATE("marlin2", "klipper");
+    CAPTURE(flavor);
+    const TravelAccelerations on  = slice_travel_accelerations(flavor, "3000", std::to_string(short_travel_acceleration));
+    const TravelAccelerations off = slice_travel_accelerations(flavor, "3000", "0");
+
+    // Travels shorter than retraction_minimum_travel (2 mm) may run at the short distance acceleration; longer ones
+    // keep the travel acceleration.
+    size_t short_travels = 0, long_travels = 0;
+    for (const auto &[length, acceleration] : on.travels) {
+        CAPTURE(length);
+        if (acceleration == short_travel_acceleration) {
+            ++short_travels;
+            CHECK(length < 2.f);
+        } else if (length >= 2.f && acceleration == 3000)
+            ++long_travels;
+    }
+    CHECK(short_travels > 0);
+    CHECK(long_travels > 0);
+    // It is set back before the next extrusion, so moves that are not travels to an extrusion don't inherit it either.
+    CHECK(on.while_extruding.count(short_travel_acceleration) == 0);
+    // The time estimate follows the lower acceleration.
+    CHECK(on.print_time > off.print_time);
+
+    // At 0 the option is off.
+    CHECK(std::none_of(off.travels.begin(), off.travels.end(),
+                       [](const auto &travel) { return travel.second == short_travel_acceleration; }));
+}
+
+TEST_CASE("The short distance travel acceleration is not used without a travel acceleration", "[GCode]")
+{
+    // Nothing would set the travel acceleration back after a short travel.
+    const std::string flavor = GENERATE("marlin2", "klipper");
+    CAPTURE(flavor);
+    const TravelAccelerations sliced = slice_travel_accelerations(flavor, "0", std::to_string(short_travel_acceleration));
+    REQUIRE_FALSE(sliced.travels.empty());
+    CHECK(std::none_of(sliced.travels.begin(), sliced.travels.end(),
+                       [](const auto &travel) { return travel.second == short_travel_acceleration; }));
 }
 
 // A temperature tower re-targets the hotend at every layer. On a multi-tool printer that

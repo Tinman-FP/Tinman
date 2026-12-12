@@ -971,6 +971,8 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     for (auto el : {"outer_wall_acceleration", "inner_wall_acceleration", "initial_layer_acceleration", "initial_layer_travel_acceleration",
         "top_surface_acceleration", "travel_acceleration", "bridge_acceleration", "sparse_infill_acceleration", "internal_solid_infill_acceleration"})
         toggle_field(el, have_default_acceleration, variant_index, _L("Set default acceleration above zero to edit acceleration for individual extrusion roles."));
+    toggle_field("travel_short_distance_acceleration", have_default_acceleration && config->opt_float_nullable("travel_acceleration", variant_index) > 0, -1,
+                 _L("Set default acceleration and travel acceleration above zero to edit this setting."));
 
     bool machine_supports_junction_deviation = false;
     if (gcf_is_marlin_firmware) {

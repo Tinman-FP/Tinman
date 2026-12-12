@@ -11837,21 +11837,24 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
     // Orca: we don't need to optimize the Klipper as only set once
     double jerk_to_set = 0.0;
     unsigned int acceleration_to_set = 0;
-    
+    // Tinman: the acceleration of a travel that is not short, 0 when travel acceleration is not set.
+    unsigned int normal_travel_acceleration = 0;
+    const bool is_short_travel = travel.length() < scale_(FILAMENT_CONFIG(retraction_minimum_travel));
+
     if (this->on_first_layer()) {
         unsigned int initial_layer_travel_acceleration = m_config.get_abs_value_at("initial_layer_travel_acceleration", get_nozzle_config_index(m_writer.filament()->id()));
         double initial_layer_travel_jerk = m_config.get_abs_value_at("initial_layer_travel_jerk", get_nozzle_config_index(m_writer.filament()->id()));
-    
+
         if (NOZZLE_CONFIG(default_acceleration) > 0 && initial_layer_travel_acceleration > 0) {
-            acceleration_to_set = (unsigned int) floor(initial_layer_travel_acceleration + 0.5);
+            acceleration_to_set = normal_travel_acceleration = (unsigned int) floor(initial_layer_travel_acceleration + 0.5);
         }
         if (NOZZLE_CONFIG(default_jerk)> 0 && initial_layer_travel_jerk > 0) {
             jerk_to_set = initial_layer_travel_jerk;
         }
     } else { // ORCA: Handle short-travel acceleration and jerk for outer perimeters (if applicable)
-        const bool is_short_travel = travel.length() < scale_(FILAMENT_CONFIG(retraction_minimum_travel));
-
         if (NOZZLE_CONFIG(default_acceleration) > 0) {
+            if (NOZZLE_CONFIG(travel_acceleration) > 0)
+                normal_travel_acceleration = (unsigned int) floor(NOZZLE_CONFIG(travel_acceleration) + 0.5);
             if (role == erOverhangPerimeter && is_short_travel) {
                 const double bridge_acceleration  = m_config.get_abs_value_at("bridge_acceleration", get_nozzle_config_index(m_writer.filament()->id()));
 
@@ -11861,8 +11864,7 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
                 if (NOZZLE_CONFIG(outer_wall_acceleration) > 0)
                     acceleration_to_set = (unsigned int) floor(NOZZLE_CONFIG(outer_wall_acceleration) + 0.5);
             } else {
-                if (NOZZLE_CONFIG(travel_acceleration) > 0)
-                    acceleration_to_set = (unsigned int) floor(NOZZLE_CONFIG(travel_acceleration) + 0.5);
+                acceleration_to_set = normal_travel_acceleration;
             }
         }
 
@@ -11876,7 +11878,15 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
             }
         }
     }
-    
+
+    // Tinman: travel_short_distance_acceleration, ported from PrusaSlicer 3.0.0-alpha15 (GCodeGenerator::travel_to() in
+    // src/libslic3r/src/libslic3r/GCode.cpp): a short travel to the start of an outer wall uses this acceleration, on every
+    // layer. As there, only when travel acceleration is set, so that it can be set back after this travel.
+    const bool short_distance_acceleration = role == erExternalPerimeter && is_short_travel && normal_travel_acceleration > 0 &&
+        m_config.travel_short_distance_acceleration.value > 0;
+    if (short_distance_acceleration)
+        acceleration_to_set = (unsigned int) floor(m_config.travel_short_distance_acceleration.value + 0.5);
+
     if (m_writer.get_gcode_flavor() == gcfKlipper) {
         gcode += m_writer.set_accel_and_jerk(acceleration_to_set, jerk_to_set);
     } else {
@@ -12011,6 +12021,12 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
         }
         this->set_last_pos(travel.points.back());
     }
+
+    // Tinman: as PrusaSlicer does, set the travel acceleration back after a short-distance travel where the firmware keeps
+    // it apart from the print acceleration (M204 T), so travels that don't pass through here keep the normal one. Elsewhere
+    // the extrusion that follows sets its own acceleration.
+    if (short_distance_acceleration && GCodeWriter::supports_separate_travel_acceleration(m_writer.get_gcode_flavor()))
+        gcode += m_writer.set_travel_acceleration(normal_travel_acceleration);
 
     return gcode;
 }
