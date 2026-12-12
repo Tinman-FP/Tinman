@@ -61,6 +61,8 @@ Contents: [Rules](#rules) · [Why the library exists](#why-the-library-exists) �
     → §StaticBox, LabeledStaticBox, StaticLine
 21. Links are `HyperLink`, or a `Label` given `LB_HYPERLINK` through `SetWindowStyleFlag` (the constructor ignores it).
     → §Label and HyperLink
+22. A widget that draws itself registers with `set_accessible()` when created; a `::CheckBox` or `::ComboBox` named by
+    a separate text gets that text through `set_accessible_label()`. → §Shared lifecycle rules
 
 ## Why the library exists
 
@@ -277,6 +279,24 @@ a label, font, icon, style or DPI changes, and the bitmap toggles (`::CheckBox`,
 to their bitmap in `Rescale()`.
 Nothing re-lays out the parent: call `Layout()` on the container after changing a widget's content at runtime
 (`references/sizers-layout.md`).
+
+**Accessibility.** macOS shows a view Orca draws as an anonymous group and a bitmap toggle as an unnamed toggle
+button, so VoiceOver and UI automation cannot find them; wx's `wxAccessible` is Windows-only.
+`Slic3r::GUI::set_accessible(window, {role, press, checked, value})` (`src/slic3r/GUI/Accessibility.hpp`, implemented
+in `AccessibilityMac.mm`, a no-op elsewhere) makes the window an element with that role. Its label is its title, as on a
+native button; without one (an icon-only button) the first line of its tooltip describes it. Title, description,
+value, enabled state and press are read from the window and the callbacks whenever a client asks, so label, tooltip,
+value and enable setters need no call of their own. A press runs through `CallAfter`, like a click, and only while the
+window is enabled. [source] The answers come from getters added at run time to wx's `wxNSView` class; a native control
+only gets AppKit's setters, because overriding a getter on wx's button class, even one that passes every call on, makes
+AppKit drop the title of every native button.
+- **Rule:** A widget that draws itself calls `set_accessible()` at creation with its role and a `press` that does what
+  a click does (`Button::Create`, `TabCtrl::AppendItem`); a part that is no control of its own passes
+  `AccessibleRole::None` (`SpinInput::createButton`). A native bitmap toggle passes only its role: AppKit keeps its
+  value and press.
+- **Rule:** Where a `::CheckBox` or `::ComboBox` is created next to the text that names it, pass that text to
+  `set_accessible_label()` (`PreferencesDialog::create_item_checkbox`). Otherwise a `::CheckBox` has no name, and a
+  read-only `::ComboBox` is described by its tooltip's first line, which is usually a description.
 
 **Mouse capture.** `Button`, `DropDown`, `SpinInput`'s arrows, `ModeSwitchButton`, `MyScrollbar`, `StepCtrl` and the
 device-page `SideButton`, `ImageSwitchButton` and `AxisCtrlButton` capture the mouse while pressed; a capture leak

@@ -973,6 +973,9 @@ void ToggleChip::Rescale()
    `Button::mouseCaptureLost`, `references/mouse-keyboard-focus.md`).
 9. **GTK:** wrapping a native control → `Slic3r::GUI::RemoveInputBorder`/`RemoveButtonBorder`
    under `__WXGTK__` (`references/platforms.md`).
+10. **Accessibility:** register the widget with `Slic3r::GUI::set_accessible()` at creation, with its
+    role and a `press` that emits the click's event (`Button::Create`); macOS otherwise shows it as an
+    anonymous group (`references/orca-widgets.md §Shared lifecycle rules`).
 
 **Pitfalls.**
 - **Rule:** Check any paint handler you copy against the Rules list before reusing it. Reject on

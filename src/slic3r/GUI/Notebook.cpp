@@ -1,4 +1,5 @@
 #include "Notebook.hpp"
+#include "Accessibility.hpp"
 
 //#ifdef _WIN32
 
@@ -268,6 +269,7 @@ void ButtonsListCtrl::SetCompact(size_t n, bool compact)
     Button* btn = m_pageButtons[n];
     btn->SetMinSize({(compact ? 40 : 136) * em / 10, 36 * em / 10});
     btn->SetLabel(compact ? "" : m_pageLabels[n]);
+    Slic3r::GUI::set_accessible_label(btn, compact ? m_pageLabels[n] : "");
 }
 
 wxString ButtonsListCtrl::GetPageText(size_t n) const

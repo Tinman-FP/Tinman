@@ -1,5 +1,6 @@
 #include "SpinInput.hpp"
 #include "Label.hpp"
+#include "../Accessibility.hpp"
 #include "Button.hpp"
 #include "TextCtrl.h"
 
@@ -252,6 +253,8 @@ void SpinInput::messureSize()
 Button *SpinInput::createButton(bool inc)
 {
     auto btn = new Button(this, "", inc ? "spin_inc" : "spin_dec", wxBORDER_NONE, 6);
+    // Hidden from accessibility: the arrows act on mouse-down, not as buttons, and the text field takes the value.
+    Slic3r::GUI::set_accessible(btn, {Slic3r::GUI::AccessibleRole::None});
     btn->SetCornerRadius(0);
     btn->DisableFocusFromKeyboard();
     btn->Bind(wxEVT_LEFT_DOWN, [=](auto &e) {
