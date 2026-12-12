@@ -11,6 +11,8 @@
 #include <wx/filehistory.h>
 #include "slic3r/GUI/BBLTopbar.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Format/ProjectStrategy.hpp"
+#include "libslic3r/ProjectBackups.hpp"
 #include <boost/lexical_cast.hpp>
 #include <optional>
 #include "slic3r/GUI/GLToolbar.hpp"
@@ -988,7 +990,10 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
             }
             else if (action == 1) {
                 if (!m_plater->up_to_date(false, true)) {
-                    m_plater->export_3mf(m_plater->model().get_backup_path() + "/.3mf", SaveStrategy::Backup);
+                    const std::string backup_dir = m_plater->model().get_backup_path();
+                    m_plater->export_3mf(backup_dir + "/.3mf", SaveStrategy::Backup);
+                    // Names the backup in the restore question and in File > Restore Project Backup.
+                    ProjectBackups::write_project_name(backup_dir, into_u8(m_plater->get_project_name()));
                     m_plater->up_to_date(true, true);
                 }
             }
@@ -3277,6 +3282,13 @@ wxMenu* MainFrame::generate_help_menu()
     append_menu_item(helpMenu, wxID_ANY, _L("Show Configuration Folder"), _L("Show Configuration Folder"),
         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_datadir_folder(); });
 
+    append_menu_item(helpMenu, wxID_ANY, _L("Show Project Backups Folder"), _L("Show the folder with backups of unsaved projects"),
+        [](wxCommandEvent&) {
+            boost::system::error_code ec;
+            boost::filesystem::create_directories(ProjectBackups::root(), ec);
+            Slic3r::GUI::desktop_open_any_folder(ProjectBackups::root().string());
+        });
+
     append_menu_item(helpMenu, wxID_ANY, _L("Migrate Filament Presets"),
         _L("Bring back filament presets that a profile update removed from printers they were made for"),
         [](wxCommandEvent&) { wxGetApp().check_legacy_user_filament_presets(true); });
@@ -3464,6 +3476,10 @@ void MainFrame::init_menubar_as_editor()
         m_recent_projects.LoadThumbnails();
 
         Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& evt) { evt.Enable(can_open_project() && (m_recent_projects.GetCount() > 0)); }, recent_projects_submenu->GetId());
+
+        append_menu_item(fileMenu, wxID_ANY, _L("Restore Project Backup") + dots, _L("Open an unsaved project whose backup you chose not to restore"),
+            [this](wxCommandEvent&) { if (m_plater) m_plater->restore_project_backup(); }, "", nullptr,
+            [this](){return can_open_project(); }, this);
 
         // BBS: close save project
 #ifndef __APPLE__
