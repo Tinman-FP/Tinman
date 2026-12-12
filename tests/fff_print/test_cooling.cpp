@@ -7,6 +7,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
+#include <limits>
+#include <map>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/GCode.hpp"
@@ -713,4 +716,224 @@ TEST_CASE("Consistent surface cooling keeps the outer wall speed steady across l
         CHECK(gcode->find(";_SURFACE_PERIMETER") == std::string::npos);
         CHECK(gcode->find(";_EXTRUDE_SET_SPEED") == std::string::npos);
     }
+}
+
+namespace {
+
+// Tinman: the graded overhang fan (PrusaSlicer's dynamic fan speeds) at 100, 80, 60 and 40 % for 0, 25, 50 and 75 %
+// overlap, over a layer fan of 10 %.
+DynamicPrintConfig graded_fan_config()
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "layer_height",                   "0.2" },
+        { "initial_layer_print_height",     "0.2" },
+        { "outer_wall_line_width",          "0.45" },
+        { "enable_dynamic_fan_speeds",      "1" },
+        { "overhang_fan_speed_0",           "100" },
+        { "overhang_fan_speed_1",           "80" },
+        { "overhang_fan_speed_2",           "60" },
+        { "overhang_fan_speed_3",           "40" },
+        { "enable_overhang_bridge_fan",     "0" },
+        { "fan_min_speed",                  "10" },
+        { "fan_max_speed",                  "10" },
+        { "reduce_fan_stop_start_freq",     "1" },
+        { "close_fan_the_first_x_layers",   "1" },
+        { "full_fan_speed_layer",           "0" },
+        { "slow_down_for_layer_cooling",    "0" },
+        { "slowdown_for_curled_perimeters", "0" },
+        { "layer_change_gcode",             ";TEST_LAYER=[layer_num]" },
+    });
+    return config;
+}
+
+// A frustum standing on its narrow end, so that the outer wall of each layer overhangs the layer below by `overhang`
+// of its 0.45 mm line width.
+TriangleMesh overhanging_frustum(double overhang)
+{
+    constexpr double radius = 10.;
+    // its_make_frustum() narrows from `radius` at its base to half of it at its top.
+    const double height = 0.5 * radius * 0.2 / (overhang * 0.45);
+    TriangleMesh mesh(its_make_frustum(radius, height, 2. * PI / 180.));
+    mesh.rotate_x(float(PI));
+    mesh.translate(0.f, 0.f, float(height));
+    return mesh;
+}
+
+bool is_outer_wall_type(const std::string &line) { return line == ";TYPE:Outer wall" || line == ";TYPE:Overhang wall"; }
+
+// The part cooling fan (%) of each outer wall extrusion, with its layer.
+std::vector<std::pair<int, int>> outer_wall_fans(const std::string &gcode)
+{
+    std::vector<std::pair<int, int>> fans;
+    std::istringstream input(gcode);
+    std::string line;
+    int  layer = -1;
+    int  fan   = 0;
+    bool wall  = false;
+    while (std::getline(input, line)) {
+        if (line.rfind(";TEST_LAYER=", 0) == 0)
+            layer = std::stoi(line.substr(12));
+        else if (line.rfind("M106 S", 0) == 0)
+            fan = int(std::stoi(line.substr(6)) * 100. / 255. + 0.5);
+        else if (line.rfind("M107", 0) == 0)
+            fan = 0;
+        else if (line.rfind(";TYPE:", 0) == 0)
+            wall = is_outer_wall_type(line);
+        else if (wall && line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos)
+            fans.emplace_back(layer, fan);
+    }
+    return fans;
+}
+
+// The lowest and highest outer wall fan of the layers from `first_layer` up.
+std::pair<int, int> outer_wall_fan_range(const std::string &gcode, int first_layer = 2, int last_layer = std::numeric_limits<int>::max())
+{
+    std::pair<int, int> range{ 101, -1 };
+    for (const auto &[layer, fan] : outer_wall_fans(gcode))
+        if (layer >= first_layer && layer <= last_layer) {
+            range.first  = std::min(range.first, fan);
+            range.second = std::max(range.second, fan);
+        }
+    return range;
+}
+
+// The fan most outer wall extrusions of the layers from the third up run at.
+int most_common_outer_wall_fan(const std::string &gcode)
+{
+    std::map<int, int> moves;
+    for (const auto &[layer, fan] : outer_wall_fans(gcode))
+        if (layer >= 2)
+            ++ moves[fan];
+    return std::max_element(moves.begin(), moves.end(), [](const auto &l, const auto &r) { return l.second < r.second; })->first;
+}
+
+// Fan commands of the layers from the third up that the next fan command replaces before anything is extruded.
+int superseded_fan_commands(const std::string &gcode)
+{
+    std::istringstream input(gcode);
+    std::string line;
+    int  layer = -1, superseded = 0;
+    bool fan_set = false;
+    while (std::getline(input, line)) {
+        if (line.rfind(";TEST_LAYER=", 0) == 0) {
+            layer = std::stoi(line.substr(12));
+        } else if (line.rfind("M106 S", 0) == 0 || line.rfind("M107", 0) == 0) {
+            superseded += fan_set && layer >= 2 ? 1 : 0;
+            fan_set = true;
+        } else if (line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos) {
+            fan_set = false;
+        }
+    }
+    return superseded;
+}
+
+// The G-code without its comments, such as the configuration block.
+std::string gcode_commands(const std::string &gcode)
+{
+    std::istringstream input(gcode);
+    std::string line, out;
+    while (std::getline(input, line))
+        if (!line.empty() && line.front() != ';')
+            out += line + "\n";
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("The graded overhang fan follows how much the outer wall overhangs", "[Cooling][GradedFan]")
+{
+    const auto [overhang, expected] = GENERATE(table<double, int>({ { 0.25, 40 }, { 0.5, 60 }, { 0.75, 80 } }));
+    CAPTURE(overhang);
+    const std::string gcode = slice({ overhanging_frustum(overhang) }, graded_fan_config());
+
+    CHECK(std::abs(most_common_outer_wall_fan(gcode) - expected) <= 3);
+    // Where the simplified wall cuts inside the circle, as beside the seam, it overhangs a little less.
+    const auto [lowest, highest] = outer_wall_fan_range(gcode);
+    CHECK(lowest >= expected - 10);
+    CHECK(highest <= expected + 5);
+    CHECK(gcode.find(";_GRADED_FAN") == std::string::npos);
+
+    // Off, the outer walls keep the layer fan.
+    DynamicPrintConfig config = graded_fan_config();
+    config.set_deserialize_strict({ { "enable_dynamic_fan_speeds", "0" } });
+    CHECK(outer_wall_fan_range(slice({ overhanging_frustum(overhang) }, config)) == std::make_pair(10, 10));
+}
+
+TEST_CASE("The graded overhang fan sends no fan command along a wall of one overhang", "[Cooling][GradedFan]")
+{
+    const std::string gcode = slice({ overhanging_frustum(0.5) }, graded_fan_config());
+
+    // Each outer wall gets its fan before its first extrusion, and keeps it.
+    std::istringstream input(gcode);
+    std::string line;
+    bool wall = false, extruded = false;
+    int  layer = -1, walls = 0, commands_along_walls = 0;
+    while (std::getline(input, line)) {
+        if (line.rfind(";TEST_LAYER=", 0) == 0) {
+            layer = std::stoi(line.substr(12));
+        } else if (line.rfind(";TYPE:", 0) == 0) {
+            wall     = layer >= 2 && is_outer_wall_type(line);
+            extruded = false;
+        } else if (wall && line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos) {
+            walls += extruded ? 0 : 1;
+            extruded = true;
+        } else if (wall && extruded && line.rfind("M106", 0) == 0) {
+            ++ commands_along_walls;
+        }
+    }
+    CHECK(walls > 10);
+    CHECK(commands_along_walls == 0);
+}
+
+TEST_CASE("The graded overhang fan changes nothing when it is off", "[Cooling][GradedFan]")
+{
+    DynamicPrintConfig defaults = graded_fan_config();
+    for (const char *key : { "enable_dynamic_fan_speeds", "overhang_fan_speed_0", "overhang_fan_speed_1", "overhang_fan_speed_2", "overhang_fan_speed_3" })
+        defaults.set_deserialize_strict({ { key, "0" } });
+    DynamicPrintConfig off = graded_fan_config();
+    off.set_deserialize_strict({ { "enable_dynamic_fan_speeds", "0" } });
+
+    const std::string with_defaults = slice({ overhanging_frustum(0.5) }, defaults);
+    CHECK(gcode_commands(slice({ overhanging_frustum(0.5) }, off)) == gcode_commands(with_defaults));
+    CHECK(with_defaults.find(";_GRADED_FAN") == std::string::npos);
+}
+
+TEST_CASE("The graded overhang fan follows the fan settings of the first layers", "[Cooling][GradedFan]")
+{
+    DynamicPrintConfig config = graded_fan_config();
+
+    SECTION("No cooling for the first 4 layers") {
+        config.set_deserialize_strict({ { "close_fan_the_first_x_layers", "4" } });
+        const std::string gcode = slice({ overhanging_frustum(0.5) }, config);
+        CHECK(outer_wall_fan_range(gcode, 0, 3) == std::make_pair(0, 0));
+        CHECK(outer_wall_fan_range(gcode, 4).first >= 55);
+    }
+    SECTION("The fan ramp scales it as it scales the overhang fan") {
+        // Ramping from layer 1 to full speed at layer 4, layer 2 runs the fans at 2/3 of their speed: 60 % becomes 40 %.
+        config.set_deserialize_strict({ { "full_fan_speed_layer", "4" } });
+        const auto [lowest, highest] = outer_wall_fan_range(slice({ overhanging_frustum(0.5) }, config), 2, 2);
+        CHECK(lowest >= 37);
+        CHECK(highest <= 43);
+    }
+}
+
+TEST_CASE("With the overhang fan on too, the higher of the two fan speeds is used", "[Cooling][GradedFan]")
+{
+    // The overhang fan runs at 50 % from a 10 % overhang, so on both walls; the graded fan asks for 40 % on one and
+    // 60 % on the other.
+    DynamicPrintConfig config = graded_fan_config();
+    config.set_deserialize_strict({
+        { "enable_overhang_bridge_fan", "1" },
+        { "overhang_fan_speed",         "50" },
+        { "overhang_fan_threshold",     "10%" },
+    });
+    const auto [overhang, expected] = GENERATE(table<double, int>({ { 0.25, 50 }, { 0.5, 60 } }));
+    CAPTURE(overhang);
+    const std::string gcode = slice({ overhanging_frustum(overhang) }, config);
+    const auto [lowest, highest] = outer_wall_fan_range(gcode);
+    CHECK(lowest >= expected - 5);
+    CHECK(highest <= expected + 5);
+    // Both fans change at the start of each outer wall, with one fan command.
+    CHECK(superseded_fan_commands(gcode) == 0);
 }

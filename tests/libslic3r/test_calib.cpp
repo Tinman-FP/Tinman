@@ -9,6 +9,7 @@
 #include <string>
 #include <limits>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -668,6 +669,86 @@ TEST_CASE("PA pattern speeds stay within the max volumetric speed of the filamen
         CHECK(gcode.find("F" + std::to_string(int(printed * 60))) != std::string::npos);
         if (extruder == 2)
             CHECK(gcode.find("F18000") == std::string::npos);
+    }
+}
+
+TEST_CASE("PA pattern extrudes and retracts with the filament it prints with", "[Calib][Regression]")
+{
+    // Two tools whose filaments have different flow ratios and retraction lengths, as on a tool changer.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        {"nozzle_diameter", "0.4,0.4"},
+        {"retraction_length", "0.8,2"},
+        {"filament_flow_ratio", "1,0.9"},
+        {"use_relative_e_distances", "1"},
+    });
+    Model        model;
+    ModelObject *object = model.add_object("cube", "", make_cube(20, 20, 20));
+    object->add_instance();
+
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+
+    // The filament extruded by the moves that draw, and the longest retraction. Not the first: with one extruder shared
+    // by the filaments, the writers share how far it is retracted, which an earlier test may have left nonzero.
+    double extruded[2]   = {0., 0.};
+    double retraction[2] = {0., 0.};
+    for (const int extruder : {1, 2}) {
+        CAPTURE(extruder);
+        object->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+        CalibPressureAdvancePattern pattern(params, config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        const CustomGCode::Info     info = pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+        std::string                 gcode;
+        for (const CustomGCode::Item &item : info.gcodes)
+            gcode += item.extra;
+        std::istringstream lines(gcode);
+        std::string        line;
+        while (std::getline(lines, line)) {
+            std::istringstream words(line.substr(0, line.find(';')));
+            std::string        word;
+            if (!(words >> word) || word != "G1")
+                continue;
+            bool   moves = false;
+            double e     = 0.;
+            while (words >> word) {
+                if (word[0] == 'X' || word[0] == 'Y')
+                    moves = true;
+                else if (word[0] == 'E')
+                    e = std::stod(word.substr(1));
+            }
+            if (moves && e > 0.)
+                extruded[extruder - 1] += e;
+            else if (!moves && e < 0.)
+                retraction[extruder - 1] = std::max(retraction[extruder - 1], -e);
+        }
+    }
+    REQUIRE(extruded[0] > 0.);
+    CHECK_THAT(extruded[1], Catch::Matchers::WithinRel(0.9 * extruded[0], 1e-3));
+    CHECK_THAT(retraction[0], Catch::Matchers::WithinAbs(0.8, 1e-6));
+    CHECK_THAT(retraction[1], Catch::Matchers::WithinAbs(2., 1e-6));
+}
+
+TEST_CASE("A calibration prints with a filament slot holding the filament open for editing", "[Calib][Regression]")
+{
+    // The INDX report's slots: the filament under test in slots 1 and 2, PLA in slots 3 to 8.
+    const std::vector<std::string> slots{"PCTG r3", "PCTG r3", "PLA", "PLA", "PLA", "PLA", "PLA", "PLA"};
+    SECTION("the slot it was opened from, while that slot holds it") {
+        CHECK(calibration_filament_slot(slots, "PCTG r3", 1) == std::optional<size_t>(1));
+        CHECK(calibration_filament_slot(slots, "PLA", 6) == std::optional<size_t>(6));
+    }
+    SECTION("else the first slot holding it") {
+        CHECK(calibration_filament_slot(slots, "PLA", 0) == std::optional<size_t>(2)); // slot 1 holds another filament now
+        CHECK(calibration_filament_slot(slots, "PLA", -1) == std::optional<size_t>(2));
+        CHECK(calibration_filament_slot(slots, "PCTG r3", 8) == std::optional<size_t>(0)); // past the last slot
+    }
+    SECTION("none when no slot holds it") {
+        CHECK_FALSE(calibration_filament_slot(slots, "PETG", 2).has_value());
+    }
+    SECTION("one filament prints with its only slot") {
+        CHECK(calibration_filament_slot({"PLA"}, "PLA", -1) == std::optional<size_t>(0));
     }
 }
 

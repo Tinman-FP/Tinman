@@ -10,6 +10,8 @@ add_executable(${_TEST_NAME}_tests
     test_amf.cpp
     # Round-trip seam metadata and active/dormant volume settings in both formats.
     test_precise_seam_3mf.cpp
+    # PrusaSlicer 3.x projects: parts, settings, beds and painting from hand-built files.
+    test_prusa3_3mf.cpp
     # Pure perimeter extraction is independent of Print/Layer fixtures.
     test_precise_seam.cpp
     # Contour correspondence is pure geometry; Print integration stays in fff_print.

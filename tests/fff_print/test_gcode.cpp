@@ -371,6 +371,104 @@ TEST_CASE("Sparse infill only arc fitting emits arcs in the sparse infill alone"
     CHECK(arcs_per_type("disabled").empty());
 }
 
+// The highest feedrate, in mm/s, of the sparse infill each tool extrudes.
+static std::map<int, double> max_sparse_infill_speed_per_tool(const std::string &gcode)
+{
+    std::map<int, double> speeds;
+    int  tool      = 0;
+    bool in_sparse = false;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        const std::string cmd(line.cmd());
+        if (cmd.size() >= 2 && cmd[0] == 'T' && std::isdigit((unsigned char) cmd[1]))
+            tool = std::stoi(cmd.substr(1));
+        else if (cmd.empty() && line.comment().substr(0, 5) == "TYPE:")
+            in_sparse = line.comment().substr(5) == "Sparse infill";
+        else if (in_sparse && line.extruding(self) && line.dist_XY(self) > 0)
+            speeds[tool] = std::max(speeds[tool], line.new_F(self) / 60.);
+    });
+    return speeds;
+}
+
+// Slice a 20 mm cube with sparse infill at 100 mm/s and return its fastest sparse infill move, in mm/s.
+static double max_sparse_infill_speed(const std::string &pattern, const char *max_volumetric, const char *infill_cap,
+                                      const char *crossing_cap)
+{
+    const std::map<int, double> speeds = max_sparse_infill_speed_per_tool(Test::slice({ Test::cube(20) }, {
+        { "sparse_infill_pattern",              pattern },
+        { "sparse_infill_density",              "20%" },
+        { "sparse_infill_speed",                "100" },
+        { "filament_max_volumetric_speed",      max_volumetric },
+        { "slow_down_for_layer_cooling",        "0" },
+        { "filament_infill_max_speed",          infill_cap },
+        { "filament_infill_max_crossing_speed", crossing_cap },
+    }));
+    REQUIRE(speeds.size() == 1);
+    return speeds.begin()->second;
+}
+
+// filament_infill_max_speed caps patterns whose lines don't cross within a layer, and
+// filament_infill_max_crossing_speed those that do; 0 leaves the infill at its own speed.
+TEST_CASE("Filament infill speed caps follow whether the sparse infill pattern crosses itself", "[GCode]")
+{
+    auto [pattern, crossing] = GENERATE(table<std::string, bool>({
+        {"rectilinear", false}, {"gyroid", false}, {"honeycomb", false}, {"lightning", false},
+        {"grid", true}, {"triangles", true}, {"tri-hexagon", true}, {"cubic", true},
+        {"quartercubic", true}, {"adaptivecubic", true},
+    }));
+    CAPTURE(pattern);
+    using Catch::Matchers::WithinAbs;
+    CHECK_THAT(max_sparse_infill_speed(pattern, "100", "0", "0"), WithinAbs(100., 0.1));
+    CHECK_THAT(max_sparse_infill_speed(pattern, "100", "40", "0"), WithinAbs(crossing ? 100. : 40., 0.1));
+    CHECK_THAT(max_sparse_infill_speed(pattern, "100", "0", "30"), WithinAbs(crossing ? 30. : 100., 0.1));
+}
+
+// The lower of the filament's volumetric limit and its infill cap wins.
+TEST_CASE("Filament infill speed caps combine with the max volumetric speed", "[GCode]")
+{
+    using Catch::Matchers::WithinAbs;
+    // 2 mm³/s holds this infill to about 24 mm/s.
+    const double volumetric_limited = max_sparse_infill_speed("rectilinear", "2", "0", "0");
+    CHECK(volumetric_limited < 30.);
+    CHECK_THAT(max_sparse_infill_speed("rectilinear", "2", "40", "40"), WithinAbs(volumetric_limited, 0.1));
+    CHECK_THAT(max_sparse_infill_speed("rectilinear", "2", "10", "10"), WithinAbs(10., 0.1));
+}
+
+// On a two-tool printer each filament keeps its own cap: capping one leaves the other's infill at full speed.
+TEST_CASE("Filament infill speed caps apply to the filament printing the infill", "[GCode]")
+{
+    const int capped = GENERATE(1, 2);
+    CAPTURE(capped);
+    DynamicPrintConfig config = Test::multifilament_config(2, {
+        {"nozzle_diameter", "0.4,0.4"},
+        {"printer_extruder_id", "1,2"},
+        {"printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard"},
+        {"extruder_printable_height", "0,0"},
+        {"filament_self_index", "1,2"},
+        {"single_extruder_multi_material", 0},
+        {"enable_prime_tower", 0},
+        {"skirt_loops", 0},
+        {"brim_type", "no_brim"},
+        {"sparse_infill_pattern", "grid"},
+        {"sparse_infill_density", "20%"},
+        {"sparse_infill_speed", "100"},
+        {"filament_max_volumetric_speed", "100"},
+        {"slow_down_for_layer_cooling", "0"},
+        {"filament_infill_max_crossing_speed", capped == 1 ? "30,0" : "0,30"},
+    });
+    Test::size_flush_to_nozzles(config);
+    Print print;
+    Model model;
+    const std::vector<std::vector<ConfigBase::SetDeserializeItem>> overrides{{{"extruder", 1}}, {{"extruder", 2}}};
+    Test::init_print({Test::cube(20), Test::cube(20)}, print, model, config, &overrides);
+
+    const std::map<int, double> speeds = max_sparse_infill_speed_per_tool(Test::gcode(print));
+    REQUIRE(speeds.size() == 2);
+    using Catch::Matchers::WithinAbs;
+    CHECK_THAT(speeds.at(0), WithinAbs(capped == 1 ? 30. : 100., 0.1));
+    CHECK_THAT(speeds.at(1), WithinAbs(capped == 2 ? 30. : 100., 0.1));
+}
+
 TEST_CASE("Exported moves use the decimal places selected by the G-code precision option, and supports use the standard ones", "[GCode]")
 {
     const bool high_precision = GENERATE(false, true);

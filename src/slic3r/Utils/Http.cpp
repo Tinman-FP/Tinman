@@ -6,6 +6,7 @@
 #include <atomic>
 #include <boost/filesystem/operations.hpp>
 #include <cassert>
+#include <chrono>
 #include <cstdlib>
 #include <curl/curlver.h>
 #include <fstream>
@@ -147,6 +148,16 @@ struct Http::priv
 	bool follow_redirects = true;
     std::unique_ptr<form_file> putFile;
 
+	// monitor_upload(): off while upload_label is empty.
+	std::string upload_label;
+	long upload_stall_timeout = 0;
+	bool upload_stalled = false;
+	// The body's bytes sent and size when they last changed, and when that was.
+	curl_off_t upload_sent = 0;
+	curl_off_t upload_total = 0;
+	std::chrono::steady_clock::time_point upload_start;
+	std::chrono::steady_clock::time_point upload_moved;
+
 	std::thread io_thread;
 	Http::CompleteFn completefn;
 	Http::ErrorFn errorfn;
@@ -178,6 +189,8 @@ struct Http::priv
 
 	std::string curl_error(CURLcode curlcode);
 	std::string body_size_error();
+	bool upload_stalls(curl_off_t ultotal, curl_off_t ulnow);
+	void log_upload(CURLcode res);
 	void http_perform();
 };
 
@@ -285,7 +298,7 @@ int Http::priv::xfercb(void *userp, curl_off_t dltotal, curl_off_t dlnow, curl_o
 
 	if (cb_cancel) { self->cancel.store(true); }
 
-	return self->cancel.load();
+	return self->cancel.load() || self->upload_stalls(ultotal, ulnow);
 }
 
 int Http::priv::xfercb_legacy(void *userp, double dltotal, double dlnow, double ultotal, double ulnow)
@@ -448,6 +461,47 @@ std::string Http::priv::body_size_error()
 	return (boost::format("HTTP body data size exceeded limit (%1% bytes)") % limit).str();
 }
 
+// Called from xfercb, which curl calls about once a second even when nothing moves. Not curl's
+// CURLOPT_LOW_SPEED_LIMIT/TIME: those also count the wait for the reply after the last byte, which a
+// printer may spend storing and starting the file (~90 s on a Snapmaker U1).
+bool Http::priv::upload_stalls(curl_off_t ultotal, curl_off_t ulnow)
+{
+	if (upload_label.empty())
+		return false;
+	const auto now = std::chrono::steady_clock::now();
+	if (ulnow != upload_sent || ultotal != upload_total) {
+		upload_sent  = ulnow;
+		upload_total = ultotal;
+		upload_moved = now;
+		return false;
+	}
+	upload_stalled = upload_stall_timeout > 0 && ulnow < ultotal && now - upload_moved >= std::chrono::seconds(upload_stall_timeout);
+	return upload_stalled;
+}
+
+void Http::priv::log_upload(CURLcode res)
+{
+	using seconds = std::chrono::duration<double>;
+	const double sending = seconds(upload_moved - upload_start).count();
+	std::string  outcome;
+	if (res == CURLE_OK) {
+		long status = 0;
+		::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+		outcome = "HTTP " + std::to_string(status);
+	} else if (res == CURLE_ABORTED_BY_CALLBACK && cancel.load()) {
+		outcome = "canceled";
+	} else if (upload_stalled) {
+		outcome = "stalled";
+	} else {
+		// curl's generic text, not the error buffer: that one can name the host.
+		outcome = ::curl_easy_strerror(res);
+	}
+	BOOST_LOG_TRIVIAL(info) << boost::format("%1% upload: %2% of %3% bytes sent in %4$.1f s (%5$.1f KB/s), %6% after %7$.1f s")
+		% upload_label % upload_sent % upload_total % sending
+		% (sending > 0. ? double(upload_sent) / 1024. / sending : 0.)
+		% outcome % seconds(std::chrono::steady_clock::now() - upload_start).count();
+}
+
 void Http::priv::http_perform()
 {
 	::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, follow_redirects ? 1L : 0L);
@@ -498,9 +552,12 @@ void Http::priv::http_perform()
 		::curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(0));
 	}
 
+	upload_start = upload_moved = std::chrono::steady_clock::now();
 	CURLcode res = ::curl_easy_perform(curl);
 
     putFile.reset();
+	if (!upload_label.empty())
+		log_upload(res);
 
 	if (res != CURLE_OK) {
 		if (res == CURLE_ABORTED_BY_CALLBACK) {
@@ -509,6 +566,8 @@ void Http::priv::http_perform()
 				Progress dummyprogress(0, 0, 0, 0, std::string());
 				bool cancel = true;
 				if (progressfn) { progressfn(dummyprogress, cancel); }
+			} else if (upload_stalled) {
+				if (errorfn) { errorfn(std::move(buffer), (boost::format("%1%: no data sent for %2% s") % UploadStalledError % upload_stall_timeout).str(), 0); }
 			} else {
 				// The abort comes from the CURLOPT_READFUNCTION callback, which means reading file failed
 				if (errorfn) { errorfn(std::move(buffer), "Error reading file for file upload", 0); }
@@ -575,6 +634,15 @@ Http& Http::timeout_max(long timeout)
     if (timeout < 1) { timeout = priv::DEFAULT_TIMEOUT_MAX; }
     if (p) { p->set_timeout_max(timeout); }
     return *this;
+}
+
+Http& Http::monitor_upload(std::string label, long stall_timeout)
+{
+	if (p) {
+		p->upload_label         = std::move(label);
+		p->upload_stall_timeout = stall_timeout;
+	}
+	return *this;
 }
 
 Http& Http::size_limit(size_t sizeLimit)

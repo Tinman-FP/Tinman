@@ -59,6 +59,7 @@
 #include <Eigen/Geometry>
 #include <Shiny/ShinyMacros.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
@@ -3810,6 +3811,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     m_last_layer_accumulated_mass = 0.0;
     m_is_role_based_fan_on.fill(false);
     m_role_based_fan_marker_layer.fill(-1);
+    m_graded_fan_speed        = 0;
+    m_graded_fan_marker_layer = -1;
 
     m_fan_mover.reset();
     m_ordering_cache.clear();
@@ -5634,10 +5637,10 @@ static auto precomputed_layers_source(size_t &next_index, size_t layer_count, bo
                });
 }
 
-// Whether the overhang fan can switch on for any filament.
+// Whether the overhang fan, or the graded overhang fan, can switch on for any filament.
 static bool overhang_fan_enabled(const PrintConfig &config, bool cooling_markers)
 {
-    return cooling_markers && any_enabled(config.enable_overhang_bridge_fan);
+    return cooling_markers && (any_enabled(config.enable_overhang_bridge_fan) || any_enabled(config.enable_dynamic_fan_speeds));
 }
 
 // Process all layers of all objects (non-sequential mode) with a parallel pipeline:
@@ -10459,6 +10462,13 @@ static bool overhang_fan_active(float overlap, int overhang_fan_threshold, Extru
     return overlap_threshold >= 0.f && overlap <= overlap_threshold;
 }
 
+// Tinman: the graded overhang fan speed to request for a segment asking for `speed` while `requested` is requested
+// (0 for none). Asking for nothing ends the request; otherwise a change of up to graded_overhang_fan_min_change keeps it.
+static int graded_overhang_fan_request(int requested, int speed)
+{
+    return speed <= 0 || std::abs(speed - requested) > int(graded_overhang_fan_min_change) ? std::max(speed, 0) : requested;
+}
+
 std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_description, double speed)
 {
     std::vector<std::vector<double>> uncut_line_lengths;
@@ -10915,6 +10925,15 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         // cap speed with max_volumetric_speed anyway (even if user is not using autospeed)
         speed = std::min(speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
     }
+    // Tinman: cap sparse infill at the printing filament's own limit, a separate one for patterns whose lines
+    // cross within the layer. Ported from PrusaSlicer 2.8 (cap_speed() in src/libslic3r/GCode.cpp, version_2.9.0).
+    if (path.role() == erInternalInfill) {
+        const unsigned int filament_id = m_writer.filament()->id();
+        const double infill_cap = path.maybe_self_crossing ? m_config.filament_infill_max_crossing_speed.get_at(filament_id) :
+                                                             m_config.filament_infill_max_speed.get_at(filament_id);
+        if (infill_cap > 0)
+            speed = std::min(speed, infill_cap);
+    }
     // ORCA: resonance‑avoidance on short external perimeters
 {
     double ref_speed = speed;  // stash the pre‑cap speed
@@ -10957,8 +10976,24 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     bool path_overhang_fan_active = false;
     std::vector<ProcessedPoint> new_points {};
 
+    // Tinman: the graded overhang fan of walls, read per filament as the cooling buffer reads it.
+    const unsigned int       filament_id = m_writer.filament()->id();
+    const bool               graded_fan  = m_enable_cooling_markers && is_perimeter(path.role()) &&
+                                           m_config.enable_dynamic_fan_speeds.get_at(filament_id);
+    const std::array<int, 4> graded_fan_speeds{m_config.overhang_fan_speed_0.get_at(filament_id), m_config.overhang_fan_speed_1.get_at(filament_id),
+                                               m_config.overhang_fan_speed_2.get_at(filament_id), m_config.overhang_fan_speed_3.get_at(filament_id)};
+    std::function<float(float)> distance_to_graded_fan;
+    if (graded_fan)
+        distance_to_graded_fan = [&graded_fan_speeds, width = path.width](float distance) {
+            return graded_overhang_fan_speed(1.f - distance / width, graded_fan_speeds);
+        };
+    // The graded overhang fan speed of the segment starting at a point.
+    const auto graded_fan_at = [graded_fan, &graded_fan_speeds](const ProcessedPoint &point) {
+        return graded_fan ? int(graded_overhang_fan_speed(point.overlap, graded_fan_speeds) + 0.5f) : 0;
+    };
+
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
-        (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers);
+        (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers) || graded_fan;
 
     if (need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
         (is_bridge(path.role()) || is_perimeter(path.role()))) {
@@ -11007,7 +11042,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
 
                 new_points = m_extrusion_quality_estimator.estimate_extrusion_quality(path, overhang_overlap_levels, dynamic_overhang_speeds,
                                                                               ref_speed, speed, NOZZLE_CONFIG(slowdown_for_curled_perimeters),
-                                                                              fan_overlap_threshold);
+                                                                              fan_overlap_threshold, distance_to_graded_fan);
         	}else{
                 ConfigOptionFloatsOrPercents dynamic_overhang_speeds(
                                                                      {FloatOrPercent{100, true},
@@ -11027,7 +11062,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
 
                 new_points = m_extrusion_quality_estimator.estimate_extrusion_quality(path, overhang_overlap_levels, dynamic_overhang_speeds,
                                                                               ref_speed, speed, NOZZLE_CONFIG(slowdown_for_curled_perimeters),
-                                                                              fan_overlap_threshold);
+                                                                              fan_overlap_threshold, distance_to_graded_fan);
             }
             if (!NOZZLE_CONFIG(enable_overhang_speed))
                 for (ProcessedPoint &point : new_points)
@@ -11085,6 +11120,12 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         path_overhang_fan_active = false;
         new_points.clear();
     }
+
+    // Tinman: a wall whose graded overhang fan request changes along it is printed segment by segment, so that the
+    // cooling buffer can change the fan between the segments.
+    const int path_graded_fan = new_points.empty() ? 0 : graded_fan_at(new_points.front());
+    for (size_t i = 1; graded_fan && !requires_segmented_extrusion && i + 1 < new_points.size(); ++ i)
+        requires_segmented_extrusion = graded_overhang_fan_request(path_graded_fan, graded_fan_at(new_points[i])) != path_graded_fan;
 
     double F = speed * 60;  // convert mm/sec to mm/min
     
@@ -11267,6 +11308,18 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             }
         }
     };
+    // Tinman: asks the cooling buffer for a graded overhang fan speed, 0 for none.
+    auto request_graded_fan = [this, &gcode](int speed) {
+        assert(m_enable_cooling_markers);
+        // The cooling buffer forgets the request at each layer, like the role-based fan markers.
+        const int requested = m_graded_fan_marker_layer == m_layer_index ? m_graded_fan_speed : 0;
+        const int request   = graded_overhang_fan_request(requested, speed);
+        if (request == requested)
+            return;
+        gcode += request > 0 ? Slic3r::format(";_GRADED_FAN_START %d\n", request) : std::string(";_GRADED_FAN_END\n");
+        m_graded_fan_speed        = request;
+        m_graded_fan_marker_layer = m_layer_index;
+    };
     auto apply_role_based_fan_speed = [
         &path, &append_role_based_fan_marker,
         supp_interface_fan_speed = FILAMENT_CONFIG(support_material_interface_fan_speed),
@@ -11363,6 +11416,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 }
 
                 apply_role_based_fan_speed();
+                request_graded_fan(path_graded_fan);
             }
             // BBS: use G1 if not enable arc fitting or has no arc fitting result or in spiral_mode mode or we are doing sloped extrusion
             // Attention: G2 and G3 is not supported in spiral_mode mode
@@ -11533,6 +11587,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 }
 
                 apply_role_based_fan_speed();
+                request_graded_fan(graded_fan_at(pre_processed_point));
             }
 
             const double line_length = (p - prev).norm();

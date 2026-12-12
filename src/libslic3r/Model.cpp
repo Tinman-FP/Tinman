@@ -464,6 +464,13 @@ Model Model::read_from_file(const std::string&                                  
     else if (boost::algorithm::iends_with(input_file, ".amf"))
         //BBS: is_xxx is used for is_inches when load amf
         result = load_amf(input_file.c_str(), config, config_substitutions, &model, is_xxx);
+    else if (boost::algorithm::iends_with(input_file, ".3mf") && is_prusa3_project_3mf(input_file)) {
+        // Tinman: a PrusaSlicer 3.x project loads as in read_from_archive(), so the CLI and reload from disk find the
+        // same objects and parts. Its beds are only placed on plates by the GUI; the CLI arranges it like other 3mfs.
+        result = load_3mf(input_file.c_str(), *config, *config_substitutions, &model, false);
+        if (is_xxx != nullptr)
+            *is_xxx = false;
+    }
     else if (boost::algorithm::iends_with(input_file, ".3mf"))
         //BBS: add part plate related logic
         // BBS: backup & restore
@@ -532,9 +539,19 @@ Model Model::read_from_archive(const std::string& input_file, DynamicPrintConfig
     bool is_orca_3mf = false;
     if (boost::algorithm::iends_with(input_file, ".3mf")) {
         PrusaFileParser prusa_file_parser;
-        if (prusa_file_parser.check_3mf_from_prusa(input_file)) {
+        // Tinman: a PrusaSlicer 3.x project is known by its project JSON, also when it uses the production extension.
+        if (is_prusa3_project_3mf(input_file) || prusa_file_parser.check_3mf_from_prusa(input_file)) {
             // for Prusa 3mf
-            result = load_3mf(input_file.c_str(), *config, *config_substitutions, &model, true);
+            std::vector<int> object_beds;
+            result = load_3mf(input_file.c_str(), *config, *config_substitutions, &model, true, &object_beds);
+            // Tinman: list the objects of each PrusaSlicer 3.x bed for the plate of the same number.
+            for (size_t obj_idx = 0; result && plate_data != nullptr && obj_idx < object_beds.size(); ++obj_idx) {
+                while (int(plate_data->size()) <= object_beds[obj_idx]) {
+                    plate_data->push_back(new PlateData());
+                    plate_data->back()->plate_index = int(plate_data->size()) - 1;
+                }
+                (*plate_data)[object_beds[obj_idx]]->objects_and_instances.emplace_back(int(obj_idx), 0);
+            }
             out_file_type = En3mfType::From_Prusa;
         } else {
             // BBS: add part plate related logic

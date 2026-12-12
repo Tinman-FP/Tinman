@@ -1719,6 +1719,35 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.emplace_back("95%");
     def->set_default_value(new ConfigOptionEnumsGeneric{ (int)Overhang_threshold_bridge });
 
+    // Tinman: graded overhang fan, PrusaSlicer's dynamic fan speeds (option keys and meaning as in
+    // src/slic3r-domain/src/Slic3r/Domain/ConfigDefsFDM.cpp, PrusaSlicer version_3.0.0-alpha15).
+    def = this->add("enable_dynamic_fan_speeds", coBools);
+    def->label = L("Graded overhang fan");
+    def->tooltip = L("Raise the part cooling fan along walls with how much of each line overhangs the layer below, "
+                     "using the overhang fan speeds below. The fan never runs slower than it would without this option. "
+                     "When 'Force cooling for overhangs and bridges' is on too, the higher of the two fan speeds is used.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools{ false });
+
+    // xgettext:no-c-format, no-boost-format
+    const auto overhang_fan_speed_tooltip = L("Part cooling fan speed for walls with this overhang. The overhang is the part of the line's width "
+                                              "that is not supported by the layer below: 100% is a bridge. Fan speeds for overhangs in between "
+                                              "are interpolated linearly, down to no extra fan for a fully supported wall. Like the overhang fan "
+                                              "speed, these speeds follow the fan ramp of the first layers.");
+    const std::pair<const char*, const char*> overhang_fan_speeds[] = {
+        { "overhang_fan_speed_3", "25%" }, { "overhang_fan_speed_2", "50%" }, { "overhang_fan_speed_1", "75%" }, { "overhang_fan_speed_0", "100%" } };
+    for (const auto &[key, overhang] : overhang_fan_speeds) {
+        def = this->add(key, coInts);
+        def->label = overhang;
+        def->full_label = std::string(L("Overhang fan speed")) + " " + overhang;
+        def->tooltip = overhang_fan_speed_tooltip;
+        def->sidetext = "%";
+        def->min = 0;
+        def->max = 100;
+        def->mode = comAdvanced;
+        def->set_default_value(new ConfigOptionInts{ 0 });
+    }
+
     def = this->add("bridge_angle", coFloat);
     def->label = L("External bridge infill direction");
     def->category = L("Strength");
@@ -3344,6 +3373,29 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 2. });
+
+    // Tinman: per-filament sparse infill speed caps, ported from PrusaSlicer 2.8
+    // (src/libslic3r/PrintConfig.cpp at version_2.9.0).
+    def = this->add("filament_infill_max_speed", coFloats);
+    def->label = L("Max non-crossing infill speed");
+    def->tooltip = L("Maximum speed allowed for this filament while printing sparse infill without "
+                     "any self intersections in a single layer. "
+                     "Set to zero for no limit.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
+    def = this->add("filament_infill_max_crossing_speed", coFloats);
+    def->label = L("Max crossing infill speed");
+    def->tooltip = L("Maximum speed allowed for this filament while printing sparse infill with "
+                     "self intersections in a single layer (Grid, Triangles, Tri-hexagon, Cubic, Adaptive Cubic, "
+                     "Quarter Cubic and Support Cubic). "
+                     "Set to zero for no limit.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
 
     def = this->add("machine_load_filament_time", coFloat);
     def->label = L("Filament load time");

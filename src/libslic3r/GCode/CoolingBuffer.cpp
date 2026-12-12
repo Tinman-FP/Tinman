@@ -7,6 +7,7 @@
 #include "libslic3r/Circle.hpp"
 #include "CoolingBuffer.hpp"
 #include <Eigen/Geometry>
+#include "ExtrusionProcessor.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -123,6 +124,9 @@ struct CoolingLine
         // Tinman, cooling_perimeter_transition_distance: where in its block of moves a slowed block gets its original
         // speed back.
         TYPE_RESTORE_SPEED             = 1 << 26,
+        // Tinman: graded overhang fan (PrusaSlicer's dynamic fan speeds).
+        TYPE_GRADED_FAN_START          = 1 << 27,
+        TYPE_GRADED_FAN_END            = 1 << 28,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
@@ -163,6 +167,8 @@ struct CoolingLine
     // the one move in which the original speed comes back, restore_at mm from its start.
     std::vector<CoolingMove> moves;
     float   restore_at = 0.f;
+    // The fan speed a TYPE_GRADED_FAN_START line asks for.
+    int     graded_fan_percent = 0;
 };
 
 // Calculate the required per extruder time stretches.
@@ -643,6 +649,12 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.wave_overhang_aux_fan_percent = aux_percent < 0 ? -1 : std::clamp(aux_percent, 0, 100);
         } else if (boost::starts_with(sline, ";_WAVE_OVERHANG_FAN_END")) {
             line.type = CoolingLine::TYPE_WAVE_OVERHANG_FAN_END;
+        } else if (boost::starts_with(sline, ";_GRADED_FAN_START")) {
+            line.type = CoolingLine::TYPE_GRADED_FAN_START;
+            std::sscanf(sline.c_str(), ";_GRADED_FAN_START %d", &line.graded_fan_percent);
+            line.graded_fan_percent = std::clamp(line.graded_fan_percent, 0, 100);
+        } else if (boost::starts_with(sline, ";_GRADED_FAN_END")) {
+            line.type = CoolingLine::TYPE_GRADED_FAN_END;
         } else if (boost::starts_with(sline, ";_INTERNAL_BRIDGE_FAN_START")) { // ORCA: Add support for separate internal bridge fan speed control
             line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START;
         } else if (boost::starts_with(sline, ";_INTERNAL_BRIDGE_FAN_END")) { // ORCA: Add support for separate internal bridge fan speed control
@@ -932,11 +944,17 @@ std::string CoolingBuffer::apply_layer_cooldown(
     int  ironing_fan_speed   = 0; // ORCA: Add support for ironing fan speed control
     int  wave_overhang_fan_speed = -1;
     bool wave_aux_override_active = false;
+    // Tinman: the graded overhang fan speed requested, and the ramp of the first layers applied to it as to
+    // overhang_fan_speed: anchor + t * (speed - anchor), t < 0 while the fan is held off.
+    int   graded_fan_percent = 0;
+    float graded_fan_anchor  = 0.f;
+    float graded_fan_t       = -1.f;
     auto change_extruder_set_fan = [ this, layer_id, layer_time, &new_gcode, &fan_gcode,
         &overhang_fan_control, &overhang_fan_speed,
         &internal_bridge_fan_control, &internal_bridge_fan_speed,
         &supp_interface_fan_control, &supp_interface_fan_speed,
-        &ironing_fan_control, &ironing_fan_speed
+        &ironing_fan_control, &ironing_fan_speed,
+        &graded_fan_anchor, &graded_fan_t
     ](bool immediately_apply) {
 #define EXTRUDER_CONFIG(OPT) m_config.OPT.get_at(m_current_extruder)
         // The per-variant options take the extruder variant the filament prints with on this layer
@@ -977,6 +995,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             supp_interface_fan_control  = false;
             ironing_fan_speed           = initial_layer_fan_speed;
             ironing_fan_control         = false;
+            graded_fan_t                = -1.f;
             // additional_fan_speed_new is left at its configured value (auxiliary fan is independent of the
             // part-cooling override).
         } else if (int(layer_id) >= close_fan_the_first_x_layers) {
@@ -996,6 +1015,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 }
             //}
             overhang_fan_speed   = EXTRUDER_CONFIG(overhang_fan_speed);
+            graded_fan_anchor    = 0.f;
+            graded_fan_t         = 1.f;
             if (int(layer_id) >= close_fan_the_first_x_layers && int(layer_id) + 1 < full_fan_speed_layer) {
                 if (has_initial_layer_override && close_fan_the_first_x_layers == 0 && full_fan_speed_layer > 1) {
                     // ORCA: Option-B anchored ramp. When the first-layer override is configured and there's
@@ -1010,11 +1031,14 @@ std::string CoolingBuffer::apply_layer_cooldown(
                     const float t      = float(int(layer_id)) / denom;
                     fan_speed_new      = std::clamp(int(anchor + t * (float(fan_speed_new) - anchor) + 0.5f), 0, 255);
                     overhang_fan_speed = std::clamp(int(anchor + t * (float(overhang_fan_speed) - anchor) + 0.5f), 0, 255);
+                    graded_fan_anchor  = anchor;
+                    graded_fan_t       = t;
                 } else {
                     // Ramp up the fan speed from close_fan_the_first_x_layers to full_fan_speed_layer.
                     float factor = float(int(layer_id + 1) - close_fan_the_first_x_layers) / float(full_fan_speed_layer - close_fan_the_first_x_layers);
                     fan_speed_new    = std::clamp(int(float(fan_speed_new) * factor + 0.5f), 0, 255);
                     overhang_fan_speed = std::clamp(int(float(overhang_fan_speed) * factor + 0.5f), 0, 255);
+                    graded_fan_t       = factor;
                 }
             }
             supp_interface_fan_speed = EXTRUDER_CONFIG(support_material_interface_fan_speed);
@@ -1047,6 +1071,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             internal_bridge_fan_speed = 0; // ORCA: Add support for separate internal bridge fan speed control
             ironing_fan_control = false; // ORCA: Add support for ironing fan speed control
             ironing_fan_speed = 0; // ORCA: Add support for ironing fan speed control
+            graded_fan_t = -1.f;
         }
         // A tool change may keep the same configured base fan speed while the physical fan is
         // still running at the previous filament's overhang speed. Restore the base speed before
@@ -1076,6 +1101,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
                                                                {CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START, false},
                                                                {CoolingLine::TYPE_IRONING_FAN_START, false}, // ORCA: Add support for ironing fan speed control
                                                                {CoolingLine::TYPE_WAVE_OVERHANG_FAN_START, false},
+                                                               {CoolingLine::TYPE_GRADED_FAN_START, false},
                                                                {CoolingLine::TYPE_FORCE_RESUME_FAN, false}};
     // Belt printers: a band still open from the previous layer has to take the fan back from
     // the layer-level speed issued just above.
@@ -1098,7 +1124,24 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // Tinman: the speed line of the block being written, for TYPE_RESTORE_SPEED.
     const CoolingLine *block = nullptr;
 
-    for (const CoolingLine *line : lines) {
+    // Tinman: GCode writes the graded fan marker after the other fan markers of a path. A run of fan markers that
+    // a graded one ends sets the fan once, after the run.
+    const auto graded_fan_marker_follows = [&lines](size_t line_idx) {
+        constexpr unsigned int fan_markers = CoolingLine::TYPE_OVERHANG_FAN_START | CoolingLine::TYPE_OVERHANG_FAN_END |
+            CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START | CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END |
+            CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START | CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_END |
+            CoolingLine::TYPE_IRONING_FAN_START | CoolingLine::TYPE_IRONING_FAN_END;
+        for (size_t i = line_idx + 1; i < lines.size() && lines[i]->line_start == lines[i - 1]->line_end; ++ i) {
+            if (lines[i]->type & (CoolingLine::TYPE_GRADED_FAN_START | CoolingLine::TYPE_GRADED_FAN_END))
+                return true;
+            if (!(lines[i]->type & fan_markers))
+                break;
+        }
+        return false;
+    };
+
+    for (size_t line_idx = 0; line_idx < lines.size(); ++ line_idx) {
+        const CoolingLine *line = lines[line_idx];
         if ((line->type & CoolingLine::TYPE_EXTRUDE_END) || line->time > 0.f) {
             add_boosted_fan_time(path_seconds);
             path_seconds = 0.f;
@@ -1152,6 +1195,15 @@ std::string CoolingBuffer::apply_layer_cooldown(
             if (wave_aux_override_active && m_config.auxiliary_fan.value) {
                 new_gcode += GCodeWriter::set_additional_fan(m_additional_fan_speed);
                 wave_aux_override_active = false;
+            }
+        } else if (line->type & CoolingLine::TYPE_GRADED_FAN_START) {
+            graded_fan_percent = line->graded_fan_percent;
+            fan_speed_change_requests[CoolingLine::TYPE_GRADED_FAN_START] = true;
+            need_set_fan = true;
+        } else if (line->type & CoolingLine::TYPE_GRADED_FAN_END) {
+            if (fan_speed_change_requests[CoolingLine::TYPE_GRADED_FAN_START]) {
+                fan_speed_change_requests[CoolingLine::TYPE_GRADED_FAN_START] = false;
+                need_set_fan = true;
             }
         } else if (line->type & CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START) { // ORCA: Add support for separate internal bridge fan speed control
             if (internal_bridge_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]) {
@@ -1310,7 +1362,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             new_gcode.append(line_start, line_end - line_start);
         }
 
-        if (need_set_fan) {
+        if (need_set_fan && !graded_fan_marker_follows(line_idx)) {
             const auto set_fan = [&](int speed) {
                 if (m_current_fan_speed != speed) {
                     new_gcode += fan_gcode(speed);
@@ -1327,6 +1379,12 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
             } else if (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START]) {
                 set_fan(wave_overhang_fan_speed);
+            } else if (fan_speed_change_requests[CoolingLine::TYPE_GRADED_FAN_START] && graded_fan_t >= 0.f) {
+                // Tinman: the graded overhang fan only ever raises the fan, above the layer's speed or, when the
+                // overhang fan is on too, above that, and only by more than the change GCode asks a new speed for.
+                const int graded = std::clamp(int(graded_fan_anchor + graded_fan_t * (float(graded_fan_percent) - graded_fan_anchor) + 0.5f), 0, 100);
+                const int base   = fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] ? overhang_fan_speed : m_fan_speed;
+                set_fan(graded > base + int(graded_overhang_fan_min_change) ? graded : base);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
                 set_fan(overhang_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate internal bridge fan speed control
@@ -1348,6 +1406,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             // Only the belt band ranks above the wave overhang, overhang and internal bridge requests.
             boosted_fan_set = !m_belt_band_active &&
                              (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START] ||
+                              fan_speed_change_requests[CoolingLine::TYPE_GRADED_FAN_START] ||
                               fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] ||
                               fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]);
             need_set_fan = false;
