@@ -525,7 +525,7 @@ TEST_CASE("Z hop follows the lift settings of the filament printing", "[GCode]")
 
 namespace {
 // An acceleration that no other move of the test print uses (bridges run at 50% of the outer wall's 500).
-constexpr int short_travel_acceleration = 275;
+constexpr int short_acceleration = 275;
 
 struct TravelAccelerations
 {
@@ -536,7 +536,7 @@ struct TravelAccelerations
 
 // Slice a 20 mm cube with two walls. Each layer travels a short way from the inner wall to the outer wall.
 TravelAccelerations slice_travel_accelerations(const std::string &flavor, const std::string &travel_acceleration,
-                                               const std::string &short_distance_acceleration)
+                                               const std::string &short_travel)
 {
     Print print;
     Model model;
@@ -551,7 +551,7 @@ TravelAccelerations slice_travel_accelerations(const std::string &flavor, const 
         {"machine_max_acceleration_x", "20000"},
         {"machine_max_acceleration_y", "20000"},
         {"retraction_minimum_travel", "2"},
-        {"travel_short_distance_acceleration", short_distance_acceleration},
+        {"short_travel_acceleration", short_travel},
     });
     GCodeProcessorResult result;
     const std::string    gcode = Test::gcode(print, &result);
@@ -578,19 +578,19 @@ TravelAccelerations slice_travel_accelerations(const std::string &flavor, const 
 }
 } // namespace
 
-TEST_CASE("A short travel to an outer wall uses the short distance travel acceleration", "[GCode]")
+TEST_CASE("A short travel to an outer wall uses the short travel acceleration", "[GCode]")
 {
     const std::string flavor = GENERATE("marlin2", "klipper");
     CAPTURE(flavor);
-    const TravelAccelerations on  = slice_travel_accelerations(flavor, "3000", std::to_string(short_travel_acceleration));
+    const TravelAccelerations on  = slice_travel_accelerations(flavor, "3000", std::to_string(short_acceleration));
     const TravelAccelerations off = slice_travel_accelerations(flavor, "3000", "0");
 
-    // Travels shorter than retraction_minimum_travel (2 mm) may run at the short distance acceleration; longer ones
+    // Travels shorter than retraction_minimum_travel (2 mm) may run at the short travel acceleration; longer ones
     // keep the travel acceleration.
     size_t short_travels = 0, long_travels = 0;
     for (const auto &[length, acceleration] : on.travels) {
         CAPTURE(length);
-        if (acceleration == short_travel_acceleration) {
+        if (acceleration == short_acceleration) {
             ++short_travels;
             CHECK(length < 2.f);
         } else if (length >= 2.f && acceleration == 3000)
@@ -599,24 +599,24 @@ TEST_CASE("A short travel to an outer wall uses the short distance travel accele
     CHECK(short_travels > 0);
     CHECK(long_travels > 0);
     // It is set back before the next extrusion, so moves that are not travels to an extrusion don't inherit it either.
-    CHECK(on.while_extruding.count(short_travel_acceleration) == 0);
+    CHECK(on.while_extruding.count(short_acceleration) == 0);
     // The time estimate follows the lower acceleration.
     CHECK(on.print_time > off.print_time);
 
     // At 0 the option is off.
     CHECK(std::none_of(off.travels.begin(), off.travels.end(),
-                       [](const auto &travel) { return travel.second == short_travel_acceleration; }));
+                       [](const auto &travel) { return travel.second == short_acceleration; }));
 }
 
-TEST_CASE("The short distance travel acceleration is not used without a travel acceleration", "[GCode]")
+TEST_CASE("The short travel acceleration is not used without a travel acceleration", "[GCode]")
 {
     // Nothing would set the travel acceleration back after a short travel.
     const std::string flavor = GENERATE("marlin2", "klipper");
     CAPTURE(flavor);
-    const TravelAccelerations sliced = slice_travel_accelerations(flavor, "0", std::to_string(short_travel_acceleration));
+    const TravelAccelerations sliced = slice_travel_accelerations(flavor, "0", std::to_string(short_acceleration));
     REQUIRE_FALSE(sliced.travels.empty());
     CHECK(std::none_of(sliced.travels.begin(), sliced.travels.end(),
-                       [](const auto &travel) { return travel.second == short_travel_acceleration; }));
+                       [](const auto &travel) { return travel.second == short_acceleration; }));
 }
 
 // A temperature tower re-targets the hotend at every layer. On a multi-tool printer that

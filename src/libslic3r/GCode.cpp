@@ -11879,13 +11879,13 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
         }
     }
 
-    // Tinman: travel_short_distance_acceleration, ported from PrusaSlicer 3.0.0-alpha15 (GCodeGenerator::travel_to() in
-    // src/libslic3r/src/libslic3r/GCode.cpp): a short travel to the start of an outer wall uses this acceleration, on every
-    // layer. As there, only when travel acceleration is set, so that it can be set back after this travel.
-    const bool short_distance_acceleration = role == erExternalPerimeter && is_short_travel && normal_travel_acceleration > 0 &&
-        m_config.travel_short_distance_acceleration.value > 0;
-    if (short_distance_acceleration)
-        acceleration_to_set = (unsigned int) floor(m_config.travel_short_distance_acceleration.value + 0.5);
+    // Tinman: short_travel_acceleration, PrusaSlicer 3.0.0-alpha15's travel_short_distance_acceleration (GCodeGenerator::
+    // travel_to() in src/libslic3r/src/libslic3r/GCode.cpp): a short travel to the start of an outer wall uses this
+    // acceleration, on every layer. As there, only when travel acceleration is set, so that it can be set back afterwards.
+    const bool use_short_travel_acceleration = role == erExternalPerimeter && is_short_travel && normal_travel_acceleration > 0 &&
+        NOZZLE_CONFIG(short_travel_acceleration) > 0;
+    if (use_short_travel_acceleration)
+        acceleration_to_set = (unsigned int) floor(NOZZLE_CONFIG(short_travel_acceleration) + 0.5);
 
     if (m_writer.get_gcode_flavor() == gcfKlipper) {
         gcode += m_writer.set_accel_and_jerk(acceleration_to_set, jerk_to_set);
@@ -12025,7 +12025,7 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
     // Tinman: as PrusaSlicer does, set the travel acceleration back after a short-distance travel where the firmware keeps
     // it apart from the print acceleration (M204 T), so travels that don't pass through here keep the normal one. Elsewhere
     // the extrusion that follows sets its own acceleration.
-    if (short_distance_acceleration && GCodeWriter::supports_separate_travel_acceleration(m_writer.get_gcode_flavor()))
+    if (use_short_travel_acceleration && GCodeWriter::supports_separate_travel_acceleration(m_writer.get_gcode_flavor()))
         gcode += m_writer.set_travel_acceleration(normal_travel_acceleration);
 
     return gcode;

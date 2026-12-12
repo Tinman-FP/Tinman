@@ -941,6 +941,23 @@ TEST_CASE("load_from_json hands a preset's include list to the caller instead of
     CHECK(config.opt_string("machine_end_gcode") == "M84");
 }
 
+// The bundled BBL and Qidi process profiles set BambuStudio's travel_short_distance_acceleration to 250. Read as
+// short_travel_acceleration, it would change their G-code.
+TEST_CASE("BambuStudio's short travel acceleration key in a profile stays unrecognized", "[Config]") {
+    ScopedTemporaryFile tmp(".json");
+    {
+        boost::nowide::ofstream ofs(tmp.string());
+        ofs << R"({"type":"process","name":"P","travel_short_distance_acceleration":["250","250"]})";
+    }
+    DynamicPrintConfig config;
+    ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::Enable);
+    std::map<std::string, std::string> key_values;
+    std::string reason;
+    REQUIRE(config.load_from_json(tmp.string(), substitutions, false, key_values, reason) == 0);
+    CHECK(substitutions.unrecogized_keys == std::vector<std::string>{"travel_short_distance_acceleration"});
+    CHECK_FALSE(config.has("short_travel_acceleration"));
+}
+
 TEST_CASE("save_to_json writes the same document to a stream as to a file", "[Config]") {
     DynamicPrintConfig config;
     config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
