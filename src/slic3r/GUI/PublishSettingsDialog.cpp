@@ -1067,6 +1067,8 @@ void PublishSettingsDialog::build_option_model()
                 continue;
             size_t page_index = 0;
             for (const PageShp& page : tab->m_pages) {
+                if (tab->is_starred_page(page.get())) // copies of lines of the other pages
+                    continue;
                 const wxString category = Tab::translate_category(page->title(), tab->m_type);
                 // Created with the page's first row, so a page holding only per-extruder settings gets no tab.
                 size_t category_index = size_t(-1);
