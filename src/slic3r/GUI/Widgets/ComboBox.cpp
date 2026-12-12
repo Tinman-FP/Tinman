@@ -22,6 +22,7 @@ EVT_LEFT_DOWN(ComboBox::mouseDown)
 EVT_LEFT_DCLICK(ComboBox::mouseDown)
 //EVT_MOUSEWHEEL(ComboBox::mouseWheelMoved)
 EVT_KEY_DOWN(ComboBox::keyDown)
+EVT_CHAR(ComboBox::keyChar)
 
 // catch paint events
 END_EVENT_TABLE()
@@ -421,6 +422,9 @@ void ComboBox::mouseWheelMoved(wxMouseEvent &event)
 
 void ComboBox::keyDown(wxKeyEvent& event)
 {
+    // The open list may filter itself by what is typed. On macOS the keys come here, not to the list.
+    if (drop_down && drop.HandleSearchKey(event))
+        return;
     switch (event.GetKeyCode()) {
         case WXK_RETURN:
         case WXK_SPACE:
@@ -464,6 +468,12 @@ void ComboBox::keyDown(wxKeyEvent& event)
             event.Skip();
             break;
     }
+}
+
+void ComboBox::keyChar(wxKeyEvent &event)
+{
+    if (!drop_down || !drop.HandleSearchChar(event))
+        event.Skip();
 }
 
 void ComboBox::onMove(wxMoveEvent &event)
