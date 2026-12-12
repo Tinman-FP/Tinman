@@ -2472,6 +2472,21 @@ void PrintConfigDef::init_fff_params()
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{10000.0});
 
+    // Tinman: PrusaSlicer 3.0.0-alpha15's travel_short_distance_acceleration (src/slic3r-domain/src/Slic3r/Domain/
+    // ConfigDefsFDM.cpp). Not under that key: the bundled BBL and Qidi process profiles set BambuStudio's option of the
+    // same name to 250, which Tinman ignores, and adopting the key would change their G-code.
+    def = this->add("short_travel_acceleration", coFloats);
+    def->label = L("Short travel to outer wall");
+    def->category = L("Speed");
+    def->tooltip = L("Acceleration of a travel to the start of an outer wall that is shorter than the retraction's travel "
+                     "distance threshold. A low value reduces ringing and noise from the many short hops to the seam without "
+                     "slowing longer travels. Used only when travel acceleration is above zero. Set zero to disable.");
+    def->sidetext = L(u8"mm/s²");	// millimeters per second per second, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{0.});
+
     def = this->add("initial_layer_travel_acceleration", coFloatsOrPercents);
     def->label = L("First layer travel");
     def->tooltip = L("Travel acceleration of first layer.\nThe percentage value is relative to Travel Acceleration.");
@@ -11760,6 +11775,7 @@ std::set<std::string> print_options_with_variant = {
     "default_acceleration",
     "bridge_acceleration",
     "travel_acceleration",
+    "short_travel_acceleration",
     "initial_layer_travel_acceleration",
     "initial_layer_acceleration",
     "outer_wall_acceleration",
