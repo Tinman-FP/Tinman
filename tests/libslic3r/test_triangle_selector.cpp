@@ -1,13 +1,19 @@
 #include <catch2/catch_all.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include "libslic3r/Point.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
 #include <algorithm>
 #include "libslic3r/libslic3r.h"
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
 #include <vector>
 #include <cstddef>
 #include <string>
