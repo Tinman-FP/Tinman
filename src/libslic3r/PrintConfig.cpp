@@ -3185,9 +3185,9 @@ void PrintConfigDef::init_fff_params()
     // Tinman: ported from PrusaSlicer 2.9.3 (commit a709bad74, "cooling_perimeter_transition_distance").
     def = this->add("cooling_perimeter_transition_distance", coFloats);
     def->label = L("Perimeter transition distance");
-    def->tooltip = L("With the consistent surface logic, the last part of each layer's slowed-down extrusions, "
-                     "this long, prints at its original speed. The next layer starts with its walls at full speed, "
-                     "and this brings the extruder back up to speed before them. 0 turns it off.");
+    def->tooltip = L("With the consistent surface logic, the last extrusions of a slowed-down layer keep their "
+                     "original speed over this distance, so the flow is back up to speed when the next layer starts "
+                     "with its walls. 0 turns it off.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;

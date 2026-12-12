@@ -12,6 +12,7 @@
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/CoolingBuffer.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Point.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -412,6 +413,7 @@ struct CooledMove
     Vec2d  end;
     // Of an arc.
     Vec2d  center;
+    double e;
 };
 
 // The extruding G1 / G2 / G3 moves of cooled G-code that starts at X0 Y0.
@@ -429,7 +431,7 @@ std::vector<CooledMove> cooled_moves(const std::string &gcode)
         std::string        word;
         Vec2d              end      = pos;
         Vec2d              ij       = Vec2d::Zero();
-        bool               extrudes = false;
+        double             e        = 0.;
         while (words >> word && word[0] != ';') {
             const double value = std::stod(word.substr(1));
             switch (word[0]) {
@@ -437,13 +439,13 @@ std::vector<CooledMove> cooled_moves(const std::string &gcode)
             case 'Y': end.y() = value; break;
             case 'I': ij.x() = value; break;
             case 'J': ij.y() = value; break;
-            case 'E': extrudes = value > 0.; break;
+            case 'E': e = value; break;
             case 'F': feedrate = value; break;
             default: break;
             }
         }
-        if (extrudes) {
-            CooledMove move{ feedrate, (end - pos).norm(), end, Vec2d(pos + ij) };
+        if (e > 0.) {
+            CooledMove move{ feedrate, (end - pos).norm(), end, Vec2d(pos + ij), e };
             if (line[1] != '1') {
                 const double from  = std::atan2(pos.y() - move.center.y(), pos.x() - move.center.x());
                 const double to    = std::atan2(end.y() - move.center.y(), end.x() - move.center.x());
@@ -477,21 +479,22 @@ double common_feedrate(const std::vector<CooledMove> &moves, size_t begin, size_
 }
 
 // An outer wall and a first inner wall, 40 mm each at 50 mm/s, then infill at 100 mm/s: three 20 mm lines and the
-// last move. With the 20 mm line to X0 Y0, the layer takes 2.4 s.
-std::string surface_walls_layer(const std::string &last_infill_move = "G1 X0 Y0 E1\n")
+// last move. With the 20 mm line to X0 Y0, the layer takes 2.4 s. Absolute E: with relative E, the CoolingBuffer
+// counts the E of the move before a speed line as a move of the speed line.
+std::string surface_walls_layer(const std::string &last_infill_move = "G1 X0 Y0 E8\n")
 {
     return "G1 F3000 ;_EXTRUDE_SET_SPEED;_EXTERNAL_PERIMETER\n"
            "G1 X20 Y0 E1\n"
-           "G1 X20 Y20 E1\n"
+           "G1 X20 Y20 E2\n"
            ";_EXTRUDE_END\n"
            "G1 F3000 ;_EXTRUDE_SET_SPEED;_SURFACE_PERIMETER\n"
-           "G1 X0 Y20 E1\n"
-           "G1 X0 Y0 E1\n"
+           "G1 X0 Y20 E3\n"
+           "G1 X0 Y0 E4\n"
            ";_EXTRUDE_END\n"
            "G1 F6000 ;_EXTRUDE_SET_SPEED\n"
-           "G1 X20 Y0 E1\n"
-           "G1 X20 Y20 E1\n"
-           "G1 X0 Y20 E1\n" +
+           "G1 X20 Y0 E5\n"
+           "G1 X20 Y20 E6\n"
+           "G1 X0 Y20 E7\n" +
            last_infill_move +
            ";_EXTRUDE_END\n";
 }
@@ -500,7 +503,7 @@ DynamicPrintConfig slowdown_config(const std::string &logic, double layer_time, 
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict({
-        { "use_relative_e_distances",    "1" },
+        { "use_relative_e_distances",    "0" },
         { "slow_down_for_layer_cooling", "1" },
         { "slow_down_layer_time",        std::to_string(layer_time) },
         { "slow_down_min_speed",         std::to_string(min_speed) },
@@ -600,12 +603,15 @@ TEST_CASE("The perimeter transition distance restores the speed at the end of th
         CHECK(moves[7].length == Catch::Approx(10.));
         CHECK(moves[8].length == Catch::Approx(10.));
         CHECK(moves[8].end.norm() == Catch::Approx(0.).margin(1e-6));
+        // The E of the cut line shared out by length.
+        CHECK(moves[7].e == Catch::Approx(7.5));
+        CHECK(moves[8].e == 8.);
         CHECK(layer_seconds(moves) == Catch::Approx(4.).epsilon(0.005));
         CHECK(gcode.find(";_") == std::string::npos);
     }
     SECTION("Inside an arc") {
         // The last infill move half a circle about X0 Y10, 31.4 mm long.
-        const std::string             gcode = cool_layer(config, surface_walls_layer("G3 X0 Y0 I0 J-10 E1.5\n"));
+        const std::string             gcode = cool_layer(config, surface_walls_layer("G3 X0 Y0 I0 J-10 E8.5\n"));
         const std::vector<CooledMove> moves = cooled_moves(gcode);
         INFO(gcode);
         REQUIRE(moves.size() == 9);
@@ -618,6 +624,20 @@ TEST_CASE("The perimeter transition distance restores the speed at the end of th
         CHECK((moves[7].center - Vec2d(0., 10.)).norm() == Catch::Approx(0.).margin(0.001));
         CHECK((moves[8].center - Vec2d(0., 10.)).norm() == Catch::Approx(0.).margin(0.001));
         CHECK(moves[8].end.norm() == Catch::Approx(0.).margin(1e-6));
+    }
+    SECTION("With relative E") {
+        DynamicPrintConfig relative = config;
+        relative.set_deserialize_strict({ { "use_relative_e_distances", "1" } });
+        const std::string             gcode = cool_layer(relative, "G1 F6000 ;_EXTRUDE_SET_SPEED\nG1 X20 Y0 E1\nG1 X40 Y0 E1\n;_EXTRUDE_END\n");
+        const std::vector<CooledMove> moves = cooled_moves(gcode);
+        INFO(gcode);
+        REQUIRE(moves.size() == 3);
+        CHECK(moves[1].feedrate < 6000.);
+        CHECK(moves[2].feedrate == 6000.);
+        CHECK(moves[1].length == Catch::Approx(10.));
+        CHECK(moves[2].length == Catch::Approx(10.));
+        CHECK(moves[1].e == Catch::Approx(0.5));
+        CHECK(moves[2].e == Catch::Approx(0.5));
     }
     SECTION("A layer that needs no slowing is left as it is") {
         const DynamicPrintConfig fast               = slowdown_config("consistent_surface", 1., 10.);
@@ -662,7 +682,9 @@ TEST_CASE("Consistent surface cooling keeps the outer wall speed steady across l
             else if (line.rfind("G1 ", 0) == 0) {
                 if (const size_t f = line.find(" F"); f != std::string::npos)
                     feedrate = std::stod(line.substr(f + 2));
-                if (layer >= 3 && type == role && line.find(" E") != std::string::npos)
+                // Extrusions, not retractions.
+                if (layer >= 3 && type == role && (line.find(" X") != std::string::npos || line.find(" Y") != std::string::npos) &&
+                    line.find(" E") != std::string::npos && line.find(" E-") == std::string::npos)
                     out.insert(feedrate);
             }
         }

@@ -6,6 +6,7 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Circle.hpp"
 #include "CoolingBuffer.hpp"
+#include <Eigen/Geometry>
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <float.h>
 #include <string>
