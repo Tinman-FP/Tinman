@@ -11,13 +11,16 @@
 #include <boost/filesystem/path.hpp>
 #include <nlohmann/json.hpp>
 
+// McpTools.hpp brings in Boost.Asio: include it before the libslic3r headers, as McpTools.cpp does.
+// In the other order clang-cl on Windows arm64 can't find CP_ACP in Asio's socket_ops.ipp.
+#include "slic3r/GUI/McpTools.hpp"
+#include "slic3r/Utils/McpBridge.hpp"
+
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ConfigResolutionTrace.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
-#include "slic3r/GUI/McpTools.hpp"
-#include "slic3r/Utils/McpBridge.hpp"
 
 using json = nlohmann::json;
 using namespace Slic3r;
