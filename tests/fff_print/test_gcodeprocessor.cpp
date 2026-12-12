@@ -659,6 +659,63 @@ TEST_CASE("Each extrusion weighs its filament's density", "[GCodeProcessor]")
     CHECK_THAT((plate - light).dot(dense - light) / (dense - light).squaredNorm(), Catch::Matchers::WithinAbs(0.75, 0.01));
 }
 
+TEST_CASE("Used filament compensation scales the filament statistics, not the moves", "[GCodeProcessor]")
+{
+    // 8 mm of filament on outer walls and 2 mm on support, at the default diameter of 1.75 mm.
+    const std::string gcode = "M83\nG90\nG1 X10 Y10 Z0.2 F12000\n"
+                              "; FEATURE: Outer wall\nG1 X50 Y10 E4 F3000\nG1 X50 Y50 E4\n"
+                              "; FEATURE: Support\nG1 X10 Y50 E2\n";
+    const auto process = [&gcode](double compensation, GCodeProcessorResult &result) {
+        DynamicPrintConfig overrides;
+        overrides.set_deserialize_strict({ { "filament_density", "1.25" }, { "used_filament_compensation", compensation } });
+        process_gcode(gcode, result, overrides);
+    };
+    GCodeProcessorResult plain;
+    process(1., plain);
+    GCodeProcessorResult compensated;
+    process(0.955, compensated);
+
+    // At the default of 1 the statistics are the filament the G-code extrudes, at 0.955 that much of it.
+    const double mm3_per_mm = PI * sqr(0.5 * 1.75);
+    for (const double compensation : { 1., 0.955 }) {
+        CAPTURE(compensation);
+        const PrintEstimatedStatistics &stats = (compensation == 1. ? plain : compensated).print_statistics;
+        CHECK_THAT(stats.total_volumes_per_extruder.at(0), Catch::Matchers::WithinRel(compensation * 10. * mm3_per_mm, 1e-6));
+        CHECK_THAT(stats.model_volumes_per_extruder.at(0), Catch::Matchers::WithinRel(compensation * 8. * mm3_per_mm, 1e-6));
+        CHECK_THAT(stats.support_volumes_per_extruder.at(0), Catch::Matchers::WithinRel(compensation * 2. * mm3_per_mm, 1e-6));
+        // Meters of filament and grams.
+        const std::pair<double, double> &outer_wall = stats.used_filaments_per_role.at(erExternalPerimeter);
+        CHECK_THAT(outer_wall.first, Catch::Matchers::WithinRel(compensation * 0.008, 1e-6));
+        CHECK_THAT(outer_wall.second, Catch::Matchers::WithinRel(compensation * 8. * mm3_per_mm * 1.25 * 0.001, 1e-6));
+    }
+    // The moves extrude the same.
+    REQUIRE(compensated.moves.size() == plain.moves.size());
+    for (size_t i = 0; i < plain.moves.size(); ++i) {
+        CAPTURE(i);
+        CHECK_THAT(compensated.moves[i].delta_extruder, Catch::Matchers::WithinAbs(plain.moves[i].delta_extruder, 0.f));
+        CHECK_THAT(compensated.moves[i].mm3_per_mm, Catch::Matchers::WithinAbs(plain.moves[i].mm3_per_mm, 0.f));
+    }
+}
+
+// The Prusa CORE One INDX parks a tool with G27 ... R{retract_toolchange}, a retraction the firmware makes and
+// the processor does not read, and after the tool change pushes the filament back with bare G1 E moves. Only
+// extrusion moves count as used filament, so the parking needs no handling of its own.
+TEST_CASE("Parking a tool and pushing its filament back add nothing to the used filament", "[GCodeProcessor]")
+{
+    // 4 mm extruded before the INDX tool change G-code and 4 mm after it.
+    const std::string gcode = "M83\nG90\nG1 X10 Y10 Z0.2 F12000\n"
+                              "; FEATURE: Outer wall\nG1 X50 Y10 E4 F3000\n"
+                              "G1 E-0.8 F1800\n"
+                              "G27 W3 Z0.4 P2 R8 V30 A0\nP0 S1 L0 D0\n"
+                              "G1 E1.6 F1200\n" // the final lock
+                              "G1 E8.8 F1200\n" // retract_toolchange 8 plus retraction_length 0.8
+                              "G1 X50 Y50 E4 F3000\n";
+    GCodeProcessorResult result;
+    process_gcode(gcode, result);
+
+    CHECK_THAT(result.print_statistics.total_volumes_per_extruder.at(0), Catch::Matchers::WithinRel(8. * PI * sqr(0.5 * 1.75), 1e-6));
+}
+
 namespace {
 
 // A printer with `nozzles` nozzles over a 200 mm square bed: nozzle `filament_1_nozzle` reaches only

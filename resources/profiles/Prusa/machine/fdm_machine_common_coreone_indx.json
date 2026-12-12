@@ -73,6 +73,7 @@
 	"machine_load_filament_time": "9",
 	"machine_tool_change_time": "12.5",
 	"machine_unload_filament_time": "3.5",
+	"used_filament_compensation": "0.955",
 	"thumbnails": "16x16/QOI,313x173/QOI,480x240/QOI,380x285/PNG",
 	"thumbnails_format": "QOI",
 	"default_bed_type": "Textured PEI Plate",

@@ -734,6 +734,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
          "volumetric_speed_coefficients",
         "filament_density",
         "filament_cost",
+        "used_filament_compensation",
         "filament_notes",
         "outer_wall_acceleration",
         "inner_wall_acceleration",

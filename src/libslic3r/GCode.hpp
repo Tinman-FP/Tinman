@@ -768,7 +768,7 @@ protected:
     struct PlaceholderParserIntegration {
         void reset();
         void init(const GCodeWriter &config);
-        void update_from_gcodewriter(const GCodeWriter &writer);
+        void update_from_gcodewriter(const GCodeWriter &writer, double used_filament_compensation);
         void validate_output_vector_variables();
 
         PlaceholderParser                   parser;
