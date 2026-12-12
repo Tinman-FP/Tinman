@@ -1,5 +1,6 @@
 #include "RadioBox.hpp"
 
+#include "../Accessibility.hpp"
 #include "../wxExtensions.hpp"
 #include <wx/anybutton.h>
 #include <wx/checklst.h>
@@ -31,6 +32,7 @@ RadioBox::RadioBox(wxWindow *parent)
     SetSize(m_on.GetBmpSize());
     SetMinSize(m_on.GetBmpSize());
 #endif
+    set_accessible(this, {AccessibleRole::RadioButton});
 }
 
 void RadioBox::SetValue(bool value)

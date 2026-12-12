@@ -1,5 +1,6 @@
 #include "ComboBox.hpp"
 #include "Label.hpp"
+#include "../Accessibility.hpp"
 
 #include "slic3r/GUI/Widgets/TextInput.hpp"
 #include <utility>
@@ -73,6 +74,15 @@ ComboBox::ComboBox(wxWindow *parent,
         TextInput::SetLabelColor(StateColor(
             std::make_pair(0x6B6B6B, (int) StateColor::Disabled), // ORCA: Use same color for disabled text on combo boxes
             std::make_pair(0x262E30, (int) StateColor::Normal)));
+        // An editable one is left to its native text field.
+        Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::PopUpButton,
+                                           [this] {
+                                               if (drop_down)
+                                                   CloseDropdown();
+                                               else
+                                                   ForceDropdownOpen();
+                                           },
+                                           {}, [this] { return GetValue(); }});
     }
     if (auto scroll = GetScrollParent(this))
         scroll->Bind(wxEVT_MOVE, &ComboBox::onMove, this);
