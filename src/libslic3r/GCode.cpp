@@ -97,6 +97,7 @@
 #include <regex>
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/find.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/foreach.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
@@ -2051,16 +2052,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
             // Orca: pass the configured lift type, as append_tcr does above. lazy_lift() keeps
             // the first type it is given, so the NormalLift default would pin this hop to a
-            // standing move. Slope and spiral both need a known head position.
-            LiftType lift_type = LiftType::NormalLift;
-            if (gcodegen.writer().filament() != nullptr && gcodegen.writer().is_current_position_clear()) {
-                ZHopType z_hop_type = ZHopType(gcodegen.config().z_hop_types.get_at(
-                    gcodegen.get_filament_config_index((int) gcodegen.writer().filament()->id())));
-                if (z_hop_type == ZHopType::zhtAuto)
-                    z_hop_type = ZHopType::zhtSpiral;
-                lift_type = gcodegen.to_lift_type(z_hop_type);
-            }
-            gcode += gcodegen.retract(false, false, lift_type);
+            // standing move.
+            gcode += gcodegen.retract(false, false, travel_lift_type(gcodegen, false));
             gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
             if (!tcr.priming && gcodegen.last_pos_defined())
                 gcode += travel_to_tower_gap(gcodegen, gcodegen.last_pos(), start_wipe_pos);
@@ -2079,9 +2072,20 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             gcode += gcodegen.writer().unretract();
         }
 
+        // Tool changers: the travels the tower tagged get the print retraction and Z-hop (PrusaSlicer 3.0.0-alpha13,
+        // PD-21127). The part before the tool change is expanded now, the rest after the de-retraction, so the writer
+        // follows the G-code in its order.
+        const bool   has_print_travels   = tcr_rotated_gcode.find(WipeTower::print_travel_tag()) != std::string::npos;
+        const size_t toolchange_position = tcr_rotated_gcode.find("[restore_layer_z_before_toolchange]");
+        Vec2f        travel_position     = start_pos - m_extruder_offsets[tcr.initial_tool].cast<float>();
+        std::string  gcode_before_toolchange;
+        if (has_print_travels)
+            gcode_before_toolchange = expand_print_travels(gcodegen, tcr_rotated_gcode.substr(0, toolchange_position), travel_position, z);
+
         std::string toolchange_gcode_str;
         std::string deretraction_str;
         std::string restore_layer_z_str;
+        bool        spreads_deretraction = false;
         int toolchange_temp_override = -1;
         int interface_temp = -1;
         if (tcr.priming || (new_extruder_id >= 0 && needs_toolchange)) {
@@ -2135,12 +2139,48 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 }
             }
             if (gcodegen.config().enable_prime_tower) {
-                deretraction_str += gcodegen.writer().travel_to_z(z, "Force restore layer Z", true);
-                Vec3d position{gcodegen.writer().get_position()};
+                // Tool changers de-retract while moving back to the purge start (PrusaSlicer 3.0.0-alpha13, PD-21127),
+                // unless the custom tool change G-code left nothing to de-retract. The points are transformed here, as
+                // the placeholder is replaced after post_process_wipe_tower_moves().
+                GCodeWriter &writer  = gcodegen.writer();
+                spreads_deretraction = !tcr.priming && tcr.deretraction_spread && writer.can_unretract_while_moving();
+                const Vec2f new_extruder_offset = m_extruder_offsets[tcr.new_tool].cast<float>();
+                if (spreads_deretraction)
+                    // Replaces the travel of the tower back to the purge start, still at the height of the tool change.
+                    deretraction_str += writer.travel_to_xy(
+                        (transform_wt2_pt(tcr.deretraction_spread->start) - new_extruder_offset + plate_origin_2d).cast<double>());
+                deretraction_str += writer.travel_to_z(z, "Force restore layer Z", true);
+                Vec3d position{writer.get_position()};
                 position.z() = z;
-                gcodegen.writer().set_position(position);
-                deretraction_str += gcodegen.unretract();
+                writer.set_position(position);
+                if (spreads_deretraction) {
+                    deretraction_str += writer.unlift();
+                    deretraction_str += ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Moving_Unretract_Start) + "\n";
+                    deretraction_str += writer.unretract_while_moving(
+                        (transform_wt2_pt(tcr.deretraction_spread->end) - new_extruder_offset + plate_origin_2d).cast<double>(),
+                        tcr.deretraction_spread->max_feedrate);
+                    deretraction_str += ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Moving_Unretract_End) + "\n";
+                } else
+                    deretraction_str += gcodegen.unretract();
             }
+        }
+
+        if (has_print_travels) {
+            std::string gcode_after_toolchange;
+            if (toolchange_position != std::string::npos)
+                gcode_after_toolchange = expand_print_travels(gcodegen, tcr_rotated_gcode.substr(toolchange_position), travel_position, z);
+            tcr_rotated_gcode = gcode_before_toolchange + gcode_after_toolchange;
+        }
+
+        // The travel of the tower back to the purge start after the tool change: the spread de-retraction replaces it.
+        const std::string toolchange_travel_tag = " " + WipeTower::toolchange_travel_tag();
+        if (const size_t tag_position = tcr_rotated_gcode.find(toolchange_travel_tag); tag_position != std::string::npos) {
+            if (spreads_deretraction) {
+                const size_t line_start = tcr_rotated_gcode.rfind('\n', tag_position) + 1;
+                const size_t line_end   = tcr_rotated_gcode.find('\n', tag_position);
+                tcr_rotated_gcode.erase(line_start, line_end == std::string::npos ? std::string::npos : line_end + 1 - line_start);
+            } else
+                tcr_rotated_gcode.erase(tag_position, toolchange_travel_tag.size());
         }
 
         if (toolchange_temp_override > 0) {
@@ -2388,6 +2428,99 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             }
         }
         return gcode_out;
+    }
+
+    // The lift type of the print's travels for the current filament. Slope and spiral lifts need a known head position.
+    // Auto Lift spirals on the travel to the tower; inside the tower it slopes, as GCode::needs_retraction() does for a
+    // travel that crosses no overhang.
+    LiftType WipeTowerIntegration::travel_lift_type(GCode &gcodegen, bool inside_tower) const
+    {
+        if (gcodegen.writer().filament() == nullptr || !gcodegen.writer().is_current_position_clear())
+            return LiftType::NormalLift;
+        ZHopType z_hop_type = ZHopType(gcodegen.config().z_hop_types.get_at(
+            gcodegen.get_filament_config_index((int) gcodegen.writer().filament()->id())));
+        if (z_hop_type == ZHopType::zhtAuto)
+            z_hop_type = inside_tower ? ZHopType::zhtSlope : ZHopType::zhtSpiral;
+        return gcodegen.to_lift_type(z_hop_type);
+    }
+
+    // Ported from PrusaSlicer 3.0.0-alpha13, WipeTowerIntegration::expand_print_travels() (PD-21127).
+    std::string WipeTowerIntegration::expand_print_travels(GCode &gcodegen, const std::string &tower_gcode, Vec2f &position, double z) const
+    {
+        // Calls f(line_start, line) for every line, without its end of line.
+        auto for_each_line = [&tower_gcode](auto &&f) {
+            for (size_t line_start = 0; line_start < tower_gcode.size();) {
+                const size_t line_end = std::min(tower_gcode.find('\n', line_start), tower_gcode.size());
+                f(line_start, tower_gcode.substr(line_start, line_end - line_start));
+                line_start = line_end + 1;
+            }
+        };
+        // Calls f(word) for every word of a move (the tower writes G1, and G2 / G3 when fitting arcs) before its comment.
+        auto for_each_move_word = [](const std::string &line, auto &&f) {
+            if (!boost::starts_with(line, "G1 ") && !boost::starts_with(line, "G2 ") && !boost::starts_with(line, "G3 "))
+                return;
+            std::istringstream words(line);
+            std::string        word;
+            while (words >> word && word.front() != ';')
+                f(word);
+        };
+
+        size_t last_extruder_move = std::string::npos;
+        for_each_line([&](size_t line_start, const std::string &line) {
+            for_each_move_word(line, [&](const std::string &word) {
+                if (word.front() == 'E')
+                    last_extruder_move = line_start;
+            });
+        });
+
+        const std::string  tag          = WipeTower::print_travel_tag();
+        const Vec2f        plate_origin = Vec2f(m_plate_origin.x(), m_plate_origin.y());
+        std::string        out;
+        std::string        feedrate_word;
+        for_each_line([&](size_t line_start, std::string line) {
+            const Vec2f travel_start = position;
+            for_each_move_word(line, [&](const std::string &word) {
+                if (word.front() == 'X')
+                    position.x() = string_to_double_decimal_point(word.substr(1));
+                else if (word.front() == 'Y')
+                    position.y() = string_to_double_decimal_point(word.substr(1));
+                else if (word.front() == 'F')
+                    feedrate_word = word;
+            });
+            const size_t   tag_position = line.find(tag);
+            GCodeWriter   &writer       = gcodegen.writer();
+            const Extruder *filament    = writer.filament();
+            if (tag_position != std::string::npos) {
+                line.erase(tag_position);
+                boost::trim_right(line);
+            }
+            if (tag_position == std::string::npos || filament == nullptr ||
+                (position - travel_start).norm() <
+                    float(gcodegen.config().retraction_minimum_travel.get_at(gcodegen.get_filament_config_index((int) filament->id())))) {
+                out += line + "\n";
+                return;
+            }
+
+            // The retraction and lift of GCode::travel_to(). The wipe path, if any, is not in the tower.
+            writer.set_position(Vec3d(travel_start.x() + plate_origin.x(), travel_start.y() + plate_origin.y(), z));
+            writer.set_current_position_clear(true);
+            gcodegen.m_wipe.reset_path();
+            out += gcodegen.retract(false, false, travel_lift_type(gcodegen, true));
+            out += writer.travel_to_xyz(Vec3d(position.x() + plate_origin.x(), position.y() + plate_origin.y(), z), "Travel in the wipe tower");
+            out += writer.unlift();
+            // De-retract after the travel, unless only the tool change follows and its retraction is longer than the
+            // travel retraction. The tool change then retracts just the rest.
+            if ((last_extruder_move != std::string::npos && last_extruder_move > line_start) ||
+                filament->retract_length_toolchange() <= filament->retraction_length())
+                out += writer.unretract();
+            // The tower expects its last feedrate to be still active.
+            if (!feedrate_word.empty())
+                out += "G1 " + feedrate_word + "\n";
+        });
+        // Keep the end of the G-code as it was.
+        if (!tower_gcode.empty() && tower_gcode.back() != '\n' && !out.empty() && out.back() == '\n')
+            out.pop_back();
+        return out;
     }
 
     std::string WipeTowerIntegration::prime(GCode &gcodegen)
