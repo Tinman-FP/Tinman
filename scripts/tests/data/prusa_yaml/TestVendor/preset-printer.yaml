@@ -1,0 +1,35 @@
+kind: printer
+id: '*common printer*'
+values:
+  gcode_flavor: prusabuddy
+  machine_limits_usage: emit_to_gcode
+  machine_max_feedrate_x: [300, 150]
+  remaining_times: 1
+  thumbnails: [16x16/QOI, 300x200/PNG]
+  stuck_filament_detection: 1
+---
+kind: printer
+name: Test Changer
+id: Test Changer printer
+inherits:
+- '*common printer*'
+condition: printer.model == "TESTCHANGER" and printer.tool_count >= 2
+values:
+  bed_shape: ['0x0', 200x0, 200x200, '0x200']
+  max_print_height: 220
+  default_print: 0.20mm
+  filament_change_time: 10
+  start_gcode: |
+    {global tools_used = 0}
+    M862.1 P{nozzle_diameter[0]} A{(filament_abrasive[0] ? 1 : 0)} F{(nozzle_high_flow[0] ? 1 : 0)}
+    M104 S{first_layer_temperature[initial_tool]} ; "temperature" outside braces stays
+    M140 S[first_layer_bed_temperature]
+    M104 S{if is_nil(idle_temperature[initial_tool])}100{else}{idle_temperature[initial_tool]}{endif}
+    ; wall width {external_perimeter_extrusion_width[initial_tool]}
+  toolchange_gcode: |-
+    {tools_used = tools_used + 1}
+    G1 E-{retract_length[current_extruder]} F{retract_speed[current_extruder] * 60}
+    M109 S{temperature[next_extruder]}
+    {if filament_flush_speed[next_extruder] > 0}G1 E5 F{filament_flush_speed[next_extruder] * 60}{endif}
+    {if travel_ramping_lift[next_extruder]}G1 Z{travel_max_lift[next_extruder]}{endif}
+    {if !is_nil(retract_length_toolchange[next_extruder])}G1 E{retract_length_toolchange[next_extruder]}{endif}

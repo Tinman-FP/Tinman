@@ -1,0 +1,81 @@
+{
+    "type": "filament",
+    "name": "Test PLA @Test Changer 2T HF 0.4",
+    "inherits": "",
+    "from": "User",
+    "instantiation": "true",
+    "version": "2.5.1.0",
+    "compatible_printers": [
+        "Test Changer 2T HF 0.4 nozzle"
+    ],
+    "compatible_printers_condition": "",
+    "default_filament_colour": [
+        "#FF8000"
+    ],
+    "enable_pressure_advance": [
+        "0"
+    ],
+    "fan_max_speed": [
+        "100"
+    ],
+    "fan_min_speed": [
+        "80"
+    ],
+    "filament_diameter": [
+        "1.75"
+    ],
+    "filament_extruder_variant": [
+        "Direct Drive High Flow"
+    ],
+    "filament_flow_ratio": [
+        "0.98"
+    ],
+    "filament_retraction_length": [
+        "0.8"
+    ],
+    "filament_shrink": [
+        "99.6%"
+    ],
+    "filament_shrinkage_compensation_z": [
+        "100%"
+    ],
+    "filament_start_gcode": [
+        "{if pressure_advance[filament_extruder_id] > 0}M572 S{pressure_advance[filament_extruder_id]} ; Pressure advance{endif}\nM573 R ; Pressure advance calibration\n; PLA start"
+    ],
+    "filament_type": [
+        "PLA"
+    ],
+    "filament_z_hop": [
+        "0.6"
+    ],
+    "filament_z_hop_types": [
+        "Slope Lift"
+    ],
+    "hot_plate_temp": [
+        "60"
+    ],
+    "hot_plate_temp_initial_layer": [
+        "65"
+    ],
+    "nozzle_temperature": [
+        "210"
+    ],
+    "nozzle_temperature_initial_layer": [
+        "215"
+    ],
+    "pressure_advance": [
+        "0.03"
+    ],
+    "reduce_fan_stop_start_freq": [
+        "1"
+    ],
+    "textured_plate_temp": [
+        "60"
+    ],
+    "textured_plate_temp_initial_layer": [
+        "65"
+    ],
+    "filament_settings_id": [
+        "Test PLA @Test Changer 2T HF 0.4"
+    ]
+}

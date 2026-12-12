@@ -1,0 +1,44 @@
+[
+  {
+    "printer_config": "tc-2t",
+    "vendor_version": "0.0.1",
+    "printer_preset": "Test Changer",
+    "tool": "0.4HF",
+    "tool_count": 2,
+    "unmapped": {
+      "printer": {
+        "stuck_filament_detection": "no Tinman key"
+      },
+      "print": {
+        "max_print_speed": "no Tinman key",
+        "perimeter_extruder": "PrusaSlicer's 1 is the object's own extruder; Tinman's *_filament_id 1 would force filament 1"
+      },
+      "filament": {
+        "filament_spool_weight": "no Tinman key",
+        "travel_slope": "Tinman keeps travel_slope in machine presets"
+      }
+    },
+    "unknown_gcode_variables": {
+      "travel_ramping_lift": [
+        "toolchange_gcode"
+      ]
+    },
+    "notes": [
+      "0.15mm Fine @Test Changer 2T HF 0.4: PrusaSlicer sets retraction_length per print preset; Tinman keeps them in the machine preset, which has the values of 0.20mm Normal @Test Changer 2T HF 0.4."
+    ],
+    "gcode_replacements": {
+      "external_perimeter_extrusion_width[]": "outer_wall_line_width",
+      "filament_abrasive": "(required_nozzle_HRC[{0}] > 0)",
+      "filament_flush_speed": "(filament_flush_volumetric_speed[{0}] / (3.14159 * filament_diameter[{0}] * filament_diameter[{0}] / 4))",
+      "is_nil(idle_temperature)": "(idle_temperature[{0}] == 0)",
+      "is_nil(retract_length_toolchange)": "is_nil(filament_retract_length_toolchange[{0}])",
+      "nozzle_high_flow": "true"
+    },
+    "presets": [
+      "Test Changer 2T HF 0.4 nozzle",
+      "0.15mm Fine @Test Changer 2T HF 0.4",
+      "0.20mm Normal @Test Changer 2T HF 0.4",
+      "Test PLA @Test Changer 2T HF 0.4"
+    ]
+  }
+]
