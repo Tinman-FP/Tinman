@@ -58,12 +58,20 @@ bool GLGizmoSeam::on_init()
     m_desc["remove_all"]       = _L("Erase all");
     m_desc["circle"]           = _L("Circle");
     m_desc["sphere"]           = _L("Sphere");
+    m_desc["height_range"]     = _L("Height range");
 
     m_shortcuts = {
         {_L("Left mouse button"),           m_desc["enforce"]},
         {_L("Right mouse button"),          m_desc["block"]},
         {shift + _L("Left mouse button"),   m_desc["remove"]},
         {ctrl + _L("Mouse wheel"),          m_desc["cursor_size"]}
+    };
+
+    m_shortcuts_height_range = {
+        {_L("Left mouse button"),           m_desc["enforce"]},
+        {_L("Right mouse button"),          m_desc["block"]},
+        {shift + _L("Left mouse button"),   m_desc["remove"]},
+        {ctrl + _L("Mouse wheel"),          m_desc["height_range"]}
     };
 
     return true;
@@ -104,6 +112,7 @@ bool GLGizmoSeam::on_tool_shortcut(Shortcut shortcut)
     switch (shortcut) {
     case Shortcut::PaintToolSphere: m_current_tool = ImGui::SphereButtonIcon; break;
     case Shortcut::PaintToolCircle: m_current_tool = ImGui::CircleButtonIcon; break;
+    case Shortcut::PaintToolHeightRange: m_current_tool = ImGui::HeightRangeIcon; break;
     default: return false;
     }
     return true;
@@ -154,6 +163,7 @@ void GLGizmoSeam::on_render_input_window(float x, float y, float bottom_limit)
     // First calculate width of all the texts that are could possibly be shown. We will decide set the dialog width based on that:
     const float space_size = m_imgui->get_style_scaling() * 8;
     const float cursor_size_slider_left = m_imgui->calc_text_size(m_desc.at("cursor_size")).x + m_imgui->scaled(1.f);
+    const float height_range_slider_left = m_imgui->calc_text_size(m_desc.at("height_range")).x + m_imgui->scaled(1.f);
     const float empty_button_width      = m_imgui->calc_button_size("").x;
 
     float caption_max    = 0.f;
@@ -173,13 +183,13 @@ void GLGizmoSeam::on_render_input_window(float x, float y, float bottom_limit)
 
     ImGui::AlignTextToFramePadding();
     m_imgui->text(m_desc.at("tool_type"));
-    std::array<wchar_t, 2> tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon };
-    std::array<wchar_t, 2> icons;
+    std::array<wchar_t, 3> tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::HeightRangeIcon };
+    std::array<wchar_t, 3> icons;
     if (m_is_dark_mode)
-        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon};
+        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::HeightRangeDarkIcon };
     else
-        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon };
-    std::array<wxString, 2> tool_tips = { _L("Circle"), _L("Sphere")};
+        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::HeightRangeIcon };
+    std::array<wxString, 3> tool_tips = { _L("Circle"), _L("Sphere"), _L("Height Range") };
     for (int i = 0; i < tool_ids.size(); i++) {
         //std::string  str_label = std::string("##");
         //std::wstring btn_name = icons[i] + boost::nowide::widen(str_label);
@@ -224,22 +234,30 @@ void GLGizmoSeam::on_render_input_window(float x, float y, float bottom_limit)
     } else if (m_current_tool == ImGui::SphereButtonIcon) {
         m_cursor_type = TriangleSelector::CursorType::SPHERE;
         m_tool_type = ToolType::BRUSH;
+    } else if (m_current_tool == ImGui::HeightRangeIcon) {
+        m_cursor_type = TriangleSelector::CursorType::HEIGHT_RANGE;
+        m_tool_type = ToolType::BRUSH;
     }
 
-    ImGui::AlignTextToFramePadding();
-    m_imgui->text(m_desc.at("cursor_size"));
-    ImGui::SameLine(sliders_left_width);
-    ImGui::PushItemWidth(sliders_width);
-    m_imgui->bbl_slider_float_style("##cursor_radius", &m_cursor_radius, CursorRadiusMin, CursorRadiusMax, "%.2f", 1.0f, true);
-    ImGui::SameLine(drag_left_width + sliders_left_width);
-    ImGui::PushItemWidth(1.5 * slider_icon_width);
-    ImGui::BBLDragFloat("##cursor_radius_input", &m_cursor_radius, 0.05f, 0.0f, 0.0f, "%.2f");
+    if (m_current_tool == ImGui::HeightRangeIcon) {
+        render_cursor_height_input(m_desc["height_range"], height_range_slider_left, sliders_width, drag_left_width + height_range_slider_left,
+                                   1.5f * slider_icon_width);
+    } else {
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(m_desc.at("cursor_size"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        m_imgui->bbl_slider_float_style("##cursor_radius", &m_cursor_radius, CursorRadiusMin, CursorRadiusMax, "%.2f", 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        ImGui::BBLDragFloat("##cursor_radius_input", &m_cursor_radius, 0.05f, 0.0f, 0.0f, "%.2f");
 
-    m_imgui->bbl_checkbox(_L("Vertical"), m_vertical_only);
+        m_imgui->bbl_checkbox(_L("Vertical"), m_vertical_only);
+    }
 
     ImGui::Separator();
 
-    GLGizmoUtils::render_tooltip_button(m_imgui, m_parent, m_shortcuts, x, y);
+    GLGizmoUtils::render_tooltip_button(m_imgui, m_parent, m_current_tool == ImGui::HeightRangeIcon ? m_shortcuts_height_range : m_shortcuts, x, y);
 
     ImGui::SameLine();
     m_imgui->disabled_begin(m_c->selection_info()->model_object()->is_seam_painted() == false);

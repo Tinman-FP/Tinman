@@ -71,6 +71,7 @@ bool GLGizmoFuzzySkin::on_init()
     m_desc["add_fuzzy_skin"]    = _L("Add fuzzy skin");
     m_desc["remove_fuzzy_skin"] = _L("Remove fuzzy skin");
     m_desc["smart_fill_angle"]  = _L("Smart fill angle");
+    m_desc["height_range"]      = _L("Height range");
 
     std::pair<wxString, wxString> add_fuzzy_skin_shortcut    = {_L("Left mouse button"),         m_desc["add_fuzzy_skin"]};
     std::pair<wxString, wxString> remove_fuzzy_skin_shortcut = {shift + _L("Left mouse button"), m_desc["remove_fuzzy_skin"]};
@@ -90,6 +91,12 @@ bool GLGizmoFuzzySkin::on_init()
         add_fuzzy_skin_shortcut,
         remove_fuzzy_skin_shortcut,
         {ctrl + _L("Mouse wheel"), m_desc["smart_fill_angle"]}
+    };
+
+    m_shortcuts_height_range = {
+        add_fuzzy_skin_shortcut,
+        remove_fuzzy_skin_shortcut,
+        {ctrl + _L("Mouse wheel"), m_desc["height_range"]}
     };
 
     return true;
@@ -119,7 +126,9 @@ void GLGizmoFuzzySkin::render_tooltip_button(float x, float y)
 {
     auto get_shortcuts = [this]() -> std::vector<std::pair<wxString, wxString>> {
         switch (m_tool_type) {
-        case ToolType::BRUSH: return m_cursor_type == TriangleSelector::POINTER ? m_shortcuts_triangle : m_shortcuts_brush;
+        case ToolType::BRUSH: return m_cursor_type == TriangleSelector::POINTER      ? m_shortcuts_triangle :
+                                     m_cursor_type == TriangleSelector::HEIGHT_RANGE ? m_shortcuts_height_range :
+                                                                                       m_shortcuts_brush;
 
         case ToolType::SMART_FILL: return m_shortcuts_smart_fill;
         default: return {};
@@ -164,6 +173,7 @@ void GLGizmoFuzzySkin::on_render_input_window(float x, float y, float bottom_lim
     const float space_size = m_imgui->get_style_scaling() * 8;
     const float cursor_slider_left     = m_imgui->calc_text_size(m_desc.at("cursor_size")).x + m_imgui->scaled(1.5f);
     const float smart_fill_slider_left = m_imgui->calc_text_size(m_desc.at("smart_fill_angle")).x + m_imgui->scaled(1.5f);
+    const float height_range_slider_left = m_imgui->calc_text_size(m_desc.at("height_range")).x + m_imgui->scaled(1.5f);
 
     const float cursor_type_radio_circle  = m_imgui->calc_text_size(m_desc["circle"]).x + m_imgui->scaled(2.5f);
     const float cursor_type_radio_sphere  = m_imgui->calc_text_size(m_desc["sphere"]).x + m_imgui->scaled(2.5f);
@@ -203,14 +213,14 @@ void GLGizmoFuzzySkin::on_render_input_window(float x, float y, float bottom_lim
     ImGui::AlignTextToFramePadding();
     m_imgui->text(m_desc["tool_type"]);
 
-    std::array<wchar_t, 4> tool_ids;
-    tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::TriangleButtonIcon, ImGui::FillButtonIcon };
-    std::array<wchar_t, 4> icons;
+    std::array<wchar_t, 5> tool_ids;
+    tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::TriangleButtonIcon, ImGui::HeightRangeIcon, ImGui::FillButtonIcon };
+    std::array<wchar_t, 5> icons;
     if (m_is_dark_mode)
-        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::TriangleButtonDarkIcon, ImGui::FillButtonDarkIcon };
+        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::TriangleButtonDarkIcon, ImGui::HeightRangeDarkIcon, ImGui::FillButtonDarkIcon };
     else
-        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::TriangleButtonIcon, ImGui::FillButtonIcon };
-    std::array<wxString, 4> tool_tips = { _L("Circle"), _L("Sphere"), _L("Triangle"), _L("Fill") };
+        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::TriangleButtonIcon, ImGui::HeightRangeIcon, ImGui::FillButtonIcon };
+    std::array<wxString, 5> tool_tips = { _L("Circle"), _L("Sphere"), _L("Triangle"), _L("Height Range"), _L("Fill") };
     for (int i = 0; i < tool_ids.size(); i++) {
         //std::string  str_label = std::string("");
         //std::wstring btn_name  = icons[i] + boost::nowide::widen(str_label);
@@ -264,6 +274,11 @@ void GLGizmoFuzzySkin::on_render_input_window(float x, float y, float bottom_lim
     } else if (m_current_tool == ImGui::TriangleButtonIcon) {
         m_cursor_type = TriangleSelector::CursorType::POINTER;
         m_tool_type   = ToolType::BRUSH;
+    } else if (m_current_tool == ImGui::HeightRangeIcon) {
+        m_cursor_type = TriangleSelector::CursorType::HEIGHT_RANGE;
+        m_tool_type   = ToolType::BRUSH;
+        render_cursor_height_input(m_desc["height_range"], height_range_slider_left, sliders_width, drag_left_width + height_range_slider_left,
+                                   1.5f * slider_icon_width);
     } else {
         assert(m_current_tool == ImGui::FillButtonIcon);
         m_cursor_type = TriangleSelector::CursorType::POINTER;

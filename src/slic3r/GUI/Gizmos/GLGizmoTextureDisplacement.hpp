@@ -288,6 +288,11 @@ protected:
     EnforcerBlockerType get_left_button_state_type() const override { return m_erase_mode ? EnforcerBlockerType::NONE : EnforcerBlockerType::ENFORCER; }
     EnforcerBlockerType get_right_button_state_type() const override { return m_erase_mode ? EnforcerBlockerType::ENFORCER : EnforcerBlockerType::NONE; }
 
+    // Keeps the 0.4 mm smallest brush the other painting gizmos had before they went down to 0.1 mm: a mask painted
+    // with a finer brush carries many more sub-triangles into the bake and its remesh (see remap_texture_paint_spatial()).
+    static constexpr float CursorRadiusMin = 0.4f;
+    const float get_cursor_radius_min() const override { return CursorRadiusMin; }
+
 private:
     bool on_init() override;
     void update_model_object() override;

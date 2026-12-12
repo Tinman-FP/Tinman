@@ -128,6 +128,7 @@ bool GLGizmoFdmSupports::on_init()
     m_desc["cursor_size"]        = _L("Brush size");
     m_desc["smart_fill_angle"]   = _L("Smart fill angle");
     m_desc["gap_area"]           = _L("Gap area");
+    m_desc["height_range"]       = _L("Height range");
 
 
     const wxString ctrl  = GUI::shortkey_ctrl_prefix();
@@ -153,6 +154,13 @@ bool GLGizmoFdmSupports::on_init()
 
     m_shortcuts_gap_fill = {
         {ctrl + _L("Mouse wheel"), _L("Gap area")}
+    };
+
+    m_shortcuts_height_range = {
+        enforce_shortcut,
+        block_shortcut,
+        remove_shortcut,
+        {ctrl + _L("Mouse wheel"), m_desc["height_range"]}
     };
 
     m_print_instance = PrintInstance();
@@ -189,6 +197,7 @@ bool GLGizmoFdmSupports::on_tool_shortcut(Shortcut shortcut)
     case Shortcut::PaintToolSphere:  m_current_tool = ImGui::SphereButtonIcon; break;
     case Shortcut::PaintToolCircle:  m_current_tool = ImGui::CircleButtonIcon; break;
     case Shortcut::PaintToolGapFill: m_current_tool = ImGui::GapFillIcon; break;
+    case Shortcut::PaintToolHeightRange: m_current_tool = ImGui::HeightRangeIcon; break;
     default: return false;
     }
     return true;
@@ -251,6 +260,7 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     const float filter_btn_width        = m_imgui->calc_text_size(m_desc.at("perform")).x + m_imgui->scaled(1.5f);
     const float gap_area_txt_width = m_imgui->calc_text_size(m_desc.at("gap_area")).x + m_imgui->scaled(1.5f);
     const float smart_fill_angle_txt_width = m_imgui->calc_text_size(m_desc.at("smart_fill_angle")).x + m_imgui->scaled(1.5f);
+    const float height_range_txt_width = m_imgui->calc_text_size(m_desc.at("height_range")).x + m_imgui->scaled(1.5f);
     const float buttons_width           = filter_btn_width + m_imgui->scaled(1.5f);
     const float empty_button_width      = m_imgui->calc_button_size("").x;
 
@@ -266,7 +276,8 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     total_text_max += caption_max + m_imgui->scaled(1.f);
     caption_max += m_imgui->scaled(1.f);
 
-    const float sliders_left_width = std::max(gap_area_txt_width, std::max(smart_fill_angle_txt_width, std::max(cursor_slider_left, std::max(highlight_slider_left, gap_fill_slider_left))));
+    const float sliders_left_width = std::max({gap_area_txt_width, smart_fill_angle_txt_width, cursor_slider_left, highlight_slider_left, gap_fill_slider_left,
+                                               height_range_txt_width});
     const float slider_icon_width  = m_imgui->get_slider_icon_size().x;
     const float max_tooltip_width = ImGui::GetFontSize() * 20.0f;
 
@@ -277,14 +288,14 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
 
     ImGui::AlignTextToFramePadding();
     m_imgui->text(m_desc.at("tool_type"));
-    std::array<wchar_t, 4> tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
-    std::array<wchar_t, 4> icons;
+    std::array<wchar_t, 5> tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::HeightRangeIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
+    std::array<wchar_t, 5> icons;
     if (m_is_dark_mode)
-        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::FillButtonDarkIcon, ImGui::GapFillDarkIcon };
+        icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::HeightRangeDarkIcon, ImGui::FillButtonDarkIcon, ImGui::GapFillDarkIcon };
     else
-        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
+        icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::HeightRangeIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
 
-    std::array<wxString, 4> tool_tips = { _L("Circle"), _L("Sphere"), _L("Fill"), _L("Gap Fill") };
+    std::array<wxString, 5> tool_tips = { _L("Circle"), _L("Sphere"), _L("Height Range"), _L("Fill"), _L("Gap Fill") };
     for (int i = 0; i < tool_ids.size(); i++) {
         //std::string  str_label = std::string("##");
         //std::wstring btn_name = icons[i] + boost::nowide::widen(str_label);
@@ -369,6 +380,10 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
                 m_vertical_only = false;
             }
         }
+    } else if (m_current_tool == ImGui::HeightRangeIcon) {
+        m_tool_type   = ToolType::BRUSH;
+        m_cursor_type = TriangleSelector::CursorType::HEIGHT_RANGE;
+        render_cursor_height_input(m_desc["height_range"], sliders_left_width, sliders_width, drag_left_width + sliders_left_width, 1.5f * slider_icon_width);
     } else if (m_current_tool == ImGui::FillButtonIcon) {
         m_cursor_type = TriangleSelector::CursorType::POINTER;
         m_tool_type = ToolType::SMART_FILL;
@@ -520,6 +535,8 @@ void GLGizmoFdmSupports::render_tooltip_button(float x, float y) {
                 return m_shortcuts_bucket_fill;
             case ImGui::GapFillIcon:
                 return m_shortcuts_gap_fill;
+            case ImGui::HeightRangeIcon:
+                return m_shortcuts_height_range;
             default:
                 return {};
         }

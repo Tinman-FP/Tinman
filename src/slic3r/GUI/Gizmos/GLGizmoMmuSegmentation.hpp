@@ -90,8 +90,6 @@ public:
     // filaments occupy ordinary slots, so they draw from the same budget as physical ones.
     static const constexpr size_t EXTRUDERS_LIMIT = static_cast<size_t>(EnforcerBlockerType::ExtruderMax);
 
-    const float get_cursor_radius_min() const override { return CursorRadiusMin; }
-
     // BBS
     bool on_number_key_down(int number);
     bool on_tool_shortcut(Shortcut shortcut) override;
@@ -133,8 +131,6 @@ protected:
     std::vector<std::vector<wxColour>> m_gradient_ramps;
     // ORCA: Cache used filaments to filter UI
     std::set<size_t>                  m_used_filaments;      // Set of used filament indices (cached)
-
-    static const constexpr float      CursorRadiusMin = 0.1f; // cannot be zero
 
 private:
     bool on_init() override;
@@ -180,6 +176,7 @@ private:
     std::vector<std::pair<wxString, wxString>> m_shortcuts_bucket_fill;
     // Contains all shortcuts in the format of {shortcut, description}, e.g. {alt + _L("Left mouse button"), _L("Part_selection")}
     std::vector<std::pair<wxString, wxString>> m_shortcuts_gap_fill;
+    std::vector<std::pair<wxString, wxString>> m_shortcuts_height_range;
 };
 
 } // namespace Slic3r

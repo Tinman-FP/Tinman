@@ -47,8 +47,10 @@
 #include "slic3r/GUI/GLShader.hpp"
 #include "slic3r/GUI/MeshUtils.hpp"
 #include "slic3r/GUI/Selection.hpp"
+#include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/ImGuiWrapper.hpp"
+#include <imgui.h>
 
-namespace Slic3r::GUI { class ImGuiWrapper; }
 namespace cereal { class BinaryInputArchive; }
 
 namespace Slic3r::GUI {
@@ -478,6 +480,19 @@ void GLGizmoPainterBase::render_cursor_height_range(const Transform3d& trafo) co
     }
 
     shader->stop_using();
+}
+
+void GLGizmoPainterBase::render_cursor_height_input(const wxString& label, float slider_left, float slider_width, float input_left, float input_width)
+{
+    ImGui::AlignTextToFramePadding();
+    m_imgui->text(label);
+    ImGui::SameLine(slider_left);
+    ImGui::PushItemWidth(slider_width);
+    std::string format_str = std::string("%.2f") + I18N::translate_utf8("mm", "Height range," "Facet in [cursor z, cursor z + height] will be selected.");
+    m_imgui->bbl_slider_float_style("##cursor_height", &m_cursor_height, CursorHeightMin, CursorHeightMax, format_str.data(), 1.0f, true);
+    ImGui::SameLine(input_left);
+    ImGui::PushItemWidth(input_width);
+    ImGui::BBLDragFloat("##cursor_height_input", &m_cursor_height, 0.05f, 0.0f, 0.0f, "%.2f");
 }
 
 BoundingBoxf3 GLGizmoPainterBase::bounding_box() const

@@ -244,6 +244,8 @@ protected:
     void render_cursor_sphere(const Transform3d& trafo) const;
     // BBS
     void render_cursor_height_range(const Transform3d& trafo) const;
+    // The Height Range tool's row in a gizmo's panel: its label, then the band height slider and typed field.
+    void render_cursor_height_input(const wxString& label, float slider_left, float slider_width, float input_left, float input_width);
     //BBS: add logic to distinguish the first_time_update and later_update
     virtual void update_model_object() = 0;
     virtual void update_from_model_object(bool first_update) = 0;
@@ -259,7 +261,9 @@ protected:
     float m_cursor_radius = 1.f;
     // BBS
     float m_cursor_height = 0.2f;
-    static constexpr float CursorRadiusMin  = 0.4f; // cannot be zero
+    // 0.1 mm as in PrusaSlicer 3.0 (PaintOnGizmoBase::CursorRadiusMin). Cannot be zero. TriangleSelector::select_patch()
+    // splits facets down to radius / 5 along the brush edge, so a smaller brush does not split more per dab.
+    static constexpr float CursorRadiusMin  = 0.1f;
     static constexpr float CursorRadiusMax  = 8.f;
     static constexpr float CursorRadiusStep = 0.2f;
     static constexpr float CursorHeightMin = 0.1f; // cannot be zero
