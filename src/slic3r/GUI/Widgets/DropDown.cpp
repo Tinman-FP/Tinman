@@ -612,6 +612,7 @@ void DropDown::render(wxDC &dc)
         dc.DrawRectangle(1, 1, size.x - (rowSize.y * int(count) > size.y ? 8 : 2), rowSize.y - 1);
         dc.SetPen(wxPen(border_color.colorForStates(states)));
         dc.DrawLine(4, rowSize.y - 1, size.x - 4, rowSize.y - 1);
+        dc.DrawLine(0, 0, size.x, 0); // the list's top edge, which a row scrolled past the search row was drawn over
         wxPoint pt{5, 0};
         if (search_bitmap.bmp().IsOk()) {
             const wxSize szBmp = search_bitmap.GetBmpSize();
