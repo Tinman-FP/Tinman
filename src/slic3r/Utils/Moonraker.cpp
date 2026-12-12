@@ -273,6 +273,7 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         http.form_add("plateindex", plateindex);
     http.form_add("print", want_start ? "true" : "false");
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
+        .monitor_upload(name, UploadStallTimeout)
         .on_complete([&](std::string body, unsigned status) {
             BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: upload HTTP %2%: %3%") % name % status % body;
             try {

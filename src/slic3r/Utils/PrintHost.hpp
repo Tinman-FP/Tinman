@@ -60,6 +60,9 @@ public:
     typedef std::function<void(wxString /* error */)> ErrorFn;
     typedef std::function<void(wxString /* tag */, wxString /* status */)> InfoFn;
 
+    // Seconds without a byte of the file sent before an upload is aborted as stalled (Http::monitor_upload).
+    static constexpr long UploadStallTimeout = 120;
+
     virtual const char* get_name() const = 0;
 
     virtual bool test(wxString &curl_msg) const = 0;

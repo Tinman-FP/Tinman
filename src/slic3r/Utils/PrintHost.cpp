@@ -12,6 +12,7 @@
 #include <boost/filesystem/operations.hpp>
 #include "libslic3r/LifecycleEvents.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/format.hpp"
 #include <vector>
 #include <thread>
 #include <exception>
@@ -213,6 +214,10 @@ wxString PrintHost::format_error(const std::string &body, const std::string &err
     } else {
         if (error.find("curl:Timeout was reached") != std::string::npos) {
             return timed_out_message();
+        } else if (boost::starts_with(error, Http::UploadStalledError)) {
+            return GUI::format_wxstr(_L("The upload stalled: no data got through for %1% seconds, so Tinman stopped it. "
+                                        "Check that the printer is on and its network connection works, then send the job again."),
+                                     UploadStallTimeout);
         }else if(error.find("curl:Couldn't resolve host name")!= std::string::npos){
             return _L("The Hostname/IP/URL could not be parsed, please check it and try again.");
         } else if (error.find("Connection was reset") != std::string::npos){
