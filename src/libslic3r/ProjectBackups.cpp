@@ -70,7 +70,7 @@ std::vector<fs::path> child_dirs(const fs::path &dir)
 bool remove_backup_dir(const fs::path &dir, const fs::path &root)
 {
     if (!is_inside(dir, root) || !has_timestamp_prefix(dir.filename().string())) {
-        BOOST_LOG_TRIVIAL(error) << "ProjectBackups: refusing to remove " << dir << " outside " << root;
+        BOOST_LOG_TRIVIAL(error) << "ProjectBackups: refusing to remove " << dir << ", not a backup folder in " << root;
         return false;
     }
     boost::system::error_code ec;
@@ -203,7 +203,7 @@ void remove_spent(const fs::path &root)
     for (const fs::path &dir : child_dirs(root))
         // Only a folder whose lock names an owner that has exited; one without a lock may still be
         // in the middle of being created by another Tinman.
-        if (dir.filename() != DISCARDED_NAME && fs::exists(dir / "lock.txt", ec) && state(dir) == State::Spent)
+        if (has_timestamp_prefix(dir.filename().string()) && fs::exists(dir / "lock.txt", ec) && state(dir) == State::Spent)
             remove_backup_dir(dir, root);
 }
 
