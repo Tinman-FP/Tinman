@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <map>
+#include <optional>
 #include <cstddef>
 #include <math.h>
 #include <limits>

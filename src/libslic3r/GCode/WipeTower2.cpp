@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <numeric>
+#include <optional>
 #include <memory>
 #include <sstream>
 #include <iomanip>
