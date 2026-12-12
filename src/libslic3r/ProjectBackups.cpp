@@ -4,14 +4,23 @@
 #include "Format/bbs_3mf.hpp"
 
 #include <boost/algorithm/string/trim.hpp>
+#include <boost/filesystem/directory.hpp>
+#include <boost/filesystem/file_status.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
 #include <boost/log/trivial.hpp>
+#include <boost/system/error_code.hpp>
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
+#include <exception>
 #include <iomanip>
 #include <regex>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Slic3r { namespace ProjectBackups {
 

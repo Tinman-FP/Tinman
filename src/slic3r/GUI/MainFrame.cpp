@@ -11,6 +11,7 @@
 #include <wx/filehistory.h>
 #include "slic3r/GUI/BBLTopbar.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Format/ProjectStrategy.hpp"
 #include "libslic3r/ProjectBackups.hpp"
 #include <boost/lexical_cast.hpp>
 #include <optional>

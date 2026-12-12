@@ -6,10 +6,13 @@
 
 #include "test_utils.hpp"
 
-#include <boost/filesystem.hpp>
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/system/error_code.hpp>
 
 #include <ctime>
 #include <string>
+#include <vector>
 
 using namespace Slic3r;
 namespace pb = Slic3r::ProjectBackups;

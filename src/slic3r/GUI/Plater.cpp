@@ -15,6 +15,7 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <climits>
+#include <ctime>
 #include <array>
 #include <boost/filesystem/fstream.hpp>
 #include <clocale>
