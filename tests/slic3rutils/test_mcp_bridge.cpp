@@ -11,8 +11,16 @@
 #include <boost/filesystem/path.hpp>
 #include <nlohmann/json.hpp>
 
+// McpTools.hpp brings in Boost.Asio: include it before the libslic3r headers, as McpTools.cpp does.
+// In the other order clang-cl on Windows arm64 can't find CP_ACP in Asio's socket_ops.ipp.
 #include "slic3r/GUI/McpTools.hpp"
 #include "slic3r/Utils/McpBridge.hpp"
+
+#include "libslic3r/Config.hpp"
+#include "libslic3r/ConfigResolutionTrace.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 
 using json = nlohmann::json;
 using namespace Slic3r;
@@ -70,6 +78,30 @@ TEST_CASE("MCP bridge: tools are listed with object schemas and unique names", "
             CHECK(tool["description"].get<std::string>().find("Allow AI assistants to send jobs to printers") != std::string::npos);
 }
 
+TEST_CASE("MCP bridge: screenshot and the sources of get_settings are offered", "[mcp]")
+{
+    const auto definition = [](const std::string& name) {
+        for (const json& tool : mcp_tool_definitions())
+            if (tool["name"] == name)
+                return tool;
+        return json();
+    };
+    const json screenshot = definition("screenshot");
+    REQUIRE(screenshot.is_object());
+    const json& options = screenshot["inputSchema"]["properties"];
+    CHECK(options["view"]["enum"] == json{"prepare", "preview"});
+    CHECK(options["camera"]["enum"].size() == 8);
+    CHECK(options["width"]["maximum"] == 2048);
+    CHECK(options["height"]["maximum"] == 2048);
+    CHECK(options["all_layers"]["type"] == "boolean");
+    CHECK_FALSE(screenshot["inputSchema"].contains("required")); // Every option has a default
+
+    // Opt-in, so a call without it is answered as before.
+    const json settings = definition("get_settings");
+    CHECK(settings["inputSchema"]["properties"]["sources"]["type"] == "boolean");
+    CHECK(settings["inputSchema"]["required"] == json{"type"});
+}
+
 TEST_CASE("MCP bridge: every tool has an implementation in Tinman", "[mcp]")
 {
     const auto handlers = GUI::mcp_tool_handlers();
@@ -102,6 +134,91 @@ TEST_CASE("MCP bridge: tool calls become MCP results", "[mcp]")
     const json failed = mcp_handle_message(request(8, "tools/call", {{"name", "status"}}), no_tinman);
     CHECK(failed["result"]["isError"] == true);
     CHECK(failed["result"]["content"][0]["text"].get<std::string>().find("not running") != std::string::npos);
+}
+
+TEST_CASE("MCP bridge: a picture in a result becomes image content", "[mcp]")
+{
+    const McpToolCaller tinman = [](const std::string&, const json&) {
+        return json{{"ok", true}, {"result", {{"view", "preview"}, {"image", {{"data", "iVBORw0KGgo="}, {"mimeType", "image/png"}}}}}};
+    };
+    const json reply = mcp_handle_message(request(9, "tools/call", {{"name", "screenshot"}}), tinman);
+    CHECK(reply["result"]["isError"] == false);
+    const json& content = reply["result"]["content"];
+    REQUIRE(content.size() == 2);
+    CHECK(content[0]["type"] == "text");
+    const json text = json::parse(content[0]["text"].get<std::string>());
+    CHECK(text["view"] == "preview");
+    CHECK_FALSE(text.contains("image")); // Not sent twice
+    CHECK(content[1] == json{{"type", "image"}, {"data", "iVBORw0KGgo="}, {"mimeType", "image/png"}});
+
+    // A field named image that is not a picture stays in the text.
+    const McpToolCaller other = [](const std::string&, const json&) {
+        return json{{"ok", true}, {"result", {{"image", "plate_1.png"}}}};
+    };
+    const json plain = mcp_handle_message(request(10, "tools/call", {{"name", "status"}}), other);
+    REQUIRE(plain["result"]["content"].size() == 1);
+    CHECK(json::parse(plain["result"]["content"][0]["text"].get<std::string>())["image"] == "plate_1.png");
+}
+
+TEST_CASE("MCP tools: a setting's source names its preset, its slot and the objects that override it", "[mcp]")
+{
+    ConfigResolutionTrace trace;
+    trace.record("layer_height", ConfigOptionFloat(0.2), {{ConfigOriginKind::SystemPreset, "0.20mm Standard"}});
+    ConfigValueOrigin edit;
+    edit.kind        = ConfigOriginKind::UnsavedEdit;
+    edit.preset      = "My process";
+    edit.parent      = "0.20mm Standard";
+    edit.saved_value = "0.2";
+    trace.record("layer_height", ConfigOptionFloat(0.16), {edit});
+    ConfigValueOrigin pla{ConfigOriginKind::UserPreset, "My PLA", "Generic PLA", 1};
+    ConfigValueOrigin petg{ConfigOriginKind::SystemPreset, "Generic PETG", "", 2};
+    trace.record("nozzle_temperature", ConfigOptionInts({220, 250}), {pla, petg});
+
+    Model        model;
+    ModelObject* cube = model.add_object();
+    cube->name        = "Cube";
+    cube->config.set("layer_height", 0.12);
+    ModelVolume* part = cube->add_volume(TriangleMesh(its_make_cube(10., 10., 10.)));
+    part->name        = "Part";
+    part->config.set("layer_height", 0.08);
+    cube->layer_config_ranges[{2., 4.}].set("layer_height", 0.1);
+    model.add_object()->name = "Plain";
+
+    const json process = GUI::mcp_setting_source("layer_height", trace, 0, model);
+    CHECK(process["effective_value"] == "0.16");
+    REQUIRE(process["from"].size() == 1);
+    CHECK(process["from"][0]["kind"] == "unsaved_edit");
+    CHECK(process["from"][0]["preset"] == "My process");
+    CHECK(process["from"][0]["parent"] == "0.20mm Standard");
+    CHECK(process["from"][0]["saved_value"] == "0.2");
+    CHECK(process["overrides"] == json::parse(R"([{"object": 1, "name": "Cube", "value": "0.12"},
+                                                  {"object": 1, "part": "Part", "value": "0.08"},
+                                                  {"object": 1, "height_range_mm": [2.0, 4.0], "value": "0.1"}])"));
+
+    // A filament setting: only the slot asked about.
+    const json second = GUI::mcp_setting_source("nozzle_temperature", trace, 2, model);
+    CHECK(second["effective_value"] == "220,250");
+    REQUIRE(second["from"].size() == 1);
+    CHECK(second["from"][0] == json{{"kind", "system_preset"}, {"preset", "Generic PETG"}, {"slot", 2}});
+    CHECK_FALSE(second.contains("overrides"));
+    CHECK(GUI::mcp_setting_source("nozzle_temperature", trace, 1, model)["from"][0]["parent"] == "Generic PLA");
+
+    // Keys the trace leaves out, such as printer connection secrets, have no source.
+    trace.record("printhost_apikey", ConfigOptionString("secret"), {{ConfigOriginKind::UserPreset, "Printer"}});
+    CHECK(GUI::mcp_setting_source("printhost_apikey", trace, 0, model) == json::object());
+}
+
+TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]")
+{
+    DynamicPrintConfig config;
+    config.set_key_value("printhost_apikey", new ConfigOptionString("abc123"));
+    config.set_key_value("printhost_password", new ConfigOptionString(""));
+    config.set_key_value("print_host", new ConfigOptionString("192.0.2.10"));
+    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    CHECK(GUI::mcp_setting_value(config, "printhost_apikey") == "(hidden)");
+    CHECK(GUI::mcp_setting_value(config, "printhost_password").empty()); // Unset stays empty
+    CHECK(GUI::mcp_setting_value(config, "print_host") == "(hidden)");
+    CHECK(GUI::mcp_setting_value(config, "layer_height") == "0.2");
 }
 
 TEST_CASE("MCP bridge: stdio loop answers line by line and survives bad input", "[mcp]")

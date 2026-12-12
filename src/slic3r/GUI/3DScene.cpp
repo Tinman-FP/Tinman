@@ -624,6 +624,10 @@ void GLVolume::render_with_outline(const GUI::Size& cnv_size)
         if (aa_samples < 1)
             aa_samples = 1;
     }
+    // The framebuffer the model is drawn into: the window's, or GLCanvas3D::render_offscreen()'s.
+    GLint bound_fbo = 0;
+    glsafe(::glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound_fbo));
+    const auto target_fbo = static_cast<GLuint>(bound_fbo);
     // 1st. render pass, render the model into a separate render target that has only depth buffer
     GLuint depth_fbo   = 0;
     GLuint depth_tex = 0;
@@ -673,9 +677,9 @@ void GLVolume::render_with_outline(const GUI::Size& cnv_size)
 
     // 2nd. render pass, just a normal render with the depth buffer passed as a texture
     if (framebuffers_type == GUI::OpenGLManager::EFramebufferType::Arb) {
-        glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, 0));
+        glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, target_fbo));
     } else if (framebuffers_type == GUI::OpenGLManager::EFramebufferType::Ext) {
-        glsafe(::glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0));
+        glsafe(::glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, target_fbo));
     }
     shader->set_uniform("is_outline", true);
     shader->set_uniform("screen_size", Vec2f{cnv_size.get_width(), cnv_size.get_height()});
@@ -692,11 +696,11 @@ void GLVolume::render_with_outline(const GUI::Size& cnv_size)
     glsafe(::glActiveTexture(GL_TEXTURE0));
     shader->set_uniform("is_outline", false);
     if (framebuffers_type == GUI::OpenGLManager::EFramebufferType::Arb) {
-        glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, 0));
+        glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, target_fbo));
         if (depth_fbo != 0)
             glsafe(::glDeleteFramebuffers(1, &depth_fbo));
     } else if (framebuffers_type == GUI::OpenGLManager::EFramebufferType::Ext) {
-        glsafe(::glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0));
+        glsafe(::glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, target_fbo));
         if (depth_fbo != 0)
             glsafe(::glDeleteFramebuffersEXT(1, &depth_fbo));
     }

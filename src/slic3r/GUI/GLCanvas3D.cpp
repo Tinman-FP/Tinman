@@ -3285,7 +3285,9 @@ void GLCanvas3D::_render_scene(const Camera& camera, const Size& cnv_size)
     // sidebar hints need to be rendered before the gizmos because the depth buffer
     // could be invalidated by the following gizmo render methods
     _render_selection_sidebar_hints();
-    _render_current_gizmo();
+    // Not off screen: some gizmos draw their labels with ImGui, whose frame only the window has.
+    if (!m_offscreen_size)
+        _render_current_gizmo();
 
 #if ENABLE_RAYCAST_PICKING_DEBUG
     if (m_picking_enabled && !m_mouse.dragging && !m_gizmos.is_dragging() && !m_rectangle_selection.is_dragging())
@@ -3421,6 +3423,86 @@ void GLCanvas3D::render_thumbnail(ThumbnailData &                    thumbnail_d
             break;
         }
     }
+}
+
+bool GLCanvas3D::render_offscreen(std::vector<unsigned char>& rgb, unsigned int w, unsigned int h,
+                                  const std::function<void(Camera&)>& place_camera)
+{
+    if (m_in_render || w == 0 || h == 0 || !_is_shown_on_screen() || !is_initialized() || m_reload_delayed ||
+        OpenGLManager::get_framebuffers_type() != OpenGLManager::EFramebufferType::Arb || !_set_current())
+        return false;
+
+    // Drawn at twice the size and averaged down, for the smooth edges the window's multisampling gives. The
+    // framebuffer itself is not multisampled: the occlusion, FXAA and translucent toolpath passes copy from it.
+    GLint max_renderbuffer = 0;
+    GLint max_viewport[2]  = {0, 0};
+    glsafe(::glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_renderbuffer));
+    glsafe(::glGetIntegerv(GL_MAX_VIEWPORT_DIMS, max_viewport));
+    const unsigned int limit  = static_cast<unsigned int>(std::max(0, std::min({max_renderbuffer, max_viewport[0], max_viewport[1]})));
+    const unsigned int factor = 2 * std::max(w, h) <= limit ? 2 : 1;
+    if (std::max(w, h) > limit)
+        return false;
+    const unsigned int fw = w * factor;
+    const unsigned int fh = h * factor;
+
+    GLuint fbo = 0, color = 0, depth = 0;
+    glsafe(::glGenFramebuffers(1, &fbo));
+    glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, fbo));
+    glsafe(::glGenRenderbuffers(1, &color));
+    glsafe(::glBindRenderbuffer(GL_RENDERBUFFER, color));
+    glsafe(::glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, fw, fh));
+    glsafe(::glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color));
+    glsafe(::glGenRenderbuffers(1, &depth));
+    glsafe(::glBindRenderbuffer(GL_RENDERBUFFER, depth));
+    glsafe(::glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, fw, fh)); // As the window's; outlines use the stencil
+    glsafe(::glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth));
+    const bool complete = ::glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+
+    std::vector<unsigned char> pixels;
+    if (complete) {
+        // Every pass reads the plater's camera, so it takes the image's view while drawing.
+        Camera&      camera      = wxGetApp().plater()->get_camera();
+        const Camera user_camera = camera;
+        m_in_render              = true;
+        ++s_frames_in_progress;
+        m_offscreen_size = Size(static_cast<int>(fw), static_cast<int>(fh), get_canvas_size().get_scale_factor());
+        Slic3r::ScopeGuard restore([this, &camera, &user_camera]() {
+            m_offscreen_size.reset();
+            camera = user_camera;
+            camera.apply_viewport();
+            m_in_render = false;
+            --s_frames_in_progress;
+            // The scene cache now holds this image, not the window's.
+            m_scene_cache.invalidate();
+        });
+        camera.enable_update_config_on_type_change(false); // A preset view's camera type is not the user's preference
+        camera.set_viewport(0, 0, fw, fh);
+        place_camera(camera);
+        camera.apply_viewport();
+        camera.apply_projection(_max_bounding_box(true, true, true));
+        _render_scene(camera, *m_offscreen_size);
+        pixels.resize(size_t(fw) * fh * 4);
+        glsafe(::glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data()));
+    }
+    glsafe(::glBindFramebuffer(GL_FRAMEBUFFER, 0));
+    glsafe(::glDeleteRenderbuffers(1, &depth));
+    glsafe(::glDeleteRenderbuffers(1, &color));
+    glsafe(::glDeleteFramebuffers(1, &fbo));
+    if (!complete)
+        return false;
+
+    // Each pixel the average of its factor x factor block, opaque: the window ignores the alpha the passes leave.
+    rgb.assign(size_t(w) * h * 3, 0);
+    for (size_t y = 0; y < h; ++y)
+        for (size_t x = 0; x < w; ++x)
+            for (size_t c = 0; c < 3; ++c) {
+                unsigned int sum = 0;
+                for (size_t dy = 0; dy < factor; ++dy)
+                    for (size_t dx = 0; dx < factor; ++dx)
+                        sum += pixels[((y * factor + dy) * fw + x * factor + dx) * 4 + c];
+                rgb[(y * w + x) * 3 + c] = static_cast<unsigned char>(sum / (factor * factor));
+            }
+    return true;
 }
 
 //BBS
@@ -6043,6 +6125,9 @@ bool GLCanvas3D::is_camera_pan(const wxMouseEvent& evt, const std::map<MouseButt
 
 Size GLCanvas3D::get_canvas_size() const
 {
+    if (m_offscreen_size)
+        return *m_offscreen_size;
+
     int w = 0;
     int h = 0;
 
