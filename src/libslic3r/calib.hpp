@@ -3,6 +3,7 @@
 #include <math.h>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 #include <utility>
@@ -101,6 +102,11 @@ CalibrationBrim calibration_brim(BrimType calib_type, double calib_width, const 
 // A calibration speed for lines of mm3_per_mm, lowered to the whole mm/s that keeps them within max_volumetric_speed
 // when it would exceed it. A zero max volumetric speed sets no limit, as for the slicer's own extrusions.
 double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double max_volumetric_speed);
+// The 0-based filament slot a calibration prints with, of the slots holding slot_presets. A calibration changes the
+// filament preset open for editing, edited_preset, so it prints with a slot holding that preset: editor_slot, the slot
+// it was opened from (-1 if none), while that slot still holds it, else the first slot that does. None if no slot does.
+std::optional<size_t> calibration_filament_slot(const std::vector<std::string> &slot_presets, const std::string &edited_preset,
+                                                int editor_slot);
 
 // Tinman: calibration labels are drawn for a 0.4 mm nozzle. From a 0.6 mm nozzle their gaps are narrower than the lines,
 // which fill them in (Creality K2 Plus 0.6 reports, 2026-12-06 and -07). From this nozzle diameter the PA pattern's
@@ -295,7 +301,7 @@ struct DrawBoxOptArgs
     double height;
     double line_width;
     double speed;
-    double e_per_mm{0.}; // 0: extrude with the first filament's settings
+    double e_per_mm{0.}; // 0: extrude with the settings of the filament drawing (m_filament_idx)
 };
 class CalibPressureAdvance
 {
@@ -350,6 +356,7 @@ protected:
 
     Vec3d m_last_pos;
     DynamicPrintConfig m_config;
+    int                m_filament_idx{0}; // the 0-based filament that draws; the pattern's is its object's, last set up
 
     const double m_encroachment{1. / 3.};
     DrawDigitMode                m_draw_digit_mode{DrawDigitMode::Left_To_Right};
@@ -452,7 +459,7 @@ protected:
 private:
     void refresh_setup(const DynamicPrintConfig &config, bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
     void _refresh_starting_point(const ModelObject &object);
-    void _refresh_writer(bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
+    void _refresh_writer(bool is_bbl_machine, const Vec3d &origin);
 
     double    height_first_layer() const { return m_config.option<ConfigOptionFloat>("initial_layer_print_height")->value; };
     double    height_z_offset() const { return m_config.option<ConfigOptionFloat>("z_offset")->value; };
@@ -487,7 +494,6 @@ private:
     // shared_ptr keeps the class copyable — the writer is rebuilt by
     // refresh_setup() before every use anyway.
     std::shared_ptr<GCodeWriter> m_writer{std::make_shared<GCodeWriter>()};
-    int                m_filament_idx{0}; // the filament of the object last set up
     Vec3d              m_starting_point;
     bool               m_is_start_point_fixed = false;
 

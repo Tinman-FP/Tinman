@@ -18078,6 +18078,51 @@ static void disable_calibration_support(Model &model)
         obj->config.set_key_value("enable_support", new ConfigOptionBool(false));
 }
 
+// Tinman: the calibrations write their filament settings into the preset open in the Filament tab, and the dialogs have
+// no filament choice of their own, so that preset is the filament the user chose to test. With several filaments, the
+// test now prints with a slot holding it (calibration_filament_slot()) instead of always filament 1, and says which.
+// With one filament nothing changes.
+static void print_calibration_with_edited_filament(Model &model)
+{
+    PresetBundle &bundle = *wxGetApp().preset_bundle;
+    // Mixed filaments sit after the physical ones and aren't presets of their own.
+    const size_t slots = std::min(bundle.filament_presets.size(), bundle.num_physical_filaments());
+    if (slots < 2)
+        return;
+    const std::string             &edited = bundle.filaments.get_selected_preset_name();
+    const std::vector<std::string> slot_presets(bundle.filament_presets.begin(), bundle.filament_presets.begin() + slots);
+    Tab                           *tab         = wxGetApp().get_tab(Preset::TYPE_FILAMENT);
+    const int                      editor_slot = tab && tab->get_combo_box() ? tab->get_combo_box()->get_filament_idx() : -1;
+    const std::optional<size_t>    slot        = calibration_filament_slot(slot_presets, edited, editor_slot);
+    NotificationManager           *notifications = wxGetApp().plater()->get_notification_manager();
+    if (!slot) {
+        // TRN %1% is a filament preset name.
+        const std::string text = GUI::format(_u8L("The test's changes went into %1%, the filament open for editing, but no filament slot "
+                                                  "holds it, so the test prints with filament 1 without them. Put the filament in a slot, "
+                                                  "edit it from that slot, then create the test again."),
+                                             edited);
+        notifications->push_notification(NotificationType::CustomNotification, NotificationManager::NotificationLevel::WarningNotificationLevel,
+                                         text);
+        return;
+    }
+    if (*slot > 0) {
+        const int            extruder = int(*slot) + 1;
+        ObjectDataViewModel *list     = wxGetApp().obj_list()->GetModel();
+        for (size_t idx = 0; idx < model.objects.size(); ++idx) {
+            ModelObject *object = model.objects[idx];
+            object->config.set_key_value("extruder", new ConfigOptionInt(extruder));
+            for (ModelVolume *volume : object->volumes)
+                volume->config.erase("extruder");
+            list->SetExtruder(wxString::Format("%d", extruder), list->GetItemById(int(idx)));
+        }
+    }
+    // TRN %1% is a filament slot number, %2% the filament preset in it.
+    notifications->push_notification(GUI::format(_u8L("The test prints with filament %1%, %2%: the filament open for editing, which holds "
+                                                      "the test's changes. To test another filament, edit it from its slot, then create "
+                                                      "the test again."),
+                                                 *slot + 1, edited));
+}
+
 void Plater::_calib_apply_belt_mode()
 {
     double angle_rad = 0.;
@@ -18204,6 +18249,7 @@ void Plater::calib_pa(const Calib_Params& params)
         case CalibMode::Calib_PA_Line:
             add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/pressure_advance_test.drc");
             disable_calibration_support(model());
+            print_calibration_with_edited_filament(model());
             break;
         case CalibMode::Calib_PA_Pattern:
             _calib_pa_pattern(params);
@@ -18414,6 +18460,7 @@ void Plater::_calib_pa_pattern(const Calib_Params& params)
 
     model().calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pa_pattern);
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects(object_idxs);
 }
 
@@ -18530,6 +18577,7 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
     print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -18736,6 +18784,7 @@ void Plater::calib_flowrate(bool is_linear, int pass, InfillPattern pattern) {
     printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     _calib_apply_belt_mode();
 
     // Refresh object after scaling
@@ -18868,6 +18917,7 @@ void Plater::calib_temp(const Calib_Params& params) {
             }
 
             disable_calibration_support(model());
+            print_calibration_with_edited_filament(model());
             changed_objects({ 0 });
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
             wxGetApp().get_tab(Preset::TYPE_FILAMENT)->reload_config();
@@ -18938,6 +18988,7 @@ void Plater::calib_temp(const Calib_Params& params) {
 
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19040,6 +19091,7 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
     print_config->set_key_value("skirt_loops", new ConfigOptionInt(0));
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects(obj_idxs);
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19104,6 +19156,7 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
     print_config->set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19182,6 +19235,7 @@ void Plater::calib_retraction(const Calib_Params& params)
 
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
 
     //  cut upper
@@ -19276,6 +19330,7 @@ void Plater::calib_VFA(const Calib_Params& params)
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19389,6 +19444,7 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19456,6 +19512,7 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
@@ -19524,6 +19581,7 @@ void Plater::Calib_Cornering(const Calib_Params& params)
     set_calibration_brim(model().objects[0]->config, btOuterOnly, 3., *print_config);
 
     disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
     changed_objects({ 0 });
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_dirty();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_dirty();
