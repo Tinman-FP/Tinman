@@ -1,5 +1,6 @@
 #include "SwitchButton.hpp"
 #include "Button.hpp"
+#include "../Accessibility.hpp"
 #include "Label.hpp"
 #include "StaticBox.hpp"
 
@@ -61,6 +62,7 @@ SwitchButton::SwitchButton(wxWindow* parent, wxWindowID id)
 #endif
 
 	Rescale();
+	Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::Switch});
 }
 
 void SwitchButton::SetLabels(wxString const& lbl_on, wxString const& lbl_off)

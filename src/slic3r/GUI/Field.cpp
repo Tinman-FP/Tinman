@@ -1,4 +1,5 @@
 #include "GUI.hpp"
+#include "Accessibility.hpp"
 #include "GUI_App.hpp"
 #include "I18N.hpp"
 #include "Field.hpp"
@@ -1284,6 +1285,8 @@ void CheckBox::BUILD() {
 	}), temp->GetId());
 
 	temp->SetToolTip(get_tooltip_text(check_value ? "true" : "false"));
+	// Its label is a separate text in the options group.
+	set_accessible_label(temp, m_opt.label.empty() ? _(m_opt.full_label) : _(m_opt.label));
 
 	// recast as a wxWindow to fit the calling convention
 	window = dynamic_cast<wxWindow*>(temp);

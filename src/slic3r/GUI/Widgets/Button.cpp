@@ -1,5 +1,6 @@
 #include "Button.hpp"
 #include "Label.hpp"
+#include "../Accessibility.hpp"
 
 #include "slic3r/GUI/Widgets/StaticBox.hpp"
 #include <utility>
@@ -66,6 +67,7 @@ bool Button::Create(wxWindow* parent, wxString text, wxString icon, long style, 
         this->active_icon = ScalableBitmap(this, icon.ToStdString(), iconSize > 0 ? iconSize : 20);
     }
     messureSize();
+    Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::Button, [this] { sendButtonEvent(); }});
     return true;
 }
 

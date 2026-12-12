@@ -1,5 +1,6 @@
 #include "CheckBox.hpp"
 
+#include "../Accessibility.hpp"
 #include "../wxExtensions.hpp"
 #include <wx/anybutton.h>
 #include <wx/gdicmn.h>
@@ -38,6 +39,7 @@ CheckBox::CheckBox(wxWindow *parent, int id)
 #endif
 
     Rescale();
+    Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::CheckBox});
 }
 
 void CheckBox::SetValue(bool value)

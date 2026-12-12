@@ -1,5 +1,6 @@
 #include "SideButton.hpp"
 #include "Label.hpp"
+#include "../Accessibility.hpp"
 
 #include <vector>
 #include "slic3r/GUI/Widgets/StateHandler.hpp"
@@ -68,6 +69,7 @@ SideButton::SideButton(wxWindow* parent, wxString text, wxString icon, long stly
     wxWindow::SetLabel(text);
 
     messureSize();
+    Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::Button, [this] { sendButtonEvent(); }});
 }
 
 void SideButton::SetCornerRadius(double radius)

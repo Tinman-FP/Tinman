@@ -1,5 +1,6 @@
 #include "TabCtrl.hpp"
 
+#include "../Accessibility.hpp"
 #include "slic3r/GUI/Widgets/StaticBox.hpp"
 #include <wx/anybutton.h>
 #include <wx/checklst.h>
@@ -52,6 +53,7 @@ TabCtrl::TabCtrl(wxWindow* parent, wxWindowID id, const wxPoint& pos, const wxSi
     hsizer->Add(sizer, 0, wxEXPAND | wxBOTTOM, border_width * 4);
     SetSizer(hsizer);
     Bind(wxEVT_COMMAND_BUTTON_CLICKED, &TabCtrl::buttonClicked, this);
+    Slic3r::GUI::set_accessible(this, {Slic3r::GUI::AccessibleRole::TabGroup});
     // wxString reason;
     // IsTransparentBackgroundSupported(&reason);
 }
@@ -110,6 +112,13 @@ int TabCtrl::AppendItem(const wxString& item, int image, int selImage, void* cli
     btn->SetBackgroundColor(StateColor());
     btn->SetCornerRadius(0);
     btn->SetPaddingSize({TAB_BUTTON_PADDING});
+    Slic3r::GUI::set_accessible(btn, {Slic3r::GUI::AccessibleRole::Tab,
+                                      [this, btn] {
+                                          auto iter = std::find(btns.begin(), btns.end(), btn);
+                                          if (iter != btns.end())
+                                              SelectItem(iter - btns.begin());
+                                      },
+                                      [this, btn] { return sel >= 0 && size_t(sel) < btns.size() && btns[sel] == btn; }});
     btns.push_back(btn);
     if (btns.size() > 1)
         sizer->GetItem(sizer->GetItemCount() - 1)->SetMinSize({0, 0});

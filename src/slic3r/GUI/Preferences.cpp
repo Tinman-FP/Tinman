@@ -1,4 +1,5 @@
 #include "Preferences.hpp"
+#include "Accessibility.hpp"
 #include "CloudProvider.hpp"
 #include "OptionsGroup.hpp"
 #include "GUI_App.hpp"
@@ -336,6 +337,7 @@ std::tuple<wxBoxSizer*, ComboBox*> PreferencesDialog::create_item_combobox_base(
     combobox->GetDropDown().SetUseContentWidth(true);
     combobox->SetToolTip(tip);
     combobox->SetName(param);   // select_tab() finds the row by this name
+    set_accessible_label(combobox, title);
 
     std::vector<wxString>::iterator iter;
     for (iter = vlist.begin(); iter != vlist.end(); iter++) {
@@ -1058,6 +1060,7 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxString too
     auto checkbox = new ::CheckBox(m_parent);
     checkbox->SetValue(app_config->get_bool(param));
     checkbox->SetToolTip(tip);
+    set_accessible_label(checkbox, title);
 
     if (param == "sync_user_preset") { m_sync_user_preset_checkbox = checkbox; }
     // The assistant's `dialog` tool refuses to change a control with this name (McpControlServer.cpp),
