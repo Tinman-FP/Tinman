@@ -8,10 +8,11 @@
 
 // AppKit asks an element for its role, name, value and actions through the NSAccessibility getters. The
 // role is fixed, so set_accessible() sets it with AppKit's setters. The rest follows the widget, so the
-// view's class (wx's own: wxNSView for a widget Orca draws, wxNSButton for a bitmap toggle button) gets
-// getters added at run time that answer from the wxWindow and the callbacks, and pass every other view of
-// the class on to AppKit's implementation. A native button keeps its own value, enabled state and press,
-// and gets only the name. Per-view state lives in an associated object. Compiled without ARC.
+// view's class (wx's wxNSView) gets getters added at run time that answer from the wxWindow and the
+// callbacks, and pass every other view of the class on to AppKit's implementation. Per-view state lives in
+// an associated object. A native control only gets setters: overriding a getter on wx's button class, even
+// with one that passes every call on, makes AppKit drop the title of every native button. Compiled
+// without ARC.
 
 @interface OrcaAccessible : NSObject
 {
@@ -48,16 +49,32 @@ template<class Fn> Fn inherited(id self, SEL sel, Fn ours)
     return nullptr; // not reached: methods are only added where NSView has them
 }
 
+// The window's own text, which a client shows as the title, as for a native button. A pop-up button's
+// text is its value.
+wxString title_of(OrcaAccessible* a, wxWindow* window)
+{
+    return a->accessible.value ? wxString() : Slic3r::GUI::accessible_label(window->GetLabel(), wxString());
+}
+
+NSString* ax_title(id self, SEL sel)
+{
+    OrcaAccessible* a      = accessible_of(self);
+    wxWindow*       window = a != nil ? window_of(self) : nullptr;
+    const wxString  title  = window != nullptr ? title_of(a, window) : wxString();
+    return title.empty() ? inherited(self, sel, ax_title)(self, sel) : ns_string(title);
+}
+
+// The description: the name set by set_accessible_label(), else for an element without a title, such as an
+// icon-only button, the first line of its tooltip.
 NSString* ax_label(id self, SEL sel)
 {
-    NSString*       label = inherited(self, sel, ax_label)(self, sel); // set by set_accessible_label()
-    OrcaAccessible* a     = accessible_of(self);
+    NSString*       label  = inherited(self, sel, ax_label)(self, sel);
+    OrcaAccessible* a      = accessible_of(self);
     wxWindow*       window = a != nil && label.length == 0 ? window_of(self) : nullptr;
-    if (window == nullptr)
+    if (window == nullptr || !title_of(a, window).empty())
         return label;
-    // A pop-up button's label is its value.
-    const wxString name = Slic3r::GUI::accessible_label(a->accessible.value ? wxString() : window->GetLabel(), window->GetToolTipText());
-    return name.empty() ? label : ns_string(name);
+    const wxString description = Slic3r::GUI::accessible_label(wxString(), window->GetToolTipText());
+    return description.empty() ? label : ns_string(description);
 }
 
 id ax_value(id self, SEL sel)
@@ -111,14 +128,13 @@ void add_method(Class cls, SEL sel, IMP imp)
         class_addMethod(cls, sel, imp, method_getTypeEncoding(method));
 }
 
-void install(Class cls, bool native)
+void install(Class cls)
 {
     if (objc_getAssociatedObject(cls, &key_installed) != nil)
         return;
     objc_setAssociatedObject(cls, &key_installed, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    add_method(cls, @selector(accessibilityTitle), (IMP) ax_title);
     add_method(cls, @selector(accessibilityLabel), (IMP) ax_label);
-    if (native)
-        return;
     add_method(cls, @selector(accessibilityValue), (IMP) ax_value);
     add_method(cls, @selector(isAccessibilityEnabled), (IMP) ax_enabled);
     add_method(cls, @selector(accessibilityPerformPress), (IMP) ax_press);
@@ -136,15 +152,15 @@ void set_accessible(wxWindow* window, Accessible accessible)
         return;
     const AccessibleRoleNames names  = accessible_role_names(accessible.role);
     const bool                element = *names.role != '\0';
-    // A native control is an element already, through its cell.
-    const bool native = [view isKindOfClass:[NSControl class]];
-    if (!native)
-        [view setAccessibilityElement:element];
     [view setAccessibilityRole:element ? @(names.role) : nil];
     [view setAccessibilitySubrole:*names.subrole != '\0' ? @(names.subrole) : nil];
+    // A native control is an element already, through its cell, with its own value and press.
+    if ([view isKindOfClass:[NSControl class]])
+        return;
+    [view setAccessibilityElement:element];
     OrcaAccessible* a = nil;
     if (element) {
-        install(object_getClass(view), native);
+        install(object_getClass(view));
         a             = [[OrcaAccessible new] autorelease];
         a->accessible = std::move(accessible);
     }
