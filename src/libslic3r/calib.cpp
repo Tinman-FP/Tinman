@@ -202,6 +202,19 @@ double cap_speed_at_max_volumetric_speed(double speed, double mm3_per_mm, double
     return std::floor(max_volumetric_speed / mm3_per_mm);
 }
 
+// Tinman: the calibrations change the filament open for editing, but their objects printed with filament 1. On the INDX
+// and the K2 Plus the changes went into a filament the test didn't print with (reports, 2026-11-19 and 2026-11-23).
+std::optional<size_t> calibration_filament_slot(const std::vector<std::string> &slot_presets, const std::string &edited_preset,
+                                                int editor_slot)
+{
+    if (editor_slot >= 0 && size_t(editor_slot) < slot_presets.size() && slot_presets[editor_slot] == edited_preset)
+        return size_t(editor_slot);
+    const auto it = std::find(slot_presets.begin(), slot_presets.end(), edited_preset);
+    if (it == slot_presets.end())
+        return std::nullopt;
+    return size_t(it - slot_presets.begin());
+}
+
 // Tinman: the chats tuning filaments built these tests by hand, because the Calibration menu had none
 // of them (K2 Plus, Qidi Plus4, CORE One L and INDX reports, 2026-11-17 to 2026-11-25).
 std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed, const FullBedFirstLayerSetup &full_bed)
@@ -883,8 +896,8 @@ std::string CalibPressureAdvance::draw_line(
     if (e_per_mm <= 0.)
         e_per_mm = CalibPressureAdvance::e_per_mm(line_width, layer_height,
                                                   m_config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0),
-                                                  m_config.option<ConfigOptionFloats>("filament_diameter")->get_at(0),
-                                                  m_config.option<ConfigOptionFloatsNullable>("filament_flow_ratio")->get_at(0));
+                                                  m_config.option<ConfigOptionFloats>("filament_diameter")->get_at(m_filament_idx),
+                                                  m_config.option<ConfigOptionFloatsNullable>("filament_flow_ratio")->get_at(m_filament_idx));
 
     const double length = get_distance(Vec2d(m_last_pos.x(), m_last_pos.y()), to_pt);
     auto         dE     = e_per_mm * length;
@@ -1247,7 +1260,7 @@ Vec3d CalibPressureAdvancePattern::handle_pos_offset() const
 
 double CalibPressureAdvancePattern::flow_val() const
 {
-    double flow_mult = m_config.option<ConfigOptionFloats>("filament_flow_ratio")->get_at(0);
+    double flow_mult = m_config.option<ConfigOptionFloats>("filament_flow_ratio")->get_at(m_filament_idx);
     double nozzle_diameter = m_config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
     double line_width = m_config.get_abs_value("line_width", nozzle_diameter);
     if (line_width <= 0.) line_width = Flow::auto_extrusion_width(frPerimeter, nozzle_diameter);
@@ -1342,8 +1355,8 @@ CustomGCode::Info CalibPressureAdvancePattern::generate_custom_gcodes(const Dyna
 
             double number_e_per_mm = e_per_mm(line_width(), height_layer(),
                                               m_config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0),
-                                              m_config.option<ConfigOptionFloats>("filament_diameter")->get_at(0),
-                                              m_config.option<ConfigOptionFloats>("filament_flow_ratio")->get_at(0));
+                                              m_config.option<ConfigOptionFloats>("filament_diameter")->get_at(m_filament_idx),
+                                              m_config.option<ConfigOptionFloats>("filament_flow_ratio")->get_at(m_filament_idx));
 
             // glyph on every other line
             gcode << ";" << role_tag << "Outer wall\n";
@@ -1494,7 +1507,7 @@ void CalibPressureAdvancePattern::refresh_setup(const DynamicPrintConfig &config
     m_glyph_scale  = glyph_scale();
 
     _refresh_starting_point(object);
-    _refresh_writer(is_bbl_machine, object, origin);
+    _refresh_writer(is_bbl_machine, origin);
 }
 
 void CalibPressureAdvancePattern::_refresh_starting_point(const ModelObject &object)
@@ -1509,7 +1522,7 @@ void CalibPressureAdvancePattern::_refresh_starting_point(const ModelObject &obj
     m_starting_point.y() -= std::sin(to_radians(m_corner_angle) / 2) * m_wall_side_length + (bbox.max.y() - bbox.min.y()) / 2;
 }
 
-void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const ModelObject &object, const Vec3d &origin)
+void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const Vec3d &origin)
 {
     PrintConfig print_config;
     print_config.apply(m_config, true);
@@ -1540,9 +1553,10 @@ void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const Mod
     m_writer->set_xy_offset(origin(0), origin(1));
     m_writer->set_is_bbl_machine(is_bbl_machine);
 
-    const unsigned int extruder_id = object.volumes.front()->extruder_id();
-    m_writer->set_extruders({extruder_id});
-    m_writer->set_extruder(extruder_id);
+    // The writer counts filaments from 0, as the slicer does. With the object's 1-based extruder it retracted with the
+    // next filament's settings.
+    m_writer->set_extruders({unsigned(m_filament_idx)});
+    m_writer->set_extruder(m_filament_idx);
 }
 
 double CalibPressureAdvancePattern::object_size_x() const
