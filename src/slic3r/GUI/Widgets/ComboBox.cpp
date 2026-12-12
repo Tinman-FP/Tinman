@@ -85,6 +85,14 @@ ComboBox::ComboBox(wxWindow *parent,
                                            },
                                            {}, [this] { return GetValue(); }});
     }
+    // A dialog closes on Escape before its controls see the key (DPIAware's wxEVT_CHAR_HOOK), which left an
+    // open list floating over the closed dialog. While the list is open, Escape is the list's.
+    Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent &e) {
+        if (drop_down && e.GetKeyCode() == WXK_ESCAPE)
+            keyDown(e);
+        else
+            e.Skip();
+    });
     if (auto scroll = GetScrollParent(this))
         scroll->Bind(wxEVT_MOVE, &ComboBox::onMove, this);
     drop.Bind(wxEVT_COMBOBOX, [this](wxCommandEvent &e) {
@@ -451,9 +459,12 @@ void ComboBox::keyDown(wxKeyEvent& event)
         case WXK_ESCAPE:
             // wx closes an open list on a key only when the list has the focus, which it hadn't on
             // macOS: Escape left the printer list open (2026-11-17 report).
-            if (drop_down)
+            if (drop_down) {
+                // A list keeps itself open while a group's side list is (DropDown::Dismiss()): close that first.
+                if (drop.subDropDown && drop.subDropDown->IsShown())
+                    drop.subDropDown->Dismiss();
                 drop.DismissAndNotify();
-            else
+            } else
                 event.Skip();
             break;
         case WXK_UP:
