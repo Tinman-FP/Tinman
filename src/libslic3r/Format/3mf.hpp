@@ -2,6 +2,7 @@
 #define slic3r_Format_3mf_hpp_
 #include <expat.h>
 #include <string>
+#include <vector>
 
 namespace Slic3r {
 // PrusaFileParser is used to check 3mf file is from Prusa
@@ -54,7 +55,13 @@ private:
     struct ThumbnailData;
 
     // Load the content of a 3mf file into the given model and preset bundle.
-    extern bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version);
+    // Tinman: for a PrusaSlicer 3.x project, object_beds receives the bed of each loaded object, which is moved
+    // to that bed's own coordinates.
+    extern bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version,
+                         std::vector<int>* object_beds = nullptr);
+
+    // Tinman: whether the 3mf is a project saved by PrusaSlicer 3.x, which keeps its objects in Metadata/PrusaSlicer3_project.json.
+    extern bool is_prusa3_project_3mf(const std::string& path);
 
     // Save the given model and the config data contained in the given Print into a 3mf file.
     // The model could be modified during the export process if meshes are not repaired or have no shared vertices

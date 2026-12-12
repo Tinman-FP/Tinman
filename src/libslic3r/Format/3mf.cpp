@@ -16,6 +16,8 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r_version.h"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/CustomGCode.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 
 #include "3mf.hpp"
 
@@ -38,6 +40,8 @@
 #include <limits>
 #include <miniz.h>
 #include <map>
+#include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -63,6 +67,7 @@ namespace pt = boost::property_tree;
 #include "miniz_extension.hpp"
 
 #include <fast_float/fast_float.h>
+#include <nlohmann/json.hpp>
 
 // Slightly faster than sprintf("%.9g"), but there is an issue with the karma floating point formatter,
 // https://github.com/boostorg/spirit/pull/586
@@ -105,6 +110,9 @@ const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/Prusa_Slicer_layer_config
 const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";
 const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml";
+// Tinman: the objects, settings and beds of a PrusaSlicer 3.x project, and its painting.
+const std::string PRUSA3_PROJECT_FILE = "Metadata/PrusaSlicer3_project.json";
+const std::string PRUSA3_FACETS_FILE = "Metadata/Slic3r_facets_annotation.json";
 
 static constexpr const char* MODEL_TAG = "model";
 static constexpr const char* RESOURCES_TAG = "resources";
@@ -501,6 +509,14 @@ ModelVolumeType type_from_string(const std::string &s)
             int volume_id;
         };
 
+        // Tinman: a build item of a PrusaSlicer 3.x project, kept whole for _load_prusa3_project().
+        struct BuildItem
+        {
+            int object_id;
+            Transform3d transform;
+            bool printable;
+        };
+
         struct Instance
         {
             ModelInstance* instance;
@@ -591,12 +607,18 @@ ModelVolumeType type_from_string(const std::string &s)
         std::string m_curr_metadata_name;
         std::string m_curr_characters;
         std::string m_name;
+        // Tinman: PrusaSlicer 3.x project (Metadata/PrusaSlicer3_project.json) state.
+        bool m_prusa3_project { false };
+        std::vector<BuildItem> m_build_items;
+        std::map<int, std::string> m_object_names;
+        std::vector<int>* m_object_beds { nullptr };
 
     public:
         _3MF_Importer();
         ~_3MF_Importer();
 
-        bool load_model_from_file(const std::string& filename, Model& model, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, bool check_version);
+        bool load_model_from_file(const std::string& filename, Model& model, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, bool check_version,
+                                  std::vector<int>* object_beds = nullptr);
         unsigned int version() const { return m_version; }
 
     private:
@@ -692,6 +714,9 @@ ModelVolumeType type_from_string(const std::string &s)
 
         bool _generate_volumes(ModelObject& object, const Geometry& geometry, const ObjectMetadata::VolumeMetadataList& volumes, ConfigSubstitutionContext& config_substitutions);
 
+        bool _load_prusa3_project(mz_zip_archive& archive);
+        void _place_prusa3_beds(const nlohmann::json& project);
+
         // callbacks to parse the .model file
         static void XMLCALL _handle_start_model_xml_element(void* userData, const char* name, const char** attributes);
         static void XMLCALL _handle_end_model_xml_element(void* userData, const char* name);
@@ -719,7 +744,8 @@ ModelVolumeType type_from_string(const std::string &s)
         _destroy_xml_parser();
     }
 
-    bool _3MF_Importer::load_model_from_file(const std::string& filename, Model& model, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, bool check_version)
+    bool _3MF_Importer::load_model_from_file(const std::string& filename, Model& model, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, bool check_version,
+                                             std::vector<int>* object_beds)
     {
         m_version = 0;
         m_fdm_supports_painting_version = 0;
@@ -741,6 +767,10 @@ ModelVolumeType type_from_string(const std::string &s)
         m_sla_support_points.clear();
         m_curr_metadata_name.clear();
         m_curr_characters.clear();
+        m_prusa3_project = false;
+        m_build_items.clear();
+        m_object_names.clear();
+        m_object_beds = object_beds;
         clear_errors();
 
         return _load_model_from_file(filename, model, config, config_substitutions);
@@ -764,6 +794,26 @@ ModelVolumeType type_from_string(const std::string &s)
         XML_StopParser(m_xml_parser, false);
     }
 
+    // Volumes of model parts without a source of their own reload from the 3mf, at their place in it.
+    static void set_volume_sources(Model& model, const std::string& filename)
+    {
+        int object_idx = 0;
+        for (ModelObject* o : model.objects) {
+            int volume_idx = 0;
+            for (ModelVolume* v : o->volumes) {
+                if (v->source.input_file.empty() && v->type() == ModelVolumeType::MODEL_PART) {
+                    v->source.input_file = filename;
+                    if (v->source.volume_idx == -1)
+                        v->source.volume_idx = volume_idx;
+                    if (v->source.object_idx == -1)
+                        v->source.object_idx = object_idx;
+                }
+                ++volume_idx;
+            }
+            ++object_idx;
+        }
+    }
+
     bool _3MF_Importer::_load_model_from_file(const std::string& filename, Model& model, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions)
     {
         mz_zip_archive archive;
@@ -779,6 +829,7 @@ ModelVolumeType type_from_string(const std::string &s)
         mz_zip_archive_file_stat stat;
 
         m_name = boost::filesystem::path(filename).stem().string();
+        m_prusa3_project = mz_zip_reader_locate_file(&archive, PRUSA3_PROJECT_FILE.c_str(), nullptr, 0) >= 0;
 
         // we first loop the entries to read from the archive the .model file only, in order to extract the version from it
         for (mz_uint i = 0; i < num_entries; ++i) {
@@ -804,6 +855,15 @@ ModelVolumeType type_from_string(const std::string &s)
                     }
                 }
             }
+        }
+
+        if (m_prusa3_project) {
+            // Tinman: a PrusaSlicer 3.x project keeps its parts, settings and beds in JSON files next to the model.
+            const bool loaded = _load_prusa3_project(archive);
+            close_zip_reader(&archive);
+            if (loaded)
+                set_volume_sources(model, filename);
+            return loaded;
         }
 
         // we then loop again the entries to read other files stored in the archive
@@ -963,21 +1023,7 @@ ModelVolumeType type_from_string(const std::string &s)
                 return false;
         }
 
-        int object_idx = 0;
-        for (ModelObject* o : model.objects) {
-            int volume_idx = 0;
-            for (ModelVolume* v : o->volumes) {
-                if (v->source.input_file.empty() && v->type() == ModelVolumeType::MODEL_PART) {
-                    v->source.input_file = filename;
-                    if (v->source.volume_idx == -1)
-                        v->source.volume_idx = volume_idx;
-                    if (v->source.object_idx == -1)
-                        v->source.object_idx = object_idx;
-                }
-                ++volume_idx;
-            }
-            ++object_idx;
-        }
+        set_volume_sources(model, filename);
 
         //BBS: copy object isteadof instance
         int object_size = model.objects.size();
@@ -1611,6 +1657,10 @@ ModelVolumeType type_from_string(const std::string &s)
 
     bool _3MF_Importer::_handle_end_model()
     {
+        // Tinman: _load_prusa3_project() makes the objects of a PrusaSlicer 3.x project from its build items.
+        if (m_prusa3_project)
+            return true;
+
         // deletes all non-built or non-instanced objects
         for (const IdToModelObjectMap::value_type& object : m_objects) {
             if (object.second >= int(m_model->objects.size())) {
@@ -1671,6 +1721,8 @@ ModelVolumeType type_from_string(const std::string &s)
                 m_curr_object.object->name = m_name + "_" + std::to_string(m_model->objects.size());
 
             m_curr_object.id = get_attribute_value_int(attributes, num_attributes, ID_ATTR);
+            if (m_prusa3_project)
+                m_object_names[m_curr_object.id] = get_attribute_value_string(attributes, num_attributes, NAME_ATTR);
         }
 
         return true;
@@ -1865,6 +1917,11 @@ ModelVolumeType type_from_string(const std::string &s)
         Transform3d transform = get_transform_from_3mf_specs_string(get_attribute_value_string(attributes, num_attributes, TRANSFORM_ATTR));
         int printable = get_attribute_value_bool(attributes, num_attributes, PRINTABLE_ATTR);
 
+        if (m_prusa3_project) {
+            // Tinman: each build item of a PrusaSlicer 3.x project becomes one object, see _load_prusa3_project().
+            m_build_items.push_back({ object_id, transform, printable != 0 });
+            return true;
+        }
         return _create_object_instance(object_id, transform, printable, 1);
     }
 
@@ -1969,11 +2026,16 @@ ModelVolumeType type_from_string(const std::string &s)
         return true;
     }
 
-    void _3MF_Importer::_apply_transform(ModelInstance& instance, const Transform3d& transform)
+    static bool is_applicable_transform(const Transform3d& transform)
     {
         // Validate the affine matrix directly. Decomposing a valid mirrored transform to
         // rotation and scale is not stable across Eigen versions and may yield a zero diagonal.
-        if (!transform.matrix().allFinite() || !transform.linear().fullPivLu().isInvertible())
+        return transform.matrix().allFinite() && transform.linear().fullPivLu().isInvertible();
+    }
+
+    void _3MF_Importer::_apply_transform(ModelInstance& instance, const Transform3d& transform)
+    {
+        if (!is_applicable_transform(transform))
             return;
 
         instance.set_transformation(Slic3r::Geometry::Transformation(transform));
@@ -2298,6 +2360,434 @@ ModelVolumeType type_from_string(const std::string &s)
         }
 
         return true;
+    }
+
+    // Tinman: PrusaSlicer 3.x projects. Ported from PrusaSlicer 3.0.0-alpha15 (AGPLv3): the file layout from
+    // src/slic3r-shared/src/Slic3r/Biz/Format/3mf/Model3mf.cpp and PrusaFile.cpp, and the version 2 paint code
+    // from decode_leaf_state() in src/slic3r-domain/src/Slic3r/Domain/TriangleSelector.cpp.
+
+    // The text of an archive entry, or an empty string if it is missing.
+    static std::string read_archive_text(mz_zip_archive& archive, const std::string& name)
+    {
+        std::string text;
+        mz_zip_archive_file_stat stat;
+        const int index = mz_zip_reader_locate_file(&archive, name.c_str(), nullptr, 0);
+        if (index >= 0 && mz_zip_reader_file_stat(&archive, mz_uint(index), &stat)) {
+            text.resize(size_t(stat.m_uncomp_size));
+            if (!mz_zip_reader_extract_to_mem(&archive, mz_uint(index), text.data(), text.size(), 0))
+                text.clear();
+        }
+        return text;
+    }
+
+    // The array or object under key, or an empty one. A reference into the project, unlike json::value().
+    static const nlohmann::json& json_member(const nlohmann::json& parent, const char* key, bool array)
+    {
+        static const nlohmann::json empty_array = nlohmann::json::array(), empty_object = nlohmann::json::object();
+        const auto it = parent.is_object() ? parent.find(key) : parent.end();
+        if (it != parent.end() && (array ? it->is_array() : it->is_object()))
+            return *it;
+        return array ? empty_array : empty_object;
+    }
+
+    // PrusaSlicer names of object, part and layer range settings that Tinman knows under another name.
+    // Settings with the same name in both are taken as they are.
+    static const std::map<std::string, std::string> PRUSA3_RENAMED_KEYS {
+        { "perimeters",                               "wall_loops" },
+        { "top_solid_layers",                         "top_shell_layers" },
+        { "bottom_solid_layers",                      "bottom_shell_layers" },
+        { "top_solid_min_thickness",                  "top_shell_thickness" },
+        { "bottom_solid_min_thickness",               "bottom_shell_thickness" },
+        { "fill_density",                             "sparse_infill_density" },
+        { "fill_pattern",                             "sparse_infill_pattern" },
+        { "top_fill_pattern",                         "top_surface_pattern" },
+        { "bottom_fill_pattern",                      "bottom_surface_pattern" },
+        { "fill_angle",                               "infill_direction" },
+        { "solid_infill_below_area",                  "minimum_sparse_infill_area" },
+        { "overhangs",                                "detect_overhang_wall" },
+        { "thin_walls",                               "detect_thin_wall" },
+        { "only_one_perimeter_first_layer",           "only_one_wall_first_layer" },
+        { "perimeter_generator",                      "wall_generator" },
+        { "bridge_flow_ratio",                        "bridge_flow" },
+        { "extrusion_width",                          "line_width" },
+        { "perimeter_extrusion_width",                "inner_wall_line_width" },
+        { "external_perimeter_extrusion_width",       "outer_wall_line_width" },
+        { "infill_extrusion_width",                   "sparse_infill_line_width" },
+        { "solid_infill_extrusion_width",             "internal_solid_infill_line_width" },
+        { "top_infill_extrusion_width",               "top_surface_line_width" },
+        { "support_material_extrusion_width",         "support_line_width" },
+        { "brim_separation",                          "brim_object_gap" },
+        { "wipe_into_infill",                         "flush_into_infill" },
+        { "wipe_into_objects",                        "flush_into_objects" },
+        { "fuzzy_skin_point_dist",                    "fuzzy_skin_point_distance" },
+        { "ironing_flowrate",                         "ironing_flow" },
+        { "support_material",                         "enable_support" },
+        { "support_material_style",                   "support_style" },
+        { "support_material_buildplate_only",         "support_on_build_plate_only" },
+        { "support_material_threshold",               "support_threshold_angle" },
+        { "support_material_contact_distance",        "support_top_z_distance" },
+        { "support_material_interface_layers",        "support_interface_top_layers" },
+        { "support_material_bottom_interface_layers", "support_interface_bottom_layers" },
+        { "support_material_spacing",                 "support_base_pattern_spacing" },
+        { "support_material_interface_spacing",       "support_interface_spacing" },
+        { "support_material_xy_spacing",              "support_object_xy_distance" },
+        { "support_material_angle",                   "support_angle" },
+        { "support_material_enforce_layers",          "enforce_support_layers" },
+        { "support_material_pattern",                 "support_base_pattern" },
+        { "support_material_interface_pattern",       "support_interface_pattern" },
+        { "dont_support_bridges",                     "bridge_no_support" },
+        { "support_tree_angle",                       "tree_support_branch_angle_organic" },
+        { "support_tree_angle_slow",                  "tree_support_angle_slow" },
+        { "support_tree_tip_diameter",                "tree_support_tip_diameter" },
+        { "support_tree_branch_diameter",             "tree_support_branch_diameter_organic" },
+        { "support_tree_branch_diameter_angle",       "tree_support_branch_diameter_angle" },
+        { "support_tree_branch_distance",             "tree_support_branch_distance_organic" },
+        { "support_tree_top_rate",                    "tree_support_top_rate" },
+    };
+
+    // Sets one PrusaSlicer setting, a JSON number, bool, string or {"value", "is_percent"}, on a Tinman object, part
+    // or layer range. A setting that Tinman lacks, keeps per nozzle (speeds), or can't read the value of is skipped,
+    // so the Tinman preset decides it.
+    static void set_prusa3_option(ModelConfig& config, const std::string& prusa_key, const nlohmann::json& value)
+    {
+        const auto renamed = PRUSA3_RENAMED_KEYS.find(prusa_key);
+        const std::string& key = renamed == PRUSA3_RENAMED_KEYS.end() ? prusa_key : renamed->second;
+        const ConfigOptionDef* def = print_config_def.get(key);
+        if (def == nullptr || (def->type & coVectorType) != 0)
+            return;
+
+        std::string text;
+        bool percent = false;
+        if (value.is_object() && value.contains("value") && value["value"].is_number()) {
+            percent = value.value("is_percent", false);
+            text = value["value"].dump() + (percent ? "%" : "");
+        } else if (value.is_boolean())
+            text = value.get<bool>() ? "1" : "0";
+        else if (value.is_number())
+            text = value.dump();
+        else if (value.is_string())
+            text = value.get<std::string>();
+        else
+            return;
+        // A percentage of a setting that Tinman keeps in millimetres means something else, and the reverse.
+        if (percent ? (def->type != coPercent && def->type != coFloatOrPercent) : def->type == coPercent)
+            return;
+
+        std::unique_ptr<ConfigOption> option(def->create_default_option());
+        if (option->deserialize(text))
+            config.set_key_value(key, option.release());
+    }
+
+    // Sets a PrusaSlicer settings box on a Tinman object, part or layer range. Ironing, the support type and the rear
+    // seam are spelled differently in Tinman.
+    static void apply_prusa3_settings(ModelConfig& config, const nlohmann::json& box)
+    {
+        for (auto it = box.begin(); box.is_object() && it != box.end(); ++it) {
+            if (it.key() == "ironing" || it.key() == "ironing_type" || it.key() == "support_material_auto")
+                continue;
+            set_prusa3_option(config, it.key(), it.key() == "seam_position" && it.value() == "rear" ? nlohmann::json("back") : it.value());
+        }
+        // PrusaSlicer switches ironing with a bool and picks the surfaces with ironing_type; Tinman has "no ironing".
+        if (const auto ironing = box.find("ironing"); ironing != box.end() && ironing->is_boolean())
+            set_prusa3_option(config, "ironing_type", ironing->get<bool>() ? box.value("ironing_type", std::string("top")) : "no ironing");
+        // Tinman's support_type says both whether supports are automatic and whether they are trees.
+        if (box.contains("support_material_auto") || box.contains("support_material_style")) {
+            const bool automatic = box.value("support_material_auto", true);
+            const bool organic   = box.value("support_material_style", std::string()) == "organic";
+            set_prusa3_option(config, "support_type", std::string(organic ? "tree" : "normal") + (automatic ? "(auto)" : "(manual)"));
+        }
+    }
+
+    // PrusaSlicer 3.x writes paint state 17 and above as "11", then 0b1110 and a byte of (state - 17) in two nibbles,
+    // low first; Tinman writes 0b1111 and one nibble of (state - 18) from state 18 (TriangleSelector::serialize).
+    // Rewrites a version 2 triangle string in Tinman's code. A state past Tinman's last filament becomes unpainted.
+    // Returns an empty string for a malformed string.
+    static std::string prusa3_painting_v2_to_tinman(const std::string& data)
+    {
+        static constexpr const char* DIGITS = "0123456789ABCDEF";
+        // The string ends with the first nibble of the stream.
+        std::vector<int> in;
+        for (auto it = data.crbegin(); it != data.crend(); ++it) {
+            const char* digit = *it == 0 ? nullptr : std::strchr(DIGITS, *it);
+            if (digit == nullptr)
+                return {};
+            in.push_back(int(digit - DIGITS));
+        }
+        std::vector<int> out;
+        for (size_t i = 0; i < in.size();) {
+            const int code = in[i++];
+            // Split nodes and leaves of states 0 to 2 are the same in both.
+            if ((code & 0b11) != 0 || (code & 0b1100) != 0b1100) {
+                out.push_back(code);
+                continue;
+            }
+            if (i >= in.size())
+                return {};
+            int state = in[i++] + 3;
+            if (state == 0b1110 + 3) {
+                if (i + 2 > in.size())
+                    return {};
+                state = (in[i] | (in[i + 1] << 4)) + 17;
+                i += 2;
+            }
+            if (state > int(EnforcerBlockerType::ExtruderMax))
+                out.push_back(0);
+            else if (state <= 17)
+                out.insert(out.end(), { 0b1100, state - 3 });
+            else
+                out.insert(out.end(), { 0b1100, 0b1111, state - 18 });
+        }
+        std::string result;
+        for (auto it = out.crbegin(); it != out.crend(); ++it)
+            result += DIGITS[*it];
+        return result;
+    }
+
+    // Loads one painting of a part from PRUSA3_FACETS_FILE. Painting versions past 2 are skipped.
+    static void load_prusa3_painting(FacetsAnnotation& facets, const nlohmann::json& volume_facets, const char* key, const char* version_key, size_t triangles_count)
+    {
+        const nlohmann::json& triangles = json_member(volume_facets, key, true);
+        const unsigned int    version   = volume_facets.value(version_key, 1u);
+        if (version > 2) {
+            BOOST_LOG_TRIVIAL(warning) << "PrusaSlicer 3 project: skipping " << key << " of painting version " << version;
+            return;
+        }
+        // set_triangle_from_string() takes the triangles in order.
+        std::map<size_t, std::string> painted;
+        for (const nlohmann::json& triangle : triangles) {
+            const int   index = triangle.value("triangle", -1);
+            std::string data  = triangle.value("dividing", std::string());
+            if (version == 2)
+                data = prusa3_painting_v2_to_tinman(data);
+            if (index >= 0 && size_t(index) < triangles_count && !data.empty() && data.find_first_not_of("0123456789ABCDEF") == std::string::npos)
+                painted[size_t(index)] = std::move(data);
+        }
+        if (painted.empty())
+            return;
+        facets.reserve(int(painted.size()));
+        for (const auto& [index, data] : painted)
+            facets.set_triangle_from_string(int(index), data);
+        facets.shrink_to_fit();
+    }
+
+    // Loads a PrusaSlicer 3.x project. Its 3D/3dmodel.model stores each mesh once in its part's coordinates, an object
+    // per part with one component naming the mesh, and an object per PrusaSlicer object whose components place its
+    // parts; build items place the instances. Part types, names and settings are in PRUSA3_PROJECT_FILE and painting in
+    // PRUSA3_FACETS_FILE. Each build item becomes one object, as Tinman loads every 3mf.
+    bool _3MF_Importer::_load_prusa3_project(mz_zip_archive& archive)
+    {
+        using nlohmann::json;
+        const json project    = json::parse(read_archive_text(archive, PRUSA3_PROJECT_FILE), nullptr, false);
+        const json all_facets = json::parse(read_archive_text(archive, PRUSA3_FACETS_FILE), nullptr, false);
+        if (!project.is_object()) {
+            add_error("Invalid PrusaSlicer 3 project data");
+            return false;
+        }
+        // The objects made while reading the meshes only held them.
+        std::vector<ModelObject*> mesh_holders;
+        for (const auto& [id, object_idx] : m_objects)
+            if (object_idx >= 0 && size_t(object_idx) < m_model->objects.size())
+                mesh_holders.push_back(m_model->objects[object_idx]);
+        for (ModelObject* holder : mesh_holders)
+            m_model->delete_object(holder);
+
+        try {
+            // The JSON of objects, parts and painting by their 3mf object id.
+            std::map<int, const json*> objects_json, volumes_json, facets_json;
+            std::set<int> unprintable_items;
+            for (const json& object : json_member(project, "objects", true)) {
+                objects_json[object.value("id", -1)] = &object;
+                for (const json& volume : json_member(object, "volumes", true))
+                    volumes_json[volume.value("id", -1)] = &volume;
+                for (const json& instance : json_member(object, "instances", true))
+                    if (!instance.value("printable", true))
+                        unprintable_items.insert(instance.value("ord", -1));
+            }
+            if (all_facets.is_array())
+                for (const json& facets : all_facets)
+                    facets_json[facets.value("id", -1)] = &facets;
+            auto find_json = [](const std::map<int, const json*>& map, int id) -> const json* {
+                const auto it = map.find(id);
+                return it == map.end() ? nullptr : it->second;
+            };
+            auto name_of = [this](int id) {
+                const auto it = m_object_names.find(id);
+                return it == m_object_names.end() ? std::string() : it->second;
+            };
+
+            // Tinman's layer ranges need a layer height and an extruder; a PrusaSlicer range may leave them to the print.
+            double print_layer_height = print_config_def.get("layer_height")->get_default_value<ConfigOptionFloat>()->value;
+            for (const json& container : json_member(project, "config_containers", true)) {
+                const json& print = json_member(json_member(container, "configuration", false), "print_settings", false);
+                if (const auto it = print.find("layer_height"); it != print.end() && it->is_number()) {
+                    print_layer_height = it->get<double>();
+                    break;
+                }
+            }
+
+            for (size_t ord = 0; ord < m_build_items.size(); ++ord) {
+                const BuildItem& item       = m_build_items[ord];
+                const auto       components = m_objects_aliases.find(item.object_id);
+                if (components == m_objects_aliases.end()) {
+                    add_error("Found item with invalid object id");
+                    return false;
+                }
+                ModelObject* object = m_model->add_object();
+                object->name        = name_of(item.object_id);
+                if (object->name.empty())
+                    object->name = m_name;
+
+                for (const Component& component : components->second) {
+                    // A component names a part object, whose one component names the mesh; or names the mesh itself.
+                    int         mesh_id = component.object_id;
+                    Transform3d matrix  = component.transform;
+                    if (m_geometries.count(mesh_id) == 0) {
+                        const auto part = m_objects_aliases.find(component.object_id);
+                        if (part == m_objects_aliases.end() || part->second.size() != 1 || m_geometries.count(part->second.front().object_id) == 0) {
+                            add_error("Found invalid PrusaSlicer 3 part");
+                            return false;
+                        }
+                        mesh_id = part->second.front().object_id;
+                        matrix  = matrix * part->second.front().transform;
+                    }
+                    const Geometry&      geometry = m_geometries.at(mesh_id);
+                    indexed_triangle_set its;
+                    its.vertices = geometry.vertices;
+                    its.indices  = geometry.triangles;
+                    for (const Vec3i32& face : its.indices)
+                        for (const int vertex : face)
+                            if (vertex < 0 || size_t(vertex) >= its.vertices.size()) {
+                                add_error("Found invalid vertex id");
+                                return false;
+                            }
+
+                    const json*  volume_json = find_json(volumes_json, component.object_id);
+                    ModelVolume* volume      = object->add_volume(TriangleMesh(std::move(its)), volume_json != nullptr ?
+                                                                      type_from_string(volume_json->value("type", std::string())) :
+                                                                      ModelVolumeType::MODEL_PART);
+                    // The part matrix carries PrusaSlicer's mirroring too; its "mirror" key only records the axes for its UI.
+                    if (is_applicable_transform(matrix))
+                        volume->set_transformation(Slic3r::Geometry::Transformation(matrix * volume->get_matrix()));
+                    volume->name = name_of(component.object_id);
+                    if (volume->name.empty())
+                        volume->name = object->name;
+
+                    const size_t triangles_count = volume->mesh().facets_count();
+                    if (volume_json != nullptr) {
+                        apply_prusa3_settings(volume->config, json_member(*volume_json, "volume_settings", false));
+                        const json& source                      = json_member(*volume_json, "source", false);
+                        volume->source.input_file               = source.value("filepath", std::string());
+                        volume->source.object_idx               = source.value("objectIdx", -1);
+                        volume->source.volume_idx               = source.value("volumeIdx", -1);
+                        volume->source.is_converted_from_inches = source.value("isFromInch", false);
+                        volume->source.is_converted_from_meters = source.value("isFromMeters", false);
+                        if (const json& offset = json_member(source, "offset", true); offset.size() == 3)
+                            volume->source.mesh_offset = Vec3d(offset[0].get<double>(), offset[1].get<double>(), offset[2].get<double>());
+                    }
+                    if (const json* facets = find_json(facets_json, component.object_id); facets != nullptr) {
+                        load_prusa3_painting(volume->mmu_segmentation_facets, *facets, "mmSegmentationFacets", "mmSegmentationFacetsVersion", triangles_count);
+                        load_prusa3_painting(volume->supported_facets, *facets, "supportedFacets", "supportedFacetsVersion", triangles_count);
+                        load_prusa3_painting(volume->seam_facets, *facets, "seamFacets", "seamFacetsVersion", triangles_count);
+                        load_prusa3_painting(volume->fuzzy_skin_facets, *facets, "fuzzySkinFacets", "fuzzySkinFacetsVersion", triangles_count);
+                    } else {
+                        // Without the facets file only the colour painting that fits version 1 is on the mesh triangles.
+                        for (size_t i = 0; i < geometry.mmu_segmentation.size() && i < triangles_count; ++i)
+                            if (!geometry.mmu_segmentation[i].empty())
+                                volume->mmu_segmentation_facets.set_triangle_from_string(int(i), geometry.mmu_segmentation[i]);
+                    }
+                }
+
+                ModelInstance* instance = object->add_instance();
+                instance->printable     = item.printable && unprintable_items.count(int(ord)) == 0;
+                _apply_transform(*instance, item.transform);
+
+                const json* object_json = find_json(objects_json, item.object_id);
+                if (object_json == nullptr)
+                    continue;
+                apply_prusa3_settings(object->config, json_member(*object_json, "object_settings", false));
+                std::vector<coordf_t> layer_height_profile;
+                for (const json& z_height : json_member(*object_json, "layerHeightProfile", true))
+                    if (z_height.is_array() && z_height.size() == 2)
+                        layer_height_profile.insert(layer_height_profile.end(), { z_height[0].get<double>(), z_height[1].get<double>() });
+                if (layer_height_profile.size() >= 4)
+                    object->layer_height_profile.set(std::move(layer_height_profile));
+                for (const json& range : json_member(*object_json, "ranges", true)) {
+                    const json& z_range = json_member(range, "zRange", true);
+                    if (z_range.size() != 2 || !(z_range[0].get<double>() < z_range[1].get<double>()))
+                        continue;
+                    ModelConfig config;
+                    apply_prusa3_settings(config, json_member(range, "configuration", false));
+                    if (!config.has("layer_height"))
+                        config.set_key_value("layer_height", new ConfigOptionFloat(object->config.has("layer_height") ? object->config.opt_float("layer_height") : print_layer_height));
+                    if (!config.has("extruder"))
+                        config.set_key_value("extruder", new ConfigOptionInt(0));
+                    object->layer_config_ranges[{ z_range[0].get<double>(), z_range[1].get<double>() }].assign_config(std::move(config));
+                }
+            }
+
+            _place_prusa3_beds(project);
+        } catch (const json::exception& e) {
+            add_error(std::string("Invalid PrusaSlicer 3 project data: ") + e.what());
+            return false;
+        }
+        return true;
+    }
+
+    // Moves each object of a PrusaSlicer 3.x project into the coordinates of its bed, gives the bed in m_object_beds and
+    // keeps each bed's custom G-code for the plate of the same number. PrusaSlicer stores where each bed lies from the
+    // first; an object stands on the bed under the centre of its bounding box, or else on the nearest one.
+    void _3MF_Importer::_place_prusa3_beds(const nlohmann::json& project)
+    {
+        struct Bed
+        {
+            Vec2d offset, min, max;
+        };
+        std::vector<Bed> beds;
+        for (const nlohmann::json& container : json_member(project, "config_containers", true)) {
+            const nlohmann::json& printer = json_member(json_member(container, "configuration", false), "printer_settings", false);
+            Vec2d shape_min = Vec2d::Zero(), shape_max = Vec2d::Zero();
+            bool  first     = true;
+            for (const nlohmann::json& point : json_member(printer, "bed_shape", true))
+                if (point.is_array() && point.size() == 2) {
+                    const Vec2d p(point[0].get<double>(), point[1].get<double>());
+                    shape_min = first ? p : shape_min.cwiseMin(p);
+                    shape_max = first ? p : shape_max.cwiseMax(p);
+                    first     = false;
+                }
+            for (const nlohmann::json& bed : json_member(container, "beds", true)) {
+                const Vec2d offset(bed.value("position_x", 0.), bed.value("position_y", 0.));
+                // PrusaSlicer's custom G-code types and modes are numbered as Tinman's.
+                const nlohmann::json& custom_gcode = json_member(bed, "custom_gcode", false);
+                CustomGCode::Info     info;
+                info.mode = CustomGCode::Mode(std::clamp(custom_gcode.value("mode", 0), int(CustomGCode::Undef), int(CustomGCode::MultiExtruder)));
+                for (const nlohmann::json& entry : json_member(custom_gcode, "gcodes", true)) {
+                    const nlohmann::json& gcode = json_member(entry, "gcode", false);
+                    const int             type  = gcode.value("type", -1);
+                    if (type >= CustomGCode::ColorChange && type <= CustomGCode::Custom)
+                        info.gcodes.push_back({ gcode.value("print_z", 0.), CustomGCode::Type(type), gcode.value("extruder", 0),
+                                                gcode.value("color", std::string()), gcode.value("extra", std::string()) });
+                }
+                if (!info.gcodes.empty())
+                    m_model->plates_custom_gcodes[int(beds.size())] = info;
+                beds.push_back({ offset, shape_min + offset, shape_max + offset });
+            }
+        }
+
+        if (m_object_beds != nullptr)
+            m_object_beds->assign(m_model->objects.size(), 0);
+        if (beds.empty())
+            return;
+        for (size_t obj_idx = 0; obj_idx < m_model->objects.size(); ++obj_idx) {
+            ModelObject* object = m_model->objects[obj_idx];
+            if (object->instances.empty())
+                continue;
+            const Vec2d center   = object->instance_bounding_box(0).center().head<2>();
+            auto        distance = [&center](const Bed& bed) { return (center - center.cwiseMax(bed.min).cwiseMin(bed.max)).squaredNorm(); };
+            const auto  bed      = std::min_element(beds.begin(), beds.end(), [&distance](const Bed& a, const Bed& b) { return distance(a) < distance(b); });
+            object->translate_instances(Vec3d(-bed->offset.x(), -bed->offset.y(), 0.));
+            if (m_object_beds != nullptr)
+                (*m_object_beds)[obj_idx] = int(bed - beds.begin());
+        }
     }
 
     void XMLCALL _3MF_Importer::_handle_start_model_xml_element(void* userData, const char* name, const char** attributes)
@@ -3353,7 +3843,8 @@ static void handle_legacy_project_loaded(unsigned int version_project_file, Dyna
     }
 }
 
-bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version)
+bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionContext& config_substitutions, Model* model, bool check_version,
+              std::vector<int>* object_beds)
 {
     if (path == nullptr || model == nullptr)
         return false;
@@ -3361,10 +3852,21 @@ bool load_3mf(const char* path, DynamicPrintConfig& config, ConfigSubstitutionCo
     // All import should use "C" locales for number formatting.
     CNumericLocalesSetter locales_setter;
     _3MF_Importer         importer;
-    bool res = importer.load_model_from_file(path, *model, config, config_substitutions, check_version);
+    bool res = importer.load_model_from_file(path, *model, config, config_substitutions, check_version, object_beds);
     importer.log_errors();
     handle_legacy_project_loaded(importer.version(), config);
     return res;
+}
+
+bool is_prusa3_project_3mf(const std::string& path)
+{
+    mz_zip_archive archive;
+    mz_zip_zero_struct(&archive);
+    if (!open_zip_reader(&archive, path))
+        return false;
+    const bool found = mz_zip_reader_locate_file(&archive, PRUSA3_PROJECT_FILE.c_str(), nullptr, 0) >= 0;
+    close_zip_reader(&archive);
+    return found;
 }
 
 bool store_3mf(const char* path, Model* model, const DynamicPrintConfig* config, bool fullpath_sources, const ThumbnailData* thumbnail_data, bool zip64)
