@@ -512,14 +512,17 @@ public:
     static std::vector<std::pair<std::string, std::string>> default_view_type_choices();
     void reset_visible(libvgcode::EViewType type) {
         if (type == libvgcode::EViewType::FeatureType) {
+            bool changed = false;
             auto roles = m_viewer.get_extrusion_roles();
             for (size_t i = 0; i < roles.size(); ++i) {
                 auto role = roles[i];
                 if (!m_viewer.is_extrusion_role_visible(role)) {
                     m_viewer.toggle_extrusion_role_visibility(role);
+                    changed = true;
                 }
             }
-            save_visibility_to_config();
+            if (changed)
+                save_visibility_to_config();
         }
     }
 
