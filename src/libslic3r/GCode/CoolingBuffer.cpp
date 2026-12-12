@@ -6,6 +6,7 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Circle.hpp"
 #include "CoolingBuffer.hpp"
+#include <Eigen/Geometry>
 #include "ExtrusionProcessor.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <float.h>
 #include <string>
@@ -67,6 +69,21 @@ void CoolingBuffer::reset(const Vec3d &position)
     m_current_fan_speed = -1;
 }
 
+// Tinman: one move of a block of moves, for cooling_perimeter_transition_distance (PrusaSlicer 2.9.3 GCodeMoveSegment).
+struct CoolingMove
+{
+    size_t line_start;
+    size_t line_end;
+    float  length;
+    // X, Y, Z, E at the start and at the end of the move. With relative E distances, E starts at 0.
+    Vec4f  start;
+    Vec4f  end;
+    // The centre of a G2 / G3 arc.
+    Vec2f  center;
+    // 1, 2 or 3 for G1, G2 or G3.
+    int    gcode;
+};
+
 struct CoolingLine
 {
     enum Type {
@@ -101,20 +118,29 @@ struct CoolingLine
         // Tinman: Wave Overhang fan override (moved past the 2.5.1 belt-band bits).
         TYPE_WAVE_OVERHANG_FAN_START   = 1 << 23,
         TYPE_WAVE_OVERHANG_FAN_END     = 1 << 24,
+        // Tinman, consistent surface cooling (PrusaSlicer 2.9.3): the first inner wall, or an overhanging stretch of
+        // the outer wall or of the first inner wall. With the outer wall, the surface walls that keep their speed.
+        TYPE_SURFACE_PERIMETER         = 1 << 25,
+        // Tinman, cooling_perimeter_transition_distance: where in its block of moves a slowed block gets its original
+        // speed back.
+        TYPE_RESTORE_SPEED             = 1 << 26,
         // Tinman: graded overhang fan (PrusaSlicer's dynamic fan speeds).
-        TYPE_GRADED_FAN_START          = 1 << 25,
-        TYPE_GRADED_FAN_END            = 1 << 26,
+        TYPE_GRADED_FAN_START          = 1 << 27,
+        TYPE_GRADED_FAN_END            = 1 << 28,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
         type(type), line_start(line_start), line_end(line_end),
         length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false) {}
 
-    bool adjustable(bool slowdown_external_perimeters) const {
+    bool adjustable(bool slowdown_surface_walls) const {
         return (this->type & TYPE_ADJUSTABLE) &&
-               (! (this->type & TYPE_EXTERNAL_PERIMETER) || slowdown_external_perimeters) &&
+               (slowdown_surface_walls || ! this->surface_wall()) &&
                this->time < this->time_max;
     }
+
+    // The outer wall, or a wall the consistent surface cooling keeps at its speed for as long as it can.
+    bool surface_wall() const { return (this->type & (TYPE_EXTERNAL_PERIMETER | TYPE_SURFACE_PERIMETER)) != 0; }
 
     bool adjustable() const {
         return (this->type & TYPE_ADJUSTABLE) && this->time < this->time_max;
@@ -137,6 +163,10 @@ struct CoolingLine
     bool    slowdown;
     int     wave_overhang_fan_percent = -1;
     int     wave_overhang_aux_fan_percent = -1;
+    // Tinman: the moves of a block, recorded only for cooling_perimeter_transition_distance. For TYPE_RESTORE_SPEED,
+    // the one move in which the original speed comes back, restore_at mm from its start.
+    std::vector<CoolingMove> moves;
+    float   restore_at = 0.f;
     // The fan speed a TYPE_GRADED_FAN_START line asks for.
     int     graded_fan_percent = 0;
 };
@@ -235,12 +265,13 @@ struct PerExtruderAdjustments
     // Calculate the maximum time stretch when slowing down to min_feedrate.
     // Slowdown to min_feedrate shall be allowed for this extruder's material.
     // Used by non-proportional slow down.
-    float time_stretch_when_slowing_down_to_feedrate(float min_feedrate) const {
+    // Tinman: without slowdown_surface_walls, the surface walls keep their speed (consistent surface cooling).
+    float time_stretch_when_slowing_down_to_feedrate(float min_feedrate, bool slowdown_surface_walls) const {
         float time_stretch = 0.f;
         assert(this->slow_down_min_speed < min_feedrate + EPSILON);
         for (size_t i = 0; i < n_lines_adjustable; ++ i) {
             const CoolingLine &line = lines[i];
-            if (line.feedrate > min_feedrate)
+            if (line.feedrate > min_feedrate && (slowdown_surface_walls || ! line.surface_wall()))
                 time_stretch += line.time * (line.feedrate / min_feedrate - 1.f);
         }
         return time_stretch;
@@ -249,12 +280,12 @@ struct PerExtruderAdjustments
     // Slow down all adjustable lines down to min_feedrate.
     // Slowdown to min_feedrate shall be allowed for this extruder's material.
     // Used by non-proportional slow down.
-    void slow_down_to_feedrate(float min_feedrate) {
+    void slow_down_to_feedrate(float min_feedrate, bool slowdown_surface_walls) {
         assert(this->slow_down_min_speed < min_feedrate + EPSILON);
         float time_total = 0.f;
         for (size_t i = 0; i < n_lines_adjustable; ++ i) {
             CoolingLine &line = lines[i];
-            if (line.feedrate > min_feedrate) {
+            if (line.feedrate > min_feedrate && (slowdown_surface_walls || ! line.surface_wall())) {
                 line.time *= std::max(1.f, line.feedrate / min_feedrate);
                 line.feedrate = min_feedrate;
                 line.slowdown = true;
@@ -274,7 +305,10 @@ struct PerExtruderAdjustments
     float                       slow_down_min_speed     = 0.f;
     
     bool                        dont_slow_down_outer_wall = false;
-
+    // Tinman: cooling_slowdown_logic is consistent surface, with its cooling_perimeter_transition_distance (0 if the
+    // layers do not slow down for cooling).
+    bool                        consistent_surface  = false;
+    float                       transition_distance = 0.f;
 
     // Parsed lines.
     std::vector<CoolingLine>    lines;
@@ -291,13 +325,50 @@ struct PerExtruderAdjustments
     // Temporaries for processing the slow down. Both thresholds go from 0 to n_lines_adjustable.
     size_t                      idx_line_begin      = 0;
     size_t                      idx_line_end        = 0;
+
+    // Tinman: the last transition_distance mm of the moves that slow down before the surface walls keep their original
+    // speed, so the extruder is up to speed when the next layer starts with its walls. Ported from PrusaSlicer 2.9.3
+    // (PerExtruderAdjustments::create_non_adjustable_segments(), commit a709bad74). The lines are in G-code order.
+    void keep_speed_at_layer_end()
+    {
+        float remaining = this->transition_distance;
+        for (auto it = this->lines.rbegin(); it != this->lines.rend() && remaining > 0.f; ++ it) {
+            CoolingLine &line = *it;
+            if (! line.adjustable(false) || line.moves.empty())
+                continue;
+            if (line.length <= remaining) {
+                // The whole block keeps its speed.
+                remaining    -= line.length;
+                line.time_max = line.time;
+                continue;
+            }
+            // The last `remaining` mm of the block start in this move.
+            float tail = remaining;
+            auto  move = line.moves.rbegin();
+            for (; std::next(move) != line.moves.rend() && move->length < tail; ++ move)
+                tail -= move->length;
+            CoolingLine restore(CoolingLine::TYPE_RESTORE_SPEED, move->line_start, move->line_end);
+            restore.length     = remaining;
+            restore.feedrate   = line.feedrate;
+            restore.time       = remaining / line.feedrate;
+            restore.time_max   = restore.time;
+            restore.restore_at = std::max(0.f, move->length - tail);
+            restore.moves.push_back(*move);
+            line.length -= remaining;
+            line.time    = line.length / line.feedrate;
+            if (line.time_max != FLT_MAX)
+                line.time_max = std::max(line.time, line.length / this->slow_down_min_speed);
+            this->lines.emplace_back(std::move(restore));
+            break;
+        }
+    }
 };
 
 // Calculate a new feedrate when slowing down by time_stretch for segments faster than min_feedrate.
 // Used by non-proportional slow down.
 float new_feedrate_to_reach_time_stretch(
     std::vector<PerExtruderAdjustments*>::const_iterator it_begin, std::vector<PerExtruderAdjustments*>::const_iterator it_end,
-    float min_feedrate, float time_stretch, size_t max_iter = 20)
+    float min_feedrate, float time_stretch, bool slowdown_surface_walls, size_t max_iter = 20)
 {
 	float new_feedrate = min_feedrate;
     for (size_t iter = 0; iter < max_iter; ++ iter) {
@@ -307,7 +378,7 @@ float new_feedrate_to_reach_time_stretch(
 			assert((*it)->slow_down_min_speed < min_feedrate + EPSILON);
 			for (size_t i = 0; i < (*it)->n_lines_adjustable; ++i) {
 				const CoolingLine &line = (*it)->lines[i];
-                if (line.feedrate > min_feedrate) {
+                if (line.feedrate > min_feedrate && (slowdown_surface_walls || ! line.surface_wall())) {
                     nomin += (double)line.time * (double)line.feedrate;
                     denom += (double)line.time;
                 }
@@ -323,7 +394,7 @@ float new_feedrate_to_reach_time_stretch(
         for (auto it = it_begin; it != it_end; ++ it)
 			for (size_t i = 0; i < (*it)->n_lines_adjustable; ++i) {
 				const CoolingLine &line = (*it)->lines[i];
-                if (line.feedrate > min_feedrate && line.feedrate < new_feedrate)
+                if (line.feedrate > min_feedrate && line.feedrate < new_feedrate && (slowdown_surface_walls || ! line.surface_wall()))
                     // Some of the line segments taken into account in the calculation of nomin / denom are now slower than new_feedrate,
                     // which makes the new_feedrate lower than it should be.
                     // Re-run the calculation with a new min_feedrate limit, so that the segments with current feedrate lower than new_feedrate
@@ -342,7 +413,7 @@ finished:
     {
         float time_stretch_final = 0.f;
         for (auto it = it_begin; it != it_end; ++ it)
-            time_stretch_final += (*it)->time_stretch_when_slowing_down_to_feedrate(new_feedrate);
+            time_stretch_final += (*it)->time_stretch_when_slowing_down_to_feedrate(new_feedrate, slowdown_surface_walls);
         assert(std::abs(time_stretch - time_stretch_final) < EPSILON);
     }
 #endif /* NDEBUG */
@@ -385,6 +456,9 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
         adj.slow_down_min_speed           = float(m_config.slow_down_min_speed.get_at(extruder_id));
         // ORCA: To enable dont slow down external perimeters feature per filament (extruder)
         adj.dont_slow_down_outer_wall   = m_config.dont_slow_down_outer_wall.get_at(extruder_id);
+        adj.consistent_surface = m_config.cooling_slowdown_logic.get_at(extruder_id) == int(CoolingSlowdownLogic::ConsistentSurface);
+        if (adj.consistent_surface && adj.cooling_slow_down_enabled)
+            adj.transition_distance = float(m_config.cooling_perimeter_transition_distance.get_at(extruder_id));
         map_extruder_to_per_extruder_adjustment[extruder_id] = i;
     }
 
@@ -424,6 +498,7 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             // G0, G1 or G92
             // Parse the G-code line.
             std::vector<float> new_pos(current_pos);
+            bool has_e = false;
             const char *c = sline.data() + 3;
             for (;;) {
                 // Skip whitespaces.
@@ -438,6 +513,7 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 if (axis != size_t(-1)) {
                     ++ c;
                     new_pos[axis] = float(atof_decimal_point(std::string_view(c, sline.data() + sline.size() - c)));
+                    has_e |= axis == 3;
                     if (axis == 4) {
                         // Convert mm/min to mm/sec.
                         new_pos[4] /= 60.f;
@@ -458,6 +534,8 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 line.type |= CoolingLine::TYPE_EXTERNAL_PERIMETER;
             if (wipe)
                 line.type |= CoolingLine::TYPE_WIPE;
+            if (boost::contains(sline, ";_SURFACE_PERIMETER"))
+                line.type |= CoolingLine::TYPE_SURFACE_PERIMETER;
 
             // Orca: only slow down movements since the first extrusion
             if (boost::contains(sline, ";_EXTRUDE_SET_SPEED"))
@@ -524,6 +602,12 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                             sm.time_max = FLT_MAX;
                         else
                             sm.time_max += line.time_max;
+                    }
+                    if (adjustment->transition_distance > 0.f) {
+                        const Vec4f start(current_pos[0], current_pos[1], current_pos[2], current_pos[3]);
+                        const Vec4f end(new_pos[0], new_pos[1], new_pos[2], has_e ? new_pos[3] : current_pos[3]);
+                        sm.moves.push_back({ line.line_start, line.line_end, line.length, start, end, Vec2f(new_pos[5], new_pos[6]),
+                                             (line.type & CoolingLine::TYPE_G1) ? 1 : (line.type & CoolingLine::TYPE_G2) ? 2 : 3 });
                     }
                     // Don't store this line.
                     line.type = 0;
@@ -613,11 +697,13 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
 }
 
 // Slow down an extruder range to slow_down_layer_time.
-// Return the total time for the complete layer.
-static inline void extruder_range_slow_down_non_proportional(
+// Tinman: returns the part of time_stretch it could not reach, as PrusaSlicer 2.9.3 does. Without
+// slowdown_surface_walls the surface walls keep their speed (consistent surface cooling).
+static inline float extruder_range_slow_down_non_proportional(
     std::vector<PerExtruderAdjustments*>::iterator it_begin,
     std::vector<PerExtruderAdjustments*>::iterator it_end,
-    float time_stretch)
+    float time_stretch,
+    bool  slowdown_surface_walls)
 {
     // Slow down. Try to equalize the feedrates.
     std::vector<PerExtruderAdjustments*> by_min_print_speed(it_begin, it_end);
@@ -654,26 +740,29 @@ static inline void extruder_range_slow_down_non_proportional(
                 // and the minimum speed is set to zero.
                 float time_adjustable = 0.f;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    time_adjustable += (*it)->adjustable_time(true);
+                    time_adjustable += (*it)->adjustable_time(slowdown_surface_walls);
+                if (! slowdown_surface_walls && time_adjustable <= 0.f)
+                    // Only the surface walls could slow down.
+                    return time_stretch;
                 float rate = (time_adjustable + time_stretch) / time_adjustable;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    (*it)->slow_down_proportional(rate, true);
-                return;
+                    (*it)->slow_down_proportional(rate, slowdown_surface_walls);
+                return 0.f;
             } else {
                 float feedrate_limit = std::max(feedrate_next, (*adj)->slow_down_min_speed);
                 bool  done           = false;
                 float time_stretch_max = 0.f;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    time_stretch_max += (*it)->time_stretch_when_slowing_down_to_feedrate(feedrate_limit);
+                    time_stretch_max += (*it)->time_stretch_when_slowing_down_to_feedrate(feedrate_limit, slowdown_surface_walls);
                 if (time_stretch_max >= time_stretch) {
-                    feedrate_limit = new_feedrate_to_reach_time_stretch(adj, by_min_print_speed.end(), feedrate_limit, time_stretch, 20);
+                    feedrate_limit = new_feedrate_to_reach_time_stretch(adj, by_min_print_speed.end(), feedrate_limit, time_stretch, slowdown_surface_walls, 20);
                     done = true;
                 } else
                     time_stretch -= time_stretch_max;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    (*it)->slow_down_to_feedrate(feedrate_limit);
+                    (*it)->slow_down_to_feedrate(feedrate_limit, slowdown_surface_walls);
                 if (done)
-                    return;
+                    return 0.f;
             }
             // Skip the other extruders with nearly the same slow_down_min_speed, as they have been processed already.
             auto next = adj;
@@ -688,6 +777,7 @@ static inline void extruder_range_slow_down_non_proportional(
             feedrate = feedrate_next;
         }
     }
+    return time_stretch;
 }
 
 // Calculate slow down for all the extruders.
@@ -702,6 +792,8 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
     // Collect total print time of non-adjustable extruders.
     float elapsed_time_total0 = 0.f;
     for (PerExtruderAdjustments &adj : per_extruder_adjustments) {
+        if (adj.transition_distance > 0.f)
+            adj.keep_speed_at_layer_end();
         // Curren total time for this extruder.
         adj.time_total  = adj.elapsed_time_total();
         // Maximum time for this extruder, when all extrusion moves are slowed down to min_extrusion_speed.
@@ -734,7 +826,17 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
             for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
                 max_time += (*it)->time_maximum;
             if (max_time > slow_down_layer_time) {
-                extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), slow_down_layer_time - total);
+                if (adj.consistent_surface) {
+                    // Tinman: consistent surface cooling (PrusaSlicer 2.9.3) slows the other features down first, and
+                    // the surface walls only by what they cannot make up.
+                    const float time_stretch = extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), slow_down_layer_time - total, false);
+                    if (time_stretch > 0.f) {
+                        for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
+                            (*it)->sort_lines_by_decreasing_feedrate();
+                        extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), time_stretch, true);
+                    }
+                } else
+                    extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), slow_down_layer_time - total, true);
             } else {
                 // Slow down to maximum possible.
                 for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
@@ -745,6 +847,53 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
     }
 
     return elapsed_time_total0;
+}
+
+// Tinman: cooling_perimeter_transition_distance. A move from `from` to `to`, both on the move, as a G-code line.
+// Ported from PrusaSlicer 2.9.3 (emit_extrusion(), emit_arc(), commit a709bad74).
+static std::string move_gcode(const CoolingMove &move, const Vec4f &from, const Vec4f &to, bool relative_e, bool high_precision)
+{
+    const auto write = [&](GCodeFormatter &w) {
+        if (move.gcode == 1) {
+            for (int axis = 0; axis < 3; ++ axis)
+                if (from[axis] != to[axis])
+                    w.emit_axis(char('X' + axis), to[axis], GCodeFormatter::xyz_digits(high_precision));
+        } else {
+            w.emit_xy(Vec2d(to.x(), to.y()));
+            if (from.z() != to.z())
+                w.emit_z(to.z());
+            w.emit_ij((move.center - from.head<2>()).cast<double>());
+        }
+        if (from[3] != to[3])
+            w.emit_e(relative_e ? to[3] - from[3] : to[3]);
+        return w.string();
+    };
+    if (move.gcode == 1) {
+        GCodeG1Formatter w(high_precision);
+        return write(w);
+    }
+    GCodeG2G3Formatter w(move.gcode == 3, high_precision);
+    return write(w);
+}
+
+// Tinman: the point `at` mm along the move, at the precision of the G-code.
+static Vec4f point_on_move(const CoolingMove &move, float at, bool high_precision)
+{
+    const float t   = std::clamp(at / move.length, 0.f, 1.f);
+    Vec4f       out = move.start + t * (move.end - move.start);
+    if (move.gcode != 1) {
+        // Turn the start about the centre by the part of the arc's angle.
+        const Vec3f start(move.start.x(), move.start.y(), 0.f);
+        const Vec3f end(move.end.x(), move.end.y(), 0.f);
+        const Vec3f center(move.center.x(), move.center.y(), 0.f);
+        const float angle = t * ArcSegment::calc_arc_radian(start, end, center, move.gcode == 3);
+        out.head<2>() = move.center + Eigen::Rotation2Df(move.gcode == 3 ? angle : -angle) * (move.start.head<2>() - move.center);
+    }
+    for (int axis = 0; axis < 3; ++ axis)
+        out[axis] = float(GCodeFormatter::quantize_xyz(out[axis], high_precision));
+    // So that the two parts of the move extrude what the move did.
+    out[3] = move.start[3] + float(GCodeFormatter::quantize_e(out[3] - move.start[3], high_precision));
+    return out;
 }
 
 // Apply slow down over G-code lines stored in per_extruder_adjustments, enable fan if needed.
@@ -972,6 +1121,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // A path's speed line holds the time of all the path's moves, and GCode::_extrude() writes it before the path's
     // fan markers: that time runs at the fan speed in effect when the path ends.
     float path_seconds = 0.f;
+    // Tinman: the speed line of the block being written, for TYPE_RESTORE_SPEED.
+    const CoolingLine *block = nullptr;
 
     // Tinman: GCode writes the graded fan marker after the other fan markers of a path. A run of fan markers that
     // a graded one ends sets the fan once, after the run.
@@ -1102,7 +1253,31 @@ std::string CoolingBuffer::apply_layer_cooldown(
         }
         else if (line->type & CoolingLine::TYPE_EXTRUDE_END) {
             // Just remove this comment.
+        } else if (line->type & CoolingLine::TYPE_RESTORE_SPEED) {
+            // Tinman: cooling_perimeter_transition_distance. The rest of a slowed-down block at its original speed, from
+            // restore_at mm along this move (PrusaSlicer 2.9.3 apply_layer_cooldown()).
+            const int original_feedrate = int(floor(60. * line->feedrate + 0.5));
+            if (block != nullptr && block->slowdown && current_feedrate != original_feedrate) {
+                const CoolingMove &move           = line->moves.front();
+                const bool         relative_e     = m_config.use_relative_e_distances.value;
+                const bool         high_precision = m_config.high_precision_gcode.value;
+                GCodeG1Formatter   set_speed(high_precision);
+                set_speed.emit_f(60. * line->feedrate);
+                if (line->restore_at <= EPSILON) {
+                    set_speed.append_to(new_gcode);
+                    new_gcode.append(line_start, line_end - line_start);
+                } else {
+                    const Vec4f at = point_on_move(move, line->restore_at, high_precision);
+                    new_gcode += move_gcode(move, move.start, at, relative_e, high_precision);
+                    set_speed.append_to(new_gcode);
+                    new_gcode += move_gcode(move, at, move.end, relative_e, high_precision);
+                }
+                current_feedrate = original_feedrate;
+            } else
+                new_gcode.append(line_start, line_end - line_start);
         } else if (line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE | CoolingLine::TYPE_HAS_F)) {
+            if (line->type & CoolingLine::TYPE_ADJUSTABLE)
+                block = line;
             // Find the start of a comment, or roll to the end of line.
             const char *end = line_start;
             for (; end < line_end && *end != ';'; ++ end);
@@ -1173,6 +1348,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
                     boost::replace_all(comment, ";_EXTRUDE_SET_SPEED", "");
                     if (line->type & CoolingLine::TYPE_EXTERNAL_PERIMETER)
                         boost::replace_all(comment, ";_EXTERNAL_PERIMETER", "");
+                    if (line->type & CoolingLine::TYPE_SURFACE_PERIMETER)
+                        boost::replace_all(comment, ";_SURFACE_PERIMETER", "");
                     if (line->type & CoolingLine::TYPE_WIPE)
                         boost::replace_all(comment, ";_WIPE", "");
                     new_gcode += comment;

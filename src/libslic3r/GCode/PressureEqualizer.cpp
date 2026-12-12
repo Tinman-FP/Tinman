@@ -29,6 +29,7 @@ static const std::string EXTRUSION_ROLE_TAG = ";_EXTRUSION_ROLE:";
 static const std::string EXTRUDE_END_TAG = ";_EXTRUDE_END";
 static const std::string EXTRUDE_SET_SPEED_TAG = ";_EXTRUDE_SET_SPEED";
 static const std::string EXTERNAL_PERIMETER_TAG = ";_EXTERNAL_PERIMETER";
+static const std::string SURFACE_PERIMETER_TAG = ";_SURFACE_PERIMETER";
 
 // For how many GCode lines back will adjust a flow rate from the latest line.
 // Bigger values affect the GCode export speed a lot, and smaller values could
@@ -270,6 +271,7 @@ bool PressureEqualizer::process_line(const char *line, const char *line_end, GCo
         line += EXTRUSION_ROLE_TAG.length();
         int role = atoi(line);
         m_current_extrusion_role = ExtrusionRole(role);
+        m_current_surface_perimeter = false;
 #ifdef PRESSURE_EQUALIZER_DEBUG
         ++line_idx;
 #endif
@@ -306,6 +308,10 @@ bool PressureEqualizer::process_line(const char *line, const char *line_end, GCo
         this->opened_extrude_set_speed_block = true;
     else if (found_extrude_end_tag)
         this->opened_extrude_set_speed_block = false;
+    // Tinman: carried over to the speed lines written below, as PrusaSlicer 2.9.3 does with its perimeter index.
+    if (found_extrude_set_speed_tag)
+        m_current_surface_perimeter = boost::contains(str_line, SURFACE_PERIMETER_TAG);
+    buf.surface_perimeter = m_current_surface_perimeter;
 
     // Parse the G-code line, store the result into the buf.
     switch (toupper(*line ++)) {
@@ -952,6 +958,8 @@ void PressureEqualizer::push_line_to_output(const size_t line_idx, float new_fee
     feedrate_formatter.emit_string(std::string(EXTRUDE_SET_SPEED_TAG.data(), EXTRUDE_SET_SPEED_TAG.length()));
     if (line.extrusion_role == ExtrusionRole::erExternalPerimeter)
         feedrate_formatter.emit_string(std::string(EXTERNAL_PERIMETER_TAG.data(), EXTERNAL_PERIMETER_TAG.length()));
+    else if (line.surface_perimeter)
+        feedrate_formatter.emit_string(SURFACE_PERIMETER_TAG);
     push_to_output(feedrate_formatter);
 
     GCodeG1Formatter extrusion_formatter(high_precision);
