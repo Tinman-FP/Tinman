@@ -2565,7 +2565,7 @@ void GCode::PlaceholderParserIntegration::init(const GCodeWriter &writer)
     this->parser.set("zhop", this->opt_zhop);
 }
 
-void GCode::PlaceholderParserIntegration::update_from_gcodewriter(const GCodeWriter &writer)
+void GCode::PlaceholderParserIntegration::update_from_gcodewriter(const GCodeWriter &writer, double used_filament_compensation)
 {
     memcpy(this->position.data(), writer.get_position().data(), sizeof(double) * 3);
     this->opt_position->values = this->position;
@@ -2583,7 +2583,8 @@ void GCode::PlaceholderParserIntegration::update_from_gcodewriter(const GCodeWri
         for (const Extruder &e : extruders) {
             this->e_retracted[e.id()]     = e.retracted();
             this->e_restart_extra[e.id()] = e.restart_extra();
-            double v = e.extruded_volume();
+            // Ported from PrusaSlicer 3.0.0-alpha13 (GCode.cpp): the statistics are compensated, the extrusion is not.
+            double v = e.extruded_volume() * used_filament_compensation;
             double w = v * e.filament_density() * 0.001;
             this->opt_extruded_volume->values[e.id()] = v;
             this->opt_extruded_weight->values[e.id()] = w;
@@ -3562,7 +3563,8 @@ namespace DoExport {
 	    const WipeTowerData         &wipe_tower_data,
 	    const std::vector<Extruder> &extruders,
 		PrintStatistics 		    &print_statistics,
-        const ToolOrdering          &tool_ordering)
+        const ToolOrdering          &tool_ordering,
+        const double                 used_filament_compensation)
     {
 		std::string filament_stats_string_out;
 
@@ -3574,8 +3576,9 @@ namespace DoExport {
 	        std::pair<std::string, unsigned int> out_filament_used_g  ("; filament used [g] = ", 0);
 	        std::pair<std::string, unsigned int> out_filament_cost    ("; filament cost = ", 0);
 	        for (const Extruder &extruder : extruders) {
-	            double used_filament   = extruder.used_filament() + (has_wipe_tower ? wipe_tower_data.used_filament[extruder.id()] : 0.f);
-	            double extruded_volume = extruder.extruded_volume() + (has_wipe_tower ? wipe_tower_data.used_filament[extruder.id()] * 2.4052f : 0.f); // assumes 1.75mm filament diameter
+	            // Ported from PrusaSlicer 3.0.0-alpha13 (GCode.cpp): the wipe tower totals are compensated too.
+	            double used_filament   = (extruder.used_filament() + (has_wipe_tower ? wipe_tower_data.used_filament[extruder.id()] : 0.f)) * used_filament_compensation;
+	            double extruded_volume = (extruder.extruded_volume() + (has_wipe_tower ? wipe_tower_data.used_filament[extruder.id()] * 2.4052f : 0.f)) * used_filament_compensation; // assumes 1.75mm filament diameter
 	            double filament_weight = extruded_volume * extruder.filament_density() * 0.001;
 	            double filament_cost   = filament_weight * extruder.filament_cost()    * 0.001;
                 auto append = [&extruder](std::pair<std::string, unsigned int> &dst, const char *tmpl, double value) {
@@ -3604,8 +3607,8 @@ namespace DoExport {
 	            }
 	            print_statistics.total_used_filament += used_filament;
 	            print_statistics.total_extruded_volume += extruded_volume;
-	            print_statistics.total_wipe_tower_filament += has_wipe_tower ? used_filament - extruder.used_filament() : 0.;
-	            print_statistics.total_wipe_tower_cost += has_wipe_tower ? (extruded_volume - extruder.extruded_volume())* extruder.filament_density() * 0.001 * extruder.filament_cost() * 0.001 : 0.;
+	            print_statistics.total_wipe_tower_filament += has_wipe_tower ? used_filament - extruder.used_filament() * used_filament_compensation : 0.;
+	            print_statistics.total_wipe_tower_cost += has_wipe_tower ? (extruded_volume - extruder.extruded_volume() * used_filament_compensation)* extruder.filament_density() * 0.001 * extruder.filament_cost() * 0.001 : 0.;
 	        }
 	        filament_stats_string_out += out_filament_used_mm.first;
             filament_stats_string_out += "\n" + out_filament_used_cm3.first;
@@ -5423,7 +5426,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Modifies
         print.m_print_statistics,
         // Const input (tool-change fallback for non-wipe-tower prints)
-        print.tool_ordering()));
+        print.tool_ordering(),
+        print.config().used_filament_compensation.value));
     print.m_print_statistics.initial_tool = initial_extruder_id;
     print.m_print_statistics.initial_no_support_tool = initial_non_support_extruder_id;
     if (!is_bbl_printers) {
@@ -5878,7 +5882,7 @@ std::string GCode::placeholder_parser_process(const std::string &name, const std
 
 PlaceholderParserIntegration &ppi = m_placeholder_parser_integration;
     try {
-        ppi.update_from_gcodewriter(m_writer);
+        ppi.update_from_gcodewriter(m_writer, m_config.used_filament_compensation.value);
         std::string output = ppi.parser.process(templ, current_filament_id, config_override, &ppi.output_config, &ppi.context);
         ppi.validate_output_vector_variables();
         const CustomGCodeMotionStateChanges motion_state_changes = custom_gcode_motion_state_changes(output);
