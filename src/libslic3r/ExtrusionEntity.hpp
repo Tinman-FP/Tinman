@@ -196,6 +196,10 @@ public:
     bool wave_overhang_floor_perimeter = false;
     // One-based layer distance from the nearest wave layer below this floor path.
     int8_t wave_overhang_floor_distance = 0;
+    // Sparse infill whose pattern crosses itself within a layer (Fill::is_self_crossing()): GCode caps it with
+    // filament_infill_max_crossing_speed instead of filament_infill_max_speed. Ported from PrusaSlicer 2.8
+    // (ExtrusionAttributes::maybe_self_crossing in src/libslic3r/ExtrusionEntity.hpp, version_2.9.0).
+    bool maybe_self_crossing = false;
 
     ExtrusionPath() : mm3_per_mm(-1), width(-1), height(-1), m_role(erNone), m_no_extrusion(false) {}
     ExtrusionPath(ExtrusionRole role) : mm3_per_mm(-1), width(-1), height(-1), m_role(role), m_no_extrusion(false) {}
@@ -215,6 +219,7 @@ public:
         , wave_overhang_perimeter(rhs.wave_overhang_perimeter)
         , wave_overhang_floor_perimeter(rhs.wave_overhang_floor_perimeter)
         , wave_overhang_floor_distance(rhs.wave_overhang_floor_distance)
+        , maybe_self_crossing(rhs.maybe_self_crossing)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -233,6 +238,7 @@ public:
         , wave_overhang_perimeter(rhs.wave_overhang_perimeter)
         , wave_overhang_floor_perimeter(rhs.wave_overhang_floor_perimeter)
         , wave_overhang_floor_distance(rhs.wave_overhang_floor_distance)
+        , maybe_self_crossing(rhs.maybe_self_crossing)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -251,6 +257,7 @@ public:
         , wave_overhang_perimeter(rhs.wave_overhang_perimeter)
         , wave_overhang_floor_perimeter(rhs.wave_overhang_floor_perimeter)
         , wave_overhang_floor_distance(rhs.wave_overhang_floor_distance)
+        , maybe_self_crossing(rhs.maybe_self_crossing)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -269,6 +276,7 @@ public:
         , wave_overhang_perimeter(rhs.wave_overhang_perimeter)
         , wave_overhang_floor_perimeter(rhs.wave_overhang_floor_perimeter)
         , wave_overhang_floor_distance(rhs.wave_overhang_floor_distance)
+        , maybe_self_crossing(rhs.maybe_self_crossing)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -288,6 +296,7 @@ public:
         this->wave_overhang_perimeter = rhs.wave_overhang_perimeter;
         this->wave_overhang_floor_perimeter = rhs.wave_overhang_floor_perimeter;
         this->wave_overhang_floor_distance = rhs.wave_overhang_floor_distance;
+        this->maybe_self_crossing = rhs.maybe_self_crossing;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = rhs.polyline;
@@ -307,6 +316,7 @@ public:
         this->wave_overhang_perimeter = rhs.wave_overhang_perimeter;
         this->wave_overhang_floor_perimeter = rhs.wave_overhang_floor_perimeter;
         this->wave_overhang_floor_distance = rhs.wave_overhang_floor_distance;
+        this->maybe_self_crossing = rhs.maybe_self_crossing;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = std::move(rhs.polyline);

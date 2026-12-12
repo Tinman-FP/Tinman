@@ -3310,6 +3310,29 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 2. });
 
+    // Tinman: per-filament sparse infill speed caps, ported from PrusaSlicer 2.8
+    // (src/libslic3r/PrintConfig.cpp at version_2.9.0).
+    def = this->add("filament_infill_max_speed", coFloats);
+    def->label = L("Max non-crossing infill speed");
+    def->tooltip = L("Maximum speed allowed for this filament while printing sparse infill without "
+                     "any self intersections in a single layer. "
+                     "Set to zero for no limit.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
+    def = this->add("filament_infill_max_crossing_speed", coFloats);
+    def->label = L("Max crossing infill speed");
+    def->tooltip = L("Maximum speed allowed for this filament while printing sparse infill with "
+                     "self intersections in a single layer (Grid, Triangles, Tri-hexagon, Cubic, Adaptive Cubic, "
+                     "Quarter Cubic and Support Cubic). "
+                     "Set to zero for no limit.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0. });
+
     def = this->add("machine_load_filament_time", coFloat);
     def->label = L("Filament load time");
     def->tooltip = L("Time to load new filament when switch filament. It's usually applicable for single-extruder multi-material machines. "

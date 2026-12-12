@@ -144,6 +144,8 @@ public:
     Fill* clone() const override { return new FillQuarterCubic(*this); }
     ~FillQuarterCubic() override = default;
     Polylines fill_surface(const Surface *surface, const FillParams &params) override;
+    // Tinman: its 0 and 90 degree lines cross within a layer.
+    bool is_self_crossing() override { return true; }
 
 protected:
 	// The grid fill will keep the angle constant between the layers, see the implementation of Slic3r::Fill.

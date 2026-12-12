@@ -758,6 +758,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "fan_max_speed",
         "printable_height",
         "slow_down_min_speed",
+        "filament_infill_max_speed",
+        "filament_infill_max_crossing_speed",
         "max_volumetric_extrusion_rate_slope",
         "max_volumetric_extrusion_rate_slope_segment_length",
         "extrusion_rate_smoothing_external_perimeter_only",
