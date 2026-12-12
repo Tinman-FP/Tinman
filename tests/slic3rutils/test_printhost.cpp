@@ -1,17 +1,29 @@
 #include <catch2/catch_all.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
+#include <ios>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <boost/asio.hpp>
+#include <boost/filesystem/fstream.hpp>
+#include <boost/log/core.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
+#include <boost/smart_ptr/make_shared_object.hpp>
+#include <boost/smart_ptr/shared_ptr.hpp>
 #include <nlohmann/json.hpp>
 #include <wx/string.h>
 
@@ -21,10 +33,13 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include "libslic3r/Config.hpp"
 #include "libslic3r/LifecycleEvents.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "slic3r/Utils/PrintHost.hpp"
 #include "slic3r/Utils/Flashforge.hpp"
 #include "slic3r/Utils/Http.hpp"
+#include "test_utils.hpp"
 
 #include <boost/filesystem/operations.hpp>
 
@@ -649,4 +664,277 @@ TEST_CASE("A successful upload asks for the Device tab after a failed one", "[Pr
                                    "error 0 File is loaded, upload not permitted",
                                    "progress 1 0", "progress 1 50", "progress 1 99", "all bytes sent", "progress 1 100", "device tab 1",
                                    "progress 2 0", "progress 2 50", "progress 2 99", "all bytes sent", "progress 2 100"});
+}
+
+namespace {
+
+namespace asio = boost::asio;
+using tcp      = asio::ip::tcp;
+
+// A print host on 127.0.0.1 for the upload tests. It reads each request's head and hands the
+// connection to `serve`, which reads the body, or does not, and replies. No test contacts a printer.
+class LocalHost
+{
+public:
+    struct Request
+    {
+        std::string method;
+        std::string path;
+        size_t      body_size = 0; // Content-Length
+        size_t      body_read = 0; // body bytes that came with the head
+    };
+    using Serve = std::function<void(tcp::socket &, const Request &, const std::atomic_bool &stop)>;
+
+    explicit LocalHost(Serve serve)
+        : m_acceptor(m_io, tcp::endpoint(asio::ip::address_v4::loopback(), 0)), m_endpoint(m_acceptor.local_endpoint())
+    {
+        m_thread = std::thread([this, serve = std::move(serve)] {
+            while (!m_stop) {
+                tcp::socket               socket(m_io);
+                boost::system::error_code ec;
+                m_acceptor.accept(socket, ec);
+                if (ec || m_stop)
+                    return;
+                asio::streambuf head;
+                const size_t    head_size = asio::read_until(socket, head, "\r\n\r\n", ec);
+                if (ec)
+                    continue;
+                std::string text(asio::buffers_begin(head.data()), asio::buffers_begin(head.data()) + head_size);
+                Request     request;
+                std::istringstream(text) >> request.method >> request.path;
+                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                if (const size_t at = text.find("\r\ncontent-length:"); at != std::string::npos)
+                    request.body_size = std::stoul(text.substr(at + 17));
+                request.body_read = head.size() - head_size;
+                serve(socket, request, m_stop);
+            }
+        });
+    }
+    ~LocalHost()
+    {
+        m_stop = true;
+        boost::system::error_code ec;
+        tcp::socket               wake(m_io);
+        wake.connect(m_endpoint, ec); // ends a waiting accept()
+        m_thread.join();
+    }
+    LocalHost(const LocalHost &)            = delete;
+    LocalHost &operator=(const LocalHost &) = delete;
+
+    std::string address() const { return "127.0.0.1:" + std::to_string(m_endpoint.port()); }
+
+private:
+    asio::io_context m_io;
+    tcp::acceptor    m_acceptor;
+    tcp::endpoint    m_endpoint;
+    std::atomic_bool m_stop{false};
+    std::thread      m_thread;
+};
+
+// Reads the rest of the request body, `chunk` bytes at a time with `pause` after each.
+void read_body(tcp::socket &socket, const LocalHost::Request &request, size_t chunk = 1 << 16,
+               std::chrono::milliseconds pause = std::chrono::milliseconds(0))
+{
+    std::vector<char>         buffer(chunk);
+    size_t                    left = request.body_size - std::min(request.body_size, request.body_read);
+    boost::system::error_code ec;
+    while (left > 0 && !ec) {
+        left -= asio::read(socket, asio::buffer(buffer.data(), std::min(left, chunk)), ec);
+        std::this_thread::sleep_for(pause);
+    }
+}
+
+void reply(tcp::socket &socket, int status, const std::string &body)
+{
+    const std::string text = "HTTP/1.1 " + std::to_string(status) + " OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    boost::system::error_code ec;
+    asio::write(socket, asio::buffer(text), ec);
+}
+
+// A G-code file of `size` bytes, removed when the test ends.
+class GcodeFile : public ScopedTemporaryFile
+{
+public:
+    explicit GcodeFile(size_t size) : ScopedTemporaryFile(".gcode")
+    {
+        boost::filesystem::ofstream out(path(), std::ios::binary);
+        const std::string           block(1 << 20, ';');
+        for (size_t left = size; left > 0; left -= std::min(left, block.size()))
+            out.write(block.data(), std::streamsize(std::min(left, block.size())));
+    }
+};
+
+struct UploadResult
+{
+    bool        completed = false;
+    unsigned    status    = 0;
+    std::string error;
+    double      seconds = 0.;
+};
+
+// PUTs `file` to `host` as a monitored upload, aborted after `stall_timeout` seconds without progress.
+UploadResult monitored_put(const LocalHost &host, const GcodeFile &file, long stall_timeout)
+{
+    UploadResult result;
+    const auto   start = std::chrono::steady_clock::now();
+    Http::put("http://" + host.address() + "/upload")
+        .set_put_body(file.path())
+        .timeout_max(60) // a stall that goes unnoticed fails the test instead of hanging it
+        .monitor_upload("Test", stall_timeout)
+        .on_complete([&](std::string, unsigned status) {
+            result.completed = true;
+            result.status    = status;
+        })
+        .on_error([&](std::string, std::string error, unsigned status) {
+            result.error  = std::move(error);
+            result.status = status;
+        })
+        .perform_sync();
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
+// Collects the Boost.Log records written while it is in scope, at info level or above.
+class InfoLog
+{
+public:
+    InfoLog() : m_saved_level(get_logging_level())
+    {
+        set_logging_level(3);
+        m_sink->locked_backend()->add_stream(m_stream);
+        boost::log::core::get()->add_sink(m_sink);
+    }
+    ~InfoLog()
+    {
+        boost::log::core::get()->remove_sink(m_sink);
+        set_logging_level(m_saved_level);
+    }
+    InfoLog(const InfoLog &)            = delete;
+    InfoLog &operator=(const InfoLog &) = delete;
+
+    // The first line that contains `needle`, or empty.
+    std::string line(const std::string &needle) const
+    {
+        m_sink->flush();
+        std::istringstream text(m_stream->str());
+        for (std::string line; std::getline(text, line);)
+            if (line.find(needle) != std::string::npos)
+                return line;
+        return {};
+    }
+
+private:
+    using Sink = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+    unsigned                              m_saved_level;
+    boost::shared_ptr<std::ostringstream> m_stream = boost::make_shared<std::ostringstream>();
+    boost::shared_ptr<Sink>               m_sink   = boost::make_shared<Sink>();
+};
+
+} // namespace
+
+// The 2026-12 Prusa CORE One L report: an upload over PrusaLink crawled at 2.6 KB/s, and nothing in
+// Tinman recorded the speed or would have stopped the upload had it stalled altogether.
+TEST_CASE("A print host upload that stops moving is aborted as stalled", "[PrintHost][Upload]")
+{
+    // Reads nothing of the body: once the sockets' buffers are full, no byte moves.
+    LocalHost host([](tcp::socket &, const LocalHost::Request &, const std::atomic_bool &stop) {
+        while (!stop)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    });
+    // Larger than any socket buffering on 127.0.0.1, so the upload cannot end in the buffers.
+    GcodeFile    file(32 << 20);
+    InfoLog      log;
+    UploadResult result = monitored_put(host, file, 1);
+    INFO("error: " << result.error << ", after " << result.seconds << " s");
+
+    CHECK_FALSE(result.completed);
+    CHECK_THAT(result.error, Catch::Matchers::StartsWith(Http::UploadStalledError));
+    CHECK(result.seconds >= 1.);
+    CHECK(result.seconds < 30.);
+    CHECK_THAT(log.line("Test upload: "), Catch::Matchers::ContainsSubstring("stalled after"));
+    // What the user is shown.
+    const std::string shown = format_error("", result.error, 0);
+    CHECK_THAT(shown, Catch::Matchers::StartsWith("The upload stalled"));
+    CHECK_THAT(shown, Catch::Matchers::ContainsSubstring(std::to_string(PrintHost::UploadStallTimeout) + " seconds"));
+}
+
+TEST_CASE("A slow print host upload that keeps moving is not aborted", "[PrintHost][Upload]")
+{
+    // 512 KiB every 0.1 s: the upload pauses again and again, never for as long as the stall timeout.
+    LocalHost host([](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &) {
+        read_body(socket, request, 512 << 10, std::chrono::milliseconds(100));
+        reply(socket, 201, "{}");
+    });
+    GcodeFile    file(16 << 20);
+    UploadResult result = monitored_put(host, file, 1);
+    INFO("error: " << result.error << ", after " << result.seconds << " s");
+
+    CHECK(result.completed);
+    CHECK(result.status == 201);
+    CHECK(result.error.empty());
+}
+
+// A Snapmaker U1 took ~90 s after the last byte to store and start the file.
+TEST_CASE("The wait for a print host's reply after the last byte is not a stall", "[PrintHost][Upload]")
+{
+    LocalHost host([](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &) {
+        read_body(socket, request);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        reply(socket, 201, "{}");
+    });
+    GcodeFile    file(256 << 10);
+    UploadResult result = monitored_put(host, file, 1);
+    INFO("error: " << result.error << ", after " << result.seconds << " s");
+
+    CHECK(result.completed);
+    CHECK(result.status == 201);
+    CHECK(result.seconds >= 2.5);
+}
+
+TEST_CASE("A print host upload logs its size, time and speed without the printer's address", "[PrintHost][Upload]")
+{
+    struct Case
+    {
+        const char *name;      // the host type, as logged
+        const char *host_type; // host_type in the printer settings
+        const char *version;   // the reply to GET /api/version
+    };
+    const auto c = GENERATE(Case{"PrusaLink", "prusalink", R"({"api":"2.0.0","text":"PrusaLink","capabilities":{"upload-by-put":true}})"},
+                            Case{"PrusaLink", "prusalink", R"({"api":"0.1","text":"PrusaLink","capabilities":{"upload-by-put":false}})"},
+                            Case{"OctoPrint", "octoprint", R"({"api":"0.1","text":"OctoPrint 1.10.0"})"},
+                            Case{"Moonraker", "moonraker", ""});
+
+    LocalHost host([&c](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &) {
+        if (request.path == "/api/version")
+            return reply(socket, 200, c.version);
+        if (request.path == "/server/info")
+            return reply(socket, 200, R"({"result":{"klippy_state":"ready"}})");
+        read_body(socket, request);
+        reply(socket, 201, R"({"item":{"path":"plate.gcode","root":"gcodes"},"print_started":false,"print_queued":false})");
+    });
+    DynamicPrintConfig config;
+    config.set_deserialize_strict({{"host_type", c.host_type}, {"print_host", host.address()}, {"printhost_apikey", "test-key"},
+                                   {"printhost_cafile", ""}, {"printhost_ssl_ignore_revoke", "0"}, {"printhost_authorization_type", "key"},
+                                   {"printhost_user", ""}, {"printhost_password", ""}});
+    std::unique_ptr<PrintHost> print_host(PrintHost::get_print_host(&config));
+    REQUIRE(print_host);
+
+    GcodeFile       file(256 << 10);
+    PrintHostUpload upload;
+    upload.source_path = file.path();
+    upload.upload_path = "plate.gcode";
+    std::vector<std::string> errors;
+    InfoLog                  log;
+    const bool               ok = print_host->upload(
+        upload, [](Http::Progress, bool &) {}, [&](wxString error) { errors.push_back(error.ToStdString()); }, [](wxString, wxString) {});
+    const std::string line = log.line(std::string(c.name) + " upload: ");
+    INFO(c.version << "\n" << line);
+
+    CHECK(ok);
+    CHECK(errors.empty());
+    CHECK_THAT(line, Catch::Matchers::ContainsSubstring(" bytes sent in "));
+    CHECK_THAT(line, Catch::Matchers::ContainsSubstring(" KB/s), HTTP 201 after "));
+    CHECK_THAT(line, !Catch::Matchers::ContainsSubstring("127.0.0.1"));
+    CHECK_THAT(line, !Catch::Matchers::ContainsSubstring(host.address()));
 }

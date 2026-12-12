@@ -382,7 +382,7 @@ bool OctoPrint::upload_inner_with_resolved_ip(PrintHostUpload upload_data, Progr
     if (!plateindex.empty())
         http.form_add("plateindex", plateindex);
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
-  
+        .monitor_upload(name, UploadStallTimeout)
         .on_complete([&](std::string body, unsigned status) {
             BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: File uploaded: HTTP %2%: %3%") % name % status % body;
         })
@@ -476,6 +476,7 @@ bool OctoPrint::upload_inner_with_host(PrintHostUpload upload_data, ProgressFn p
     if (!plateindex.empty())
         http.form_add("plateindex", plateindex);
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
+        .monitor_upload(name, UploadStallTimeout)
         .on_complete([&](std::string body, unsigned status) {
             BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: File uploaded: HTTP %2%: %3%") % name % status % body;
         })
@@ -1044,6 +1045,7 @@ bool PrusaLink::put_inner(PrintHostUpload upload_data, std::string url, const st
     http.set_put_body(upload_data.source_path)
         .header("Content-Type", "text/x.gcode")
         .header("Overwrite", "?1")
+        .monitor_upload(name, UploadStallTimeout)
         .on_complete([&](std::string body, unsigned status) {
             wxString widebody = wxString::FromUTF8(body);
             BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: File uploaded: HTTP %2%: %3%") % name % status % widebody;
@@ -1090,6 +1092,7 @@ bool PrusaLink::post_inner(PrintHostUpload upload_data, std::string url, const s
     set_http_post_header_args(http, upload_data.post_action);
     http.form_add("path", upload_parent_path.string())      // XXX: slashes on windows ???
         .form_add_file("file", upload_data.source_path.string(), upload_filename.string())
+        .monitor_upload(name, UploadStallTimeout)
         .on_complete([&](std::string body, unsigned status) {
             if (m_show_after_message) {
                 // PrusaConnect message
