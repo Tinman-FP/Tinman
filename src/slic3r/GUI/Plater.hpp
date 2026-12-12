@@ -388,6 +388,8 @@ public:
     int new_project(bool skip_confirm = false, bool silent = false, const wxString& project_name = wxString(), bool reload_presets = true);
     // BBS: save & backup
     void load_project(wxString const & filename = "", wxString const & originfile = "-");
+    // Lists the backups declined at start-up and restores the chosen one as an unsaved project.
+    void restore_project_backup();
     // `path` saves there without asking.
     int save_project(bool saveAs = false, const wxString& path = wxString());
     //BBS download project by project id

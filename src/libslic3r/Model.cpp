@@ -13,6 +13,7 @@
 #include "BoundingBox.hpp"
 #include "Point.hpp"
 #include "Utils.hpp"
+#include "ProjectBackups.hpp"
 #include "Polygon.hpp"
 #include "SLA/SupportPoint.hpp"
 #include "TextureDisplacement.hpp"
@@ -1106,17 +1107,8 @@ std::string Model::get_backup_path()
 {
     if (backup_path.empty())
     {
-        auto pid = get_current_pid();
-        boost::filesystem::path parent_path(temporary_dir());
-        std::time_t t = std::time(0);
-        std::tm* now_time = std::localtime(&t);
-        std::stringstream buf;
-        buf << "/orcaslicer_model/";
-        buf << std::put_time(now_time, "%a_%b_%d/%H_%M_%S#");
-        buf << pid << "#";
-        buf << this->id().id;
-
-        backup_path = parent_path.string() + buf.str();
+        // In the data directory for the GUI, in the system temporary folder for the CLI.
+        backup_path = ProjectBackups::new_backup_dir(ProjectBackups::root(), std::time(nullptr), get_current_pid(), this->id().id).string();
         BOOST_LOG_TRIVIAL(info) << boost::format("model %1%, id %2%, backup_path empty, set to %3%")%this%this->id().id%backup_path;
         boost::filesystem::path temp_path(backup_path);
         if (boost::filesystem::exists(temp_path))

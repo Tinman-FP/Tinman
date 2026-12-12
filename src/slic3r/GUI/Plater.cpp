@@ -137,6 +137,7 @@
 #include <wx/stattext.h>
 #include <wx/button.h>
 #include <wx/choice.h>
+#include <wx/choicdlg.h>
 #include <wx/bmpcbox.h>
 #include <wx/display.h>
 #include <wx/statbox.h>
@@ -178,6 +179,7 @@
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ProjectBackups.hpp"
 #include "libslic3r/SLA/SupportPoint.hpp"
 #include "libslic3r/SLA/ReprojectPointsOnMesh.hpp"
 #include "libslic3r/Polygon.hpp"
@@ -405,6 +407,14 @@ static void set_config_values(DynamicPrintConfig *config, const std::string &key
         BOOST_LOG_TRIVIAL(info) << "set_config_values: the key" << key << "is empty.";
     }
 }
+
+// How the restore question and File > Restore Project Backup name a backup.
+static wxString backup_project_name(const ProjectBackups::Backup &backup)
+{
+    return backup.project_name.empty() ? _L("Untitled") : from_u8(backup.project_name);
+}
+
+static wxString backup_time(const ProjectBackups::Backup &backup) { return wxDateTime(backup.time).Format("%x %X"); }
 
 // Orca: a calibration print sets pressure advance explicitly to 0 on each extruder variant that
 // has it disabled, so the value stored in the printer does not skew the result. Variants with
@@ -9307,24 +9317,35 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
     if (wxGetApp().is_editor()) {
         auto last_backup = wxGetApp().app_config->get_last_backup_dir();
         this->q->Bind(EVT_RESTORE_PROJECT, [this, last = last_backup](wxCommandEvent& e) {
-            std::string last_backup = last;
-            std::string originfile;
-            if (Slic3r::has_restore_data(last_backup, originfile)) {
-                auto result = MessageDialog(this->q, _L("Previously unsaved items have been detected. Do you want to restore them\?"), wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Restore"), wxYES_NO | wxYES_DEFAULT | wxCENTRE).ShowModal();
+            namespace pb = ProjectBackups;
+            const fs::path root = pb::root();
+            // A backup that an older build left in the system temp folder is offered once, from a copy.
+            std::string last_backup = last, originfile;
+            if (pb::should_import_legacy(last, root, Slic3r::has_restore_data(last_backup, originfile))) {
+                const fs::path copy = pb::import_legacy(last, root, std::time(nullptr));
+                if (!copy.empty())
+                    wxGetApp().app_config->update_last_backup_dir(copy.string());
+            }
+            pb::remove_spent(root);
+
+            // Newest first. Backups of a running Tinman are never offered; No keeps the backup in discarded/.
+            for (const pb::Backup& backup : pb::find_restorable(root)) {
+                const wxString message = _L("Previously unsaved items have been detected. Do you want to restore them\?") + "\n\n" +
+                    wxString::Format(_L("Project: %s\nLast backed up: %s"), backup_project_name(backup), backup_time(backup)) + "\n\n" +
+                    wxString::Format(_L("If you choose No, the backup is kept among the last %d you declined, and File > Restore Project Backup can still open it."),
+                                     int(pb::KEEP_DISCARDED));
+                const int result = MessageDialog(this->q, message, wxString(SLIC3R_APP_FULL_NAME) + " - " + _L("Restore"), wxYES_NO | wxYES_DEFAULT | wxCENTRE).ShowModal();
+                // Another Tinman may have taken it while the question was open.
+                if (pb::state(backup.dir) != pb::State::Restorable)
+                    continue;
                 if (result == wxID_YES) {
-                    this->q->load_project(from_path(last_backup), from_path(originfile));
+                    this->q->load_project(from_path(backup.file()), from_path(backup.origin));
                     Slic3r::backup_soon();
                     return;
                 }
+                pb::discard(backup, root);
             }
 
-            try {
-                if (originfile != "<lock>") // see bbs_3mf.cpp for lock detail
-                    boost::filesystem::remove_all(last);
-            }
-
-            catch (...) {}
-            
             if (this->q->get_project_filename().IsEmpty() && this->q->is_empty_project()) {
                 int skip_confirm = e.GetInt();
                 // Skips the preset reload; trigger_restore_project()'s callers load the presets first.
@@ -17466,6 +17487,34 @@ int Plater::new_project(bool skip_confirm, bool silent, const wxString& project_
     // clear_all() above also removed the missing-plugin notices; show them again for the current presets.
     refresh_missing_plugin_notifications();
     return wxID_YES;
+}
+
+void Plater::restore_project_backup()
+{
+    namespace pb = ProjectBackups;
+    const std::vector<pb::Backup> backups = pb::list_discarded(pb::root());
+    const wxString caption = _L("Restore Project Backup");
+    if (backups.empty()) {
+        MessageDialog(this, _L("There are no kept project backups."), caption, wxOK | wxICON_INFORMATION).ShowModal();
+        return;
+    }
+    wxArrayString choices;
+    for (const pb::Backup &backup : backups)
+        choices.Add(backup_project_name(backup) + "  (" + backup_time(backup) + ")");
+    wxSingleChoiceDialog dialog(this, _L("Choose a backup to restore. It opens as an unsaved project."), caption, choices);
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+    const pb::Backup &chosen = backups[dialog.GetSelection()];
+    const fs::path    dir    = pb::reclaim(chosen, pb::root(), std::time(nullptr), get_current_pid());
+    if (dir.empty()) {
+        show_error(this, _L("The backup could not be restored."));
+        return;
+    }
+    load_project(from_path(dir / ".3mf"), from_path(chosen.origin));
+    if (fs::path(model().get_backup_path()) == dir)
+        Slic3r::backup_soon();
+    else // Not restored (cancelled or failed): keep it with the others.
+        pb::discard(pb::read_backup(dir), pb::root());
 }
 
 LoadType determine_load_type(std::string filename, std::string override_setting = "");
