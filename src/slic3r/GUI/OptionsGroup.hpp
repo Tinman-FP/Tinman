@@ -178,6 +178,14 @@ public:
 
     std::function<void(const t_config_option_key& opt_key)> edit_custom_gcode { nullptr };
 
+    // Starred settings, set by the settings tabs that have them: whether a line can be starred (-1: no,
+    // 0: not starred, 1: starred), and starring or unstarring it. The line draws its star at the left.
+    std::function<int(const Line& line)>  line_star_state { nullptr };
+    std::function<void(const Line& line)> toggle_line_star { nullptr };
+    // False for a group that repeats lines shown on other pages (the Starred page): the Speed Dial
+    // index keeps pointing at each option's own page.
+    bool            in_settings_index { true };
+
     wxFont			sidetext_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
     wxFont			label_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
 	int				sidetext_width{ -1 };
@@ -343,6 +351,10 @@ public:
 		Option option = get_option(title, idx);
 		append_single_option_line(option, path);
 	}
+
+	// Appends a copy of a line of `source`, editing the same options of the same config at the same
+	// indices. Used by the Starred page.
+	void		append_line_copy(const ConfigOptionsGroup& source, const Line& line);
 
 	void		on_change_OG(const t_config_option_key& opt_id, const boost::any& value) override;
 	void		back_to_initial_value(const std::string& opt_key) override;

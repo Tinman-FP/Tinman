@@ -263,7 +263,7 @@ void OptionsGroup::append_line(const Line& line)
 
     // Feed the searcher the row's wiki path (Line::label_path, for the Speed Dial's "open wiki"
     // affordance) and the label the row actually draws, so a setting action is named like the page.
-    if (m_use_custom_ctrl) {
+    if (m_use_custom_ctrl && in_settings_index) {
         Search::SettingsIndex& index = wxGetApp().sidebar().settings_index();
         const Preset::Type      type  = static_cast<Preset::Type>(config_type());
         const bool              multi = line.get_options().size() > 1;
@@ -690,6 +690,14 @@ Option ConfigOptionsGroup::get_option(const std::string& opt_key, int opt_index 
         wxGetApp().sidebar().settings_index().add_key(opt_id, static_cast<Preset::Type>(this->config_type()), title, this->config_category(), this->icon);
 
     return Option(*m_config->def()->get(opt_key), opt_id);
+}
+
+void ConfigOptionsGroup::append_line_copy(const ConfigOptionsGroup& source, const Line& line)
+{
+    for (const Option& opt : line.get_options())
+        if (auto it = source.m_opt_map.find(opt.opt_id); it != source.m_opt_map.end())
+            m_opt_map.insert(*it);
+    append_line(line);
 }
 
 void ConfigOptionsGroup::on_change_OG(const t_config_option_key& opt_id, const boost::any& value)

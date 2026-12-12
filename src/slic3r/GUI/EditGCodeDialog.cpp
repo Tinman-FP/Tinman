@@ -297,6 +297,8 @@ wxDataViewItem EditGCodeDialog::add_presets_placeholders()
     auto init_from_tab = [this, full_config](wxDataViewItem parent, Tab* tab, const std::set<std::string>& preset_keys){
         std::set extra_keys(preset_keys);
         for (const auto& page : tab->m_pages) {
+            if (tab->is_starred_page(page.get())) // copies of lines of the other pages
+                continue;
             // ORCA: Pull icons from tabs for subgroups, icons are hidden on tabs
             std::string icon_name = "empty"; // use empty icon if not defined
             for (const auto& icons_list : tab->m_icon_index) {

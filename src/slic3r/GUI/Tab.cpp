@@ -11,6 +11,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
+#include "libslic3r/StarredSettings.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 
 #include "Search.hpp"
@@ -683,6 +684,7 @@ void Tab::create_preset_tab()
 
     // Initialize the DynamicPrintConfig by default keys/values.
     build();
+    update_starred_page();
 
     // ys_FIXME: Following should not be needed, the function will be called later
     // (update_mode->update_visibility->rebuild_page_tree). This does not work, during the
@@ -1550,6 +1552,8 @@ void Tab::on_roll_back_value(const bool to_sys /*= true*/)
     // BBS: restore all preset
     for (auto page : m_pages)
     for (auto group : page->m_optgroups) {
+        if (is_starred_page(page.get()))
+            break; // its lines are copies of lines of the other pages, reloaded below
         if (group->title == "Capabilities") {
             if ((m_options_list["extruders_count"] & os) == 0)
                 to_sys ? group->back_to_sys_value("extruders_count") : group->back_to_initial_value("extruders_count");
@@ -1580,6 +1584,8 @@ void Tab::on_roll_back_value(const bool to_sys /*= true*/)
 
     // BBS: restore all pages in preset
     m_presets->discard_current_changes();
+    if (is_starred_page(m_active_page))
+        m_active_page->reload_config();
 
     m_postpone_update_ui = false;
 
@@ -2039,6 +2045,173 @@ Tab::SettingRowState Tab::setting_row_state(const std::string &opt_id) const
     }
     // Never registered on a page -> visible, but with no row label to contribute.
     return {!found, wxString(), wxString(), false};
+}
+
+bool Tab::supports_starred() const
+{
+    return m_type == Preset::TYPE_PRINT || m_type == Preset::TYPE_FILAMENT || m_type == Preset::TYPE_PRINTER;
+}
+
+// A line of plain option fields of the edited config can be starred. Lines with widgets of their own (bed
+// shape, compatible printers, the filament override check boxes) and full width text boxes stay on their pages.
+std::string Tab::starrable_line_key(const Line& line) const
+{
+    if (line.is_separator() || line.widget || line.near_label_widget || !line.get_extra_widgets().empty() || line.get_options().empty())
+        return {};
+    for (const Option& opt : line.get_options())
+        if (opt.opt.full_width || opt.opt.gui_type == ConfigOptionDef::GUIType::legend || !m_config->has(opt.opt_id.substr(0, opt.opt_id.find('#'))))
+            return {};
+    const std::string& opt_id = line.get_options().front().opt_id;
+    return opt_id.substr(0, opt_id.find('#'));
+}
+
+int Tab::line_star_state(const Line& line) const
+{
+    const std::string key = starrable_line_key(line);
+    return key.empty() ? -1 : StarredSettings::contains(m_starred_keys, key) ? 1 : 0;
+}
+
+void Tab::toggle_line_star(const Line& line)
+{
+    const std::string key = starrable_line_key(line);
+    if (key.empty())
+        return;
+    StarredSettings::toggle(m_starred_keys, key);
+    StarredSettings::save(*wxGetApp().app_config, Preset::get_type_string(m_type), m_starred_keys);
+    // The click comes from a line of the active page, which may be the Starred page this rebuilds.
+    wxGetApp().CallAfter([this] {
+        if (!wxGetApp().checked_tab(this))
+            return;
+        update_starred_page();
+        update_visibility(); // shows or hides the Starred page's tab
+        update_changed_tree_ui();
+        if (m_active_page)
+            m_active_page->refresh();
+    });
+}
+
+void Tab::update_starred_page(bool in_value_change)
+{
+    if (!supports_starred())
+        return;
+    m_starred_keys = StarredSettings::load(*wxGetApp().app_config, Preset::get_type_string(m_type));
+
+    struct Candidate
+    {
+        PageShp               page;
+        ConfigOptionsGroupShp group;
+        const Line*           line;
+    };
+    std::vector<Candidate>   candidates; // the lines that can be starred, in page order
+    std::vector<std::string> keys;
+    for (const PageShp& page : m_pages) {
+        if (is_starred_page(page.get()))
+            continue;
+        for (const ConfigOptionsGroupShp& group : page->m_optgroups)
+            for (const Line& line : group->get_lines())
+                if (std::string key = starrable_line_key(line); !key.empty()) {
+                    candidates.push_back({page, group, &line});
+                    keys.push_back(std::move(key));
+                }
+    }
+    const std::vector<size_t> shown = StarredSettings::select(m_starred_keys, keys);
+    std::vector<const Line*>  lines;
+    for (size_t i : shown)
+        lines.push_back(candidates[i].line);
+
+    bool rebuild = !m_starred_page || lines != m_starred_lines ||
+                   std::any_of(m_starred_sources.begin(), m_starred_sources.end(), [](const auto& s) { return s.second.group.expired(); });
+    // Only the active page has controls. The Starred page's go with its groups.
+    bool built = rebuild && m_starred_page &&
+                 std::any_of(m_starred_page->m_optgroups.begin(), m_starred_page->m_optgroups.end(),
+                             [](const ConfigOptionsGroupShp& group) { return group->is_activated(); });
+    if (built && in_value_change) {
+        // One of its controls may be handling the change: rebuild it after that. Until then its lines
+        // still edit their options.
+        wxGetApp().CallAfter([this] {
+            if (wxGetApp().checked_tab(this)) {
+                update_starred_page();
+                update_visibility();
+            }
+        });
+        rebuild = built = false;
+    }
+    if (built) {
+        m_page_view->Freeze();
+        clear_pages();
+    }
+    if (rebuild) {
+        if (!m_starred_page)
+            m_starred_page = add_options_page(L("Starred"), "", true); // added to m_pages below
+        m_starred_page->m_optgroups.clear();
+        m_starred_sources.clear();
+        m_starred_lines = lines;
+        // A group for each page the lines come from, named after the page.
+        ConfigOptionsGroupShp group;
+        for (size_t i : shown) {
+            const Candidate& c = candidates[i];
+            if (!group || group->title != c.page->title()) {
+                group                    = m_starred_page->new_optgroup(c.page->title(), L"score_star_light");
+                group->in_settings_index = false;
+                // A change runs the change handler of the option's own group, which may check the value.
+                group->m_on_change = [this](const t_config_option_key& opt_id, const boost::any& value) {
+                    auto it = m_starred_sources.find(opt_id);
+                    if (auto source = it == m_starred_sources.end() ? nullptr : it->second.group.lock(); source && source->m_on_change)
+                        source->m_on_change(opt_id, value);
+                    else {
+                        update_dirty();
+                        on_value_change(opt_id, value);
+                    }
+                };
+            }
+            group->append_line_copy(*c.group, *c.line);
+            for (const Option& opt : c.line->get_options())
+                m_starred_sources[opt.opt_id] = {c.page, c.group};
+        }
+    }
+
+    m_pages.erase(std::remove(m_pages.begin(), m_pages.end(), m_starred_page), m_pages.end());
+    if (!m_starred_page->m_optgroups.empty())
+        m_pages.insert(m_pages.begin(), m_starred_page);
+    sync_starred_page();
+
+    if (is_starred_page(m_active_page) && m_starred_page->m_optgroups.empty())
+        m_active_page = nullptr; // rebuild_page_tree() selects another page
+    if (built) {
+        if (m_active_page)
+            activate_selected_page([] {});
+        m_parent->Layout();
+        m_page_view->Thaw();
+    }
+}
+
+void Tab::sync_starred_page()
+{
+    if (!m_starred_page)
+        return;
+    m_starred_page->m_opt_id_map.clear();
+    for (const ConfigOptionsGroupShp& group : m_starred_page->m_optgroups) {
+        group->draw_multi_extruder = false;
+        for (const auto& [opt_id, key_index] : group->opt_map()) {
+            auto it     = m_starred_sources.find(opt_id);
+            auto page   = it == m_starred_sources.end() ? nullptr : it->second.page.lock();
+            auto source = it == m_starred_sources.end() ? nullptr : it->second.group.lock();
+            if (!page || !source)
+                continue;
+            if (auto src = source->opt_map().find(opt_id); src != source->opt_map().end())
+                const_cast<int&>(key_index.second) = src->second.second;
+            for (const auto& [config_id, field_id] : page->m_opt_id_map)
+                if (field_id == opt_id)
+                    m_starred_page->m_opt_id_map.emplace(config_id, field_id);
+            group->draw_multi_extruder |= source->draw_multi_extruder;
+        }
+    }
+}
+
+bool Tab::active_page_shows(const wxString& title) const
+{
+    return m_active_page != nullptr &&
+           (m_active_page->title() == title || (is_starred_page(m_active_page) && m_active_page->get_optgroup(title) != nullptr));
 }
 
 // To be called by custom widgets, load a value into a config,
@@ -2755,6 +2928,8 @@ void Tab::activate_option(const std::string& opt_key, const wxString& category)
         if (page_title.empty()) {
             bool has = false;
             for (auto &g : m_pages[cur_item]->m_optgroups) {
+                if (is_starred_page(m_pages[cur_item].get()))
+                    break; // go to the option's own page
                 for (auto &l : g->get_lines()) {
                     for (auto &o : l.get_options()) { if (o.opt.opt_key == opt_key) { has = true; break; } }
                     if (has) break;
@@ -5472,7 +5647,7 @@ void TabFilament::toggle_options()
 
     auto printer_cfg = m_preset_bundle->printers.get_edited_preset().config;
 
-    if (m_active_page->title() == L("Cooling")) {
+    if (active_page_shows(L("Cooling"))) {
         bool has_enable_overhang_bridge_fan = m_config->opt_bool("enable_overhang_bridge_fan", 0);
         for (auto el : {"overhang_fan_speed", "overhang_fan_threshold", "internal_bridge_fan_speed"}) // ORCA: Add support for separate internal bridge fan speed control
             toggle_option(el, has_enable_overhang_bridge_fan, -1, _L("Enable cooling for overhangs and bridges to edit this setting."));
@@ -5523,7 +5698,7 @@ void TabFilament::toggle_options()
                 _L("Activate air filtration and enable it on completion to edit the exhaust fan speed."));
         }
     }
-    if (m_active_page->title() == L("Filament"))
+    if (active_page_shows(L("Filament")))
     {
         bool pa = m_config->opt_bool("enable_pressure_advance", variant_index);
         const wxString pressure_advance_reason = _L("Enable pressure advance to use this setting.");
@@ -5580,7 +5755,7 @@ void TabFilament::toggle_options()
     if (m_active_page->title() == L("Setting Overrides"))
         update_filament_overrides_page(&printer_cfg);
 
-    if (m_active_page->title() == L("Multimaterial")) {
+    if (active_page_shows(L("Multimaterial"))) {
         // Orca: hide specific settings for BBL printers
         const wxString bambu_printer_reason = _L("This setting is unavailable for Bambu Lab printers.");
         toggle_option("filament_minimal_purge_on_wipe_tower", !is_BBL_printer, 256 + variant_index, bambu_printer_reason);
@@ -6350,6 +6525,8 @@ static void imex_grid_shape(const DynamicPrintConfig* cfg, int& n_cols, int& n_r
 void TabPrinter::build_unregular_pages(bool from_initial_build/* = false*/)
 {
     size_t		n_before_extruders = 2;			//	Count of pages before Extruder pages
+    if (!m_pages.empty() && is_starred_page(m_pages.front().get()))
+        ++n_before_extruders;
     auto        flavor = m_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor")->value;
     bool		is_marlin_flavor = (flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware || flavor == gcfKlipper || flavor == gcfRepRapFirmware || flavor == gcfRepetier);
 
@@ -6404,8 +6581,8 @@ if (is_marlin_flavor)
             // Thus, there should be boost::any_cast<int> !
             // Otherwise, boost::any_cast<size_t> causes an "unhandled unknown exception"
             const auto v = optgroup_sh->get_value("extruders_count");
-            if (v.empty()) return;
-            size_t extruders_count = size_t(boost::any_cast<int>(v));
+            // No field when single_extruder_multi_material was changed on the Starred page.
+            size_t extruders_count = v.empty() ? m_extruders_count : size_t(boost::any_cast<int>(v));
             wxTheApp->CallAfter([this, opt_key, value, extruders_count]() {
                 if (opt_key == "extruders_count" || opt_key == "single_extruder_multi_material") {
                     const size_t old_extruders_count = m_extruders_count;
@@ -6780,6 +6957,9 @@ if (is_marlin_flavor)
     if (from_initial_build && m_printer_technology == ptSLA)
         return; // next part of code is no needed to execute at this moment
 
+    // Pages may have come or gone. The initial build is followed by create_preset_tab()'s update.
+    if (!from_initial_build)
+        update_starred_page(true);
     rebuild_page_tree();
 
     // Reload preset pages with current configuration values
@@ -6895,6 +7075,8 @@ void TabPrinter::update_pages()
 
     //clear all active pages before switching
     clear_pages();
+    // Keep the Starred page out of the stored pages of either technology; update_starred_page() adds it back.
+    m_pages.erase(std::remove(m_pages.begin(), m_pages.end(), m_starred_page), m_pages.end());
 
     // set m_pages to m_pages_(technology before changing)
     m_printer_technology == ptFFF ? m_pages.swap(m_pages_fff) : m_pages.swap(m_pages_sla);
@@ -6921,6 +7103,7 @@ void TabPrinter::update_pages()
     else
         m_pages_sla.empty() ? build_sla() : m_pages.swap(m_pages_sla);
 
+    update_starred_page();
     rebuild_page_tree();
 }
 
@@ -7091,7 +7274,7 @@ void TabPrinter::toggle_options()
     //if (m_active_page->title() == "Custom G-code") {
     //    toggle_option("change_filament_gcode", have_multiple_extruders);
     //}
-    if (m_active_page->title() == L("Basic information")) {
+    if (active_page_shows(L("Basic information"))) {
         const auto &printer_cfg = m_preset_bundle->printers.get_edited_preset().config;
 
         // SoftFever: hide BBL specific settings
@@ -7169,14 +7352,14 @@ void TabPrinter::toggle_options()
     }
 
 
-    if (m_active_page->title() == L("Machine G-code")) {
+    if (active_page_shows(L("Machine G-code"))) {
         PresetBundle *preset_bundle = wxGetApp().preset_bundle;
         std::string   printer_type  = preset_bundle->printers.get_edited_preset().get_printer_type(preset_bundle);
         toggle_line("wrapping_detection_gcode", DevPrinterConfigUtil::support_wrapping_detection(printer_type), -1,
             _L("The selected printer does not support wrapping detection."));
     }
 
-    if (m_active_page->title() == L("Multimaterial")) {
+    if (active_page_shows(L("Multimaterial"))) {
         // Orca-Belt: belt printers use the belt purge tower instead of the classic
         // wipe tower — show its enable only on belt printers, and hide the classic
         // wipe-tower fields there (the classic tower's G-code bypasses the belt transform).
@@ -7271,7 +7454,7 @@ void TabPrinter::toggle_options()
         toggle_option("tool_change_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
         toggle_option("wait_for_temp_on_wipe_tower", !bSEMM && supports_wipe_tower_2 && extruders_count > 1, -1, tool_change_tower_reason);
     }
-    if (m_active_page->title() == L("Extruder") && m_extruders_count > 0)
+    if (active_page_shows(L("Extruder")) && m_extruders_count > 0)
     {
         // Orca: the single Extruder page edits the extruder selected on the variant switch; its
         // controls carry field index 0 (i), the values are read for `extruder`.
@@ -7378,7 +7561,7 @@ void TabPrinter::toggle_options()
             _L("Select a Z hop type other than Normal to edit travel slope."));
     }
 
-    if (m_active_page->title() == L("Motion ability")) {
+    if (active_page_shows(L("Motion ability"))) {
         auto gcf = m_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor")->value;
         update_input_shaper_menu(gcf);
 
@@ -9721,7 +9904,9 @@ void Tab::update_variant_sizer_visibility()
     const bool show = variant_switch_active() && m_active_page && !m_active_page->m_opt_id_map.empty();
     m_main_sizer->Show(m_variant_sizer, show);
     if (m_extruder_sync) {
-        m_extruder_sync->Show(show);
+        // sync_excluder() copies the active page's options by that page's rules, which the Starred page's
+        // mix of pages doesn't have.
+        m_extruder_sync->Show(show && !is_starred_page(m_active_page));
         m_extruder_sync->Enable(extruder_sync_enabled());
     }
     GetParent()->Layout();
@@ -9743,7 +9928,7 @@ void Tab::switch_excluder(int extruder_id, bool reload)
         m_extruder_sync->Enable(extruder_sync_enabled());
     if (m_extruder_switch) {
         int current_extruder = get_current_active_extruder();
-        m_extruder_sync->Show();
+        m_extruder_sync->Show(!is_starred_page(m_active_page)); // see update_variant_sizer_visibility()
         if (m_type != Preset::TYPE_PRINTER) {
             if (extruder_id == -1)
                 extruder_id = current_extruder;
@@ -9819,6 +10004,7 @@ void Tab::switch_excluder(int extruder_id, bool reload)
             }
         }
     }
+    sync_starred_page();
     if (reload) {
         reload_config();
         update_changed_ui();
@@ -10275,6 +10461,11 @@ ConfigOptionsGroupShp Page::new_optgroup(const wxString &title, const wxString &
 
         ctrl->SetBitmap(reinterpret_cast<ScalableBitmap*>(ctrl->GetClientData())->bmp());
     };
+
+    if (static_cast<Tab*>(tab)->supports_starred()) {
+        optgroup->line_star_state  = [tab](const Line& line) { return static_cast<Tab*>(tab)->line_star_state(line); };
+        optgroup->toggle_line_star = [tab](const Line& line) { static_cast<Tab*>(tab)->toggle_line_star(line); };
+    }
 
     m_optgroups.push_back(optgroup);
 

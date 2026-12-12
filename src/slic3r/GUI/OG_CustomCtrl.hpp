@@ -56,6 +56,8 @@ class OG_CustomCtrl :public wxPanel
     wxSize  m_bmp_blinking_sz;
 
     ScalableBitmap m_bmp_multi_extruder; // ORCA multi extruder icon drawn on left margin for variant options
+    ScalableBitmap m_bmp_star;           // starred line, drawn on the left margin
+    ScalableBitmap m_bmp_star_outline;   // line under the mouse that can be starred
 
     int     m_max_win_width{0};
 
@@ -69,6 +71,7 @@ class OG_CustomCtrl :public wxPanel
         bool draw_mode_bitmap       { true };
         bool is_visible             { true };
         bool is_focused             { false };
+        bool is_hovered             { false }; // the mouse is over the line
 
         CtrlLine(   wxCoord         height,
                     OG_CustomCtrl*  ctrl,
@@ -91,11 +94,14 @@ class OG_CustomCtrl :public wxPanel
         wxCoord draw_edit_bmp(wxDC& dc, wxPoint pos, const wxBitmap& bmp_edit);
         bool    launch_browser() const;
         bool    is_separator() const { return og_line.is_separator(); }
+        // OptionsGroup::line_star_state() of the line: -1 when it can't be starred.
+        int     star_state() const;
 
         std::vector<wxRect> rects_undo_icon;
         std::vector<wxRect> rects_undo_to_sys_icon;
         std::vector<wxRect> rects_edit_icon;
         wxRect              rect_label;
+        wxRect              rect_star; // empty while no star is drawn
     };
 
     std::vector<CtrlLine> ctrl_lines;
