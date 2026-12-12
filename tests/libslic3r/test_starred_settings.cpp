@@ -3,6 +3,10 @@
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/StarredSettings.hpp"
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 using namespace Slic3r;
 
 using Keys = std::vector<std::string>;

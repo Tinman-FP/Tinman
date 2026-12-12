@@ -3,7 +3,11 @@
 #include "AppConfig.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Slic3r { namespace StarredSettings {
 
