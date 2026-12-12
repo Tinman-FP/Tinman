@@ -4,6 +4,7 @@
 ///|/
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -219,6 +220,78 @@ Slic3r::PrintEstimatedStatistics::ETimeMode convert(const ETimeMode& mode)
     case ETimeMode::Stealth: { return Slic3r::PrintEstimatedStatistics::ETimeMode::Stealth; }
     default:                 { return Slic3r::PrintEstimatedStatistics::ETimeMode::Count; }
     }
+}
+
+// Tinman: the names stored in the application config, in enum order. Never rename one: a saved
+// choice would be lost. A new enum value needs a name of its own here, or the build fails.
+static const char* const EXTRUSION_ROLE_CONFIG_NAMES[] = {
+    "None", "Perimeter", "ExternalPerimeter", "OverhangPerimeter", "InternalInfill", "SolidInfill",
+    "TopSolidInfill", "Ironing", "BridgeInfill", "GapFill", "Skirt", "SupportMaterial",
+    "SupportMaterialInterface", "WipeTower", "Custom", "BottomSurface", "InternalBridgeInfill", "Brim",
+    "SupportTransition", "Mixed", "ContinuousFiber"
+};
+static_assert(std::size(EXTRUSION_ROLE_CONFIG_NAMES) == GCODE_EXTRUSION_ROLES_COUNT, "Name every EGCodeExtrusionRole");
+
+static const char* const OPTION_CONFIG_NAMES[] = {
+    "Travels", "Wipes", "Retractions", "Unretractions", "Seams", "ToolChanges", "ColorChanges",
+    "PausePrints", "CustomGCodes",
+#if VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+    "CenterOfGravity", "ToolMarker",
+#endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
+};
+static_assert(std::size(OPTION_CONFIG_NAMES) == OPTION_TYPES_COUNT, "Name every EOptionType");
+
+template<size_t N>
+static std::string visibility_to_config(const char* const (&names)[N], const std::array<bool, N>& visibility)
+{
+    std::string ret;
+    for (size_t i = 0; i < N; ++i) {
+        if (i > 0)
+            ret += ';';
+        ret += names[i];
+        ret += visibility[i] ? "=1" : "=0";
+    }
+    return ret;
+}
+
+template<size_t N>
+static void visibility_from_config(const char* const (&names)[N], const std::string& value, std::array<bool, N>& visibility)
+{
+    size_t begin = 0;
+    while (begin <= value.size()) {
+        const size_t end = std::min(value.find(';', begin), value.size());
+        const std::string entry = value.substr(begin, end - begin);
+        begin = end + 1;
+        const size_t eq = entry.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string flag = entry.substr(eq + 1);
+        if (flag != "0" && flag != "1")
+            continue;
+        const auto it = std::find(std::begin(names), std::end(names), entry.substr(0, eq));
+        if (it != std::end(names))
+            visibility[std::distance(std::begin(names), it)] = flag == "1";
+    }
+}
+
+std::string extrusion_roles_visibility_to_config(const ExtrusionRolesVisibility& visibility)
+{
+    return visibility_to_config(EXTRUSION_ROLE_CONFIG_NAMES, visibility);
+}
+
+void extrusion_roles_visibility_from_config(const std::string& value, ExtrusionRolesVisibility& visibility)
+{
+    visibility_from_config(EXTRUSION_ROLE_CONFIG_NAMES, value, visibility);
+}
+
+std::string options_visibility_to_config(const OptionsVisibility& visibility)
+{
+    return visibility_to_config(OPTION_CONFIG_NAMES, visibility);
+}
+
+void options_visibility_from_config(const std::string& value, OptionsVisibility& visibility)
+{
+    visibility_from_config(OPTION_CONFIG_NAMES, value, visibility);
 }
 
 // libvgcode finds where a path starts from a phantom vertex placed at the previous move's

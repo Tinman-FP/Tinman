@@ -10,6 +10,7 @@
 #include <../../src/libvgcode/include/GCodeInputData.hpp>
 #include <../../src/libvgcode/include/ColorRange.hpp>
 #include <stddef.h>
+#include <array>
 #include <string>
 #include <vector>
 #include <cstddef>
@@ -70,6 +71,17 @@ extern ETimeMode convert(const Slic3r::PrintEstimatedStatistics::ETimeMode& mode
 
 // mapping from libvgcode::ETimeMode to Slic3r::PrintEstimatedStatistics::ETimeMode
 extern Slic3r::PrintEstimatedStatistics::ETimeMode convert(const ETimeMode& mode);
+
+// Tinman: the visibility of the preview's feature types and options as stored in the application config,
+// "Perimeter=1;InternalInfill=0;...", keyed by stable names rather than by position. Reading a value back
+// changes only the entries it names, so one missing from it (a feature type added in a later version, say)
+// keeps the visibility it had, and an unknown name or a malformed entry is skipped.
+using ExtrusionRolesVisibility = std::array<bool, GCODE_EXTRUSION_ROLES_COUNT>;
+using OptionsVisibility        = std::array<bool, OPTION_TYPES_COUNT>;
+extern std::string extrusion_roles_visibility_to_config(const ExtrusionRolesVisibility& visibility);
+extern void        extrusion_roles_visibility_from_config(const std::string& value, ExtrusionRolesVisibility& visibility);
+extern std::string options_visibility_to_config(const OptionsVisibility& visibility);
+extern void        options_visibility_from_config(const std::string& value, OptionsVisibility& visibility);
 
 // mapping from Slic3r::GCodeProcessorResult to libvgcode::GCodeInputData
 extern GCodeInputData convert(const Slic3r::GCodeProcessorResult& result, const std::vector<std::string>& str_tool_colors,

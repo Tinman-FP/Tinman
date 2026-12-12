@@ -1771,6 +1771,7 @@ void GCodeViewer::init(ConfigOptionMode mode, PresetBundle* preset_bundle)
     // Default view type at first slice.
     // May be overridden in load() once we know how many tools are actually used in the G-code.
     m_nozzle_nums = preset_bundle ? preset_bundle->get_printer_extruder_count() : 1;
+    load_visibility_from_config();
     apply_default_view_type();
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": finished");
@@ -1862,6 +1863,67 @@ void GCodeViewer::apply_default_view_type(bool continuous_fiber_preview)
 
     m_applied_default_view_type_key = key;
     select_view_type(type);
+}
+
+static libvgcode::ExtrusionRolesVisibility extrusion_roles_visibility(const libvgcode::Viewer& viewer)
+{
+    libvgcode::ExtrusionRolesVisibility ret;
+    for (size_t i = 0; i < ret.size(); ++i)
+        ret[i] = viewer.is_extrusion_role_visible(libvgcode::EGCodeExtrusionRole(i));
+    return ret;
+}
+
+static libvgcode::OptionsVisibility options_visibility(const libvgcode::Viewer& viewer)
+{
+    libvgcode::OptionsVisibility ret;
+    for (size_t i = 0; i < ret.size(); ++i)
+        ret[i] = viewer.is_option_visible(libvgcode::EOptionType(i));
+    return ret;
+}
+
+// Tinman: PrusaSlicer 3.0 keeps the option toggles too, one "show_*_in_preview" key each
+// (src/slic3r-shared/src/Slic3r/App/Preview/PreviewRenderModule.cpp); here the feature types join them,
+// one value each keyed by name, see extrusion_roles_visibility_to_config().
+void GCodeViewer::load_visibility_from_config()
+{
+    const AppConfig& config = *wxGetApp().app_config;
+
+    libvgcode::ExtrusionRolesVisibility roles = extrusion_roles_visibility(m_viewer);
+    libvgcode::extrusion_roles_visibility_from_config(config.get("preview_feature_type_visibility"), roles);
+    for (size_t i = 0; i < roles.size(); ++i)
+        if (roles[i] != m_viewer.is_extrusion_role_visible(libvgcode::EGCodeExtrusionRole(i)))
+            m_viewer.toggle_extrusion_role_visibility(libvgcode::EGCodeExtrusionRole(i));
+
+    libvgcode::OptionsVisibility options = options_visibility(m_viewer);
+    libvgcode::options_visibility_from_config(config.get("preview_option_visibility"), options);
+    for (size_t i = 0; i < options.size(); ++i)
+        if (options[i] != m_viewer.is_option_visible(libvgcode::EOptionType(i)))
+            m_viewer.toggle_option_visibility(libvgcode::EOptionType(i));
+}
+
+void GCodeViewer::save_visibility_to_config() const
+{
+    // what the config holds is not loaded yet, see init()
+    if (!m_gl_data_initialized)
+        return;
+
+    AppConfig& config = *wxGetApp().app_config;
+    config.set("preview_feature_type_visibility", libvgcode::extrusion_roles_visibility_to_config(extrusion_roles_visibility(m_viewer)));
+    config.set("preview_option_visibility", libvgcode::options_visibility_to_config(options_visibility(m_viewer)));
+}
+
+void GCodeViewer::toggle_option_visibility(libvgcode::EOptionType type)
+{
+    m_viewer.toggle_option_visibility(type);
+    save_visibility_to_config();
+    update_moves_slider();
+}
+
+void GCodeViewer::toggle_extrusion_role_visibility(libvgcode::EGCodeExtrusionRole role)
+{
+    m_viewer.toggle_extrusion_role_visibility(role);
+    save_visibility_to_config();
+    update_moves_slider();
 }
 
 void GCodeViewer::update_by_mode(ConfigOptionMode mode)
@@ -5455,8 +5517,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             if (full_layout && !count_text.empty())
                 columns_offsets.push_back({ count_text, distance_text.empty() ? offsets[3] : offsets[4] });
             append_item(EItemType::Rect, color, columns_offsets, true, offsets.back()/*ORCA checkbox_pos*/, visible, [this, type]() {
-                m_viewer.toggle_option_visibility(type);
-                update_moves_slider();
+                toggle_option_visibility(type);
                 });
         };
         const bool visible = m_viewer.is_option_visible(type);
@@ -5512,8 +5573,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             columns_offsets.push_back({used_filaments_weight[i], offsets[4]});
             append_item(EItemType::Rect, libvgcode::convert(m_viewer.get_extrusion_role_color(role)), columns_offsets,
                 true, offsets.back(), visible, [this, role]() {
-                    m_viewer.toggle_extrusion_role_visibility(role);
-                    update_moves_slider();
+                    toggle_extrusion_role_visibility(role);
                 });
         }
 
@@ -5531,8 +5591,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                 columns_offsets.push_back({ travel_distance, offsets[3] }); // Usage column
                 columns_offsets.push_back({ travel_moves, offsets[4] });    // Usage column
                 append_item(EItemType::Rect, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), columns_offsets, true, offsets.back()/*ORCA checkbox_pos*/, visible, [this, item]() {
-                        m_viewer.toggle_option_visibility(item);
-                        update_moves_slider();
+                        toggle_option_visibility(item);
                     });
             }
         }
@@ -5550,9 +5609,8 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const bool travel_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 3.0f));
         append_item(EItemType::None, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), { {_u8L("Travel"), offsets[0] }}, true, predictable_icon_pos/*ORCA checkbox_pos*/, travel_visible, [this]() {
-            m_viewer.toggle_option_visibility(libvgcode::EOptionType::Travels);
+            toggle_option_visibility(libvgcode::EOptionType::Travels);
             // refresh(*m_gcode_result, wxGetApp().plater()->get_extruder_colors_from_plater_config(m_gcode_result));
-            update_moves_slider();
             });
         ImGui::PopStyleVar(1);
         break;
@@ -5567,9 +5625,8 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const bool travel_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 3.0f));
         append_item(EItemType::None, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), { {_u8L("Travel"), offsets[0] }}, true, predictable_icon_pos/*ORCA checkbox_pos*/, travel_visible, [this]() {
-            m_viewer.toggle_option_visibility(libvgcode::EOptionType::Travels);
+            toggle_option_visibility(libvgcode::EOptionType::Travels);
             // refresh(*m_gcode_result, wxGetApp().plater()->get_extruder_colors_from_plater_config(m_gcode_result));
-            update_moves_slider();
             });
         ImGui::PopStyleVar(1);
         break;
@@ -5584,8 +5641,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const bool travel_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 3.0f));
         append_item(EItemType::None, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), { {_u8L("Travel"), offsets[0] }}, true, predictable_icon_pos/*ORCA checkbox_pos*/, travel_visible, [this]() {
-            m_viewer.toggle_option_visibility(libvgcode::EOptionType::Travels);
-            update_moves_slider();
+            toggle_option_visibility(libvgcode::EOptionType::Travels);
             });
         ImGui::PopStyleVar(1);
         break;
@@ -5600,8 +5656,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const bool travel_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 3.0f));
         append_item(EItemType::None, libvgcode::convert(m_viewer.get_option_color(libvgcode::EOptionType::Travels)), { {_u8L("Travel"), offsets[0] }}, true, predictable_icon_pos/*ORCA checkbox_pos*/, travel_visible, [this]() {
-            m_viewer.toggle_option_visibility(libvgcode::EOptionType::Travels);
-            update_moves_slider();
+            toggle_option_visibility(libvgcode::EOptionType::Travels);
             });
         ImGui::PopStyleVar(1);
         break;

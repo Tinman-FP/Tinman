@@ -512,13 +512,17 @@ public:
     static std::vector<std::pair<std::string, std::string>> default_view_type_choices();
     void reset_visible(libvgcode::EViewType type) {
         if (type == libvgcode::EViewType::FeatureType) {
+            bool changed = false;
             auto roles = m_viewer.get_extrusion_roles();
             for (size_t i = 0; i < roles.size(); ++i) {
                 auto role = roles[i];
                 if (!m_viewer.is_extrusion_role_visible(role)) {
                     m_viewer.toggle_extrusion_role_visibility(role);
+                    changed = true;
                 }
             }
+            if (changed)
+                save_visibility_to_config();
         }
     }
 
@@ -559,6 +563,13 @@ public:
 #endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
 
 private:
+    // Tinman: the feature types and options shown in the legend, kept in the application config between
+    // sessions. Nothing is stored until the user changes one, so a first run keeps libvgcode's defaults.
+    void load_visibility_from_config();
+    void save_visibility_to_config() const;
+    // Show or hide a legend item, remember the choice and refit the moves slider.
+    void toggle_option_visibility(libvgcode::EOptionType type);
+    void toggle_extrusion_role_visibility(libvgcode::EGCodeExtrusionRole role);
     void apply_strength_lens_role_colors();
     bool is_strength_lens_view_item(size_t index) const;
     void select_strength_lens_view();
