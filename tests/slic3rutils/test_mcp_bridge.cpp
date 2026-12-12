@@ -14,6 +14,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ConfigResolutionTrace.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "slic3r/GUI/McpTools.hpp"
 #include "slic3r/Utils/McpBridge.hpp"
@@ -202,6 +203,19 @@ TEST_CASE("MCP tools: a setting's source names its preset, its slot and the obje
     // Keys the trace leaves out, such as printer connection secrets, have no source.
     trace.record("printhost_apikey", ConfigOptionString("secret"), {{ConfigOriginKind::UserPreset, "Printer"}});
     CHECK(GUI::mcp_setting_source("printhost_apikey", trace, 0, model) == json::object());
+}
+
+TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]")
+{
+    DynamicPrintConfig config;
+    config.set_key_value("printhost_apikey", new ConfigOptionString("abc123"));
+    config.set_key_value("printhost_password", new ConfigOptionString(""));
+    config.set_key_value("print_host", new ConfigOptionString("192.0.2.10"));
+    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    CHECK(GUI::mcp_setting_value(config, "printhost_apikey") == "(hidden)");
+    CHECK(GUI::mcp_setting_value(config, "printhost_password").empty()); // Unset stays empty
+    CHECK(GUI::mcp_setting_value(config, "print_host") == "(hidden)");
+    CHECK(GUI::mcp_setting_value(config, "layer_height") == "0.2");
 }
 
 TEST_CASE("MCP bridge: stdio loop answers line by line and survives bad input", "[mcp]")

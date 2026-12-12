@@ -8,6 +8,7 @@
 #include "McpControlServer.hpp"
 
 namespace Slic3r {
+class ConfigBase;
 class ConfigResolutionTrace;
 class Model;
 } // namespace Slic3r
@@ -25,5 +26,9 @@ void mcp_announce_control();
 // step of its resolution (for a filament slot, that slot's preset), and the objects, parts and height
 // ranges whose own value overrides it. `slot` is 1-based, or 0 for printer and process settings.
 nlohmann::json mcp_setting_source(const std::string& key, const ConfigResolutionTrace& trace, int slot, const Model& model);
+
+// The value of `key` as get_settings reports it. Printer connection secrets and addresses, which
+// Help > Profile Overview leaves out too, read "(hidden)" when set, so an assistant never sees them.
+std::string mcp_setting_value(const ConfigBase& config, const std::string& key);
 
 } // namespace Slic3r::GUI

@@ -51,7 +51,8 @@ json build_definitions()
                          "Without keys it lists the settings that have unsaved edits. With sources, it also says where the value "
                          "slicing uses comes from, as Help > Profile Overview does: the preset (system, user, imported or project) "
                          "and the system preset it inherits from, an unsaved edit and its saved value, project settings, tool "
-                         "variants or derived values; and which objects, parts and height ranges override it.",
+                         "variants or derived values; and which objects, parts and height ranges override it. Printer connection "
+                         "addresses and secrets read \"(hidden)\".",
                          object_schema({{"type", PRESET_TYPE},
                                         {"keys", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Setting keys, e.g. \"layer_height\"."}}},
                                         {"slot", SLOT},

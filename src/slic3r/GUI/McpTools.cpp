@@ -471,7 +471,7 @@ McpToolOutcome get_settings(const json& args)
     for (const std::string& key : keys) {
         if (!preset.config.has(key))
             throw McpError("The " + args.value("type", "") + " preset has no setting \"" + key + "\".");
-        values[key] = preset.config.opt_serialize(key);
+        values[key] = mcp_setting_value(preset.config, key);
     }
     result["values"] = values;
     if (args.value("sources", false)) {
@@ -1022,6 +1022,12 @@ void mcp_announce_control()
 {
     if (NotificationManager* notifications = wxGetApp().notification_manager())
         notifications->push_notification(_u8L("An AI assistant is controlling Tinman. Turn this off in Preferences."));
+}
+
+std::string mcp_setting_value(const ConfigBase& config, const std::string& key)
+{
+    std::string value = config.opt_serialize(key);
+    return value.empty() || ConfigResolutionTrace::reportable(key) ? value : "(hidden)";
 }
 
 json mcp_setting_source(const std::string& key, const ConfigResolutionTrace& trace, int slot, const Model& model)
