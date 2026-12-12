@@ -1,0 +1,62 @@
+# A made-up vendor in PrusaSlicer 3.0's preset format, for scripts/tests/test_prusa_yaml_to_tinman.py.
+kind: vendor
+id: TestVendor
+name: Test Vendor FFF
+version: 0.0.1
+features:
+  printer:
+    supports_04_nozzle:
+      default: true
+  tool:
+    nozzle_high_flow:
+      default: false
+    nozzle_diameter:
+      default: 0.4
+  sheet:
+    cold:
+      default: false
+---
+kind: printer
+technology: FFF
+name: Test Changer
+id: TESTCHANGER
+model:
+  base_model: TESTCHANGER
+  model: TESTCHANGER
+tool_count: 2
+features:
+  multi_extruder:
+    default: true
+---
+kind: printer_config
+id: tc-2t
+name: Test Changer 2T
+printer: TESTCHANGER
+legacy_printer_model: [TESTCHANGER2T]
+tool_count: 2
+tools:
+- tool: '0.4HF'
+sheet: satin
+---
+kind: tool
+technology: FFF
+id: '0.4HF'
+name: '0.4 High Flow'
+features:
+  nozzle_diameter:
+    default: 0.4
+  nozzle_high_flow:
+    default: true
+---
+kind: tool
+technology: FFF
+id: '0.6'
+name: '0.6'
+features:
+  nozzle_diameter:
+    default: 0.6
+---
+kind: sheet
+id: satin
+name: Satin
+type: satin
