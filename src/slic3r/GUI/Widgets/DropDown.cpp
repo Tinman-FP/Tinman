@@ -235,9 +235,10 @@ void DropDown::setFilter(const wxString &text)
 {
     if (text == filter)
         return;
-    if (subDropDown && subDropDown->IsShown()) { // a filtered list shows a group's items on rows of its own
+    if (subDropDown) { // a filtered list shows a group's items on rows of its own
         subDropDown->group.clear();
-        subDropDown->Dismiss();
+        if (subDropDown->IsShown())
+            subDropDown->Dismiss();
     }
     filter       = text;
     filter_stale = true;
