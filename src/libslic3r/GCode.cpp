@@ -10460,13 +10460,19 @@ static bool overhang_fan_active(float overlap, int overhang_fan_threshold, Extru
 std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_description, double speed)
 {
     std::vector<std::vector<double>> uncut_line_lengths;
-    const ExtrusionPaths pieces = this->belt_cut_at_band_edges(path, uncut_line_lengths);
-    if (pieces.size() < 2)
-        return this->_extrude_piece(path, path_description, speed);
+    std::vector<uint8_t>             speed_limits;
+    ExtrusionPaths                   pieces = this->belt_cut_at_band_edges(path, uncut_line_lengths);
+    // A path cut above a belt, in the first layers, is not cut again at the speed limit regions.
+    if (pieces.size() < 2) {
+        uncut_line_lengths.clear();
+        pieces = this->cut_at_speed_limit_regions(path, uncut_line_lengths, speed_limits);
+        if (pieces.empty())
+            return this->_extrude_piece(path, path_description, speed, speed_limits.empty() ? 0 : speed_limits.front());
+    }
     std::string gcode;
     for (size_t i = 0; i < pieces.size(); ++ i) {
         m_belt_uncut_line_lengths = &uncut_line_lengths[i];
-        gcode += this->_extrude_piece(pieces[i], path_description, speed);
+        gcode += this->_extrude_piece(pieces[i], path_description, speed, speed_limits.empty() ? 0 : speed_limits[i]);
     }
     m_belt_uncut_line_lengths = nullptr;
     return gcode;
@@ -10540,7 +10546,148 @@ ExtrusionPaths GCode::belt_cut_at_band_edges(const ExtrusionPath &path, std::vec
     return pieces;
 }
 
-std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &path_description, double speed)
+// Tinman: the areas of an object layer printed directly on the support, which happens only with a top Z
+// distance of 0, and the bridges of the layer below, expanded by 1 mm to cover the infill anchored over
+// them. Ported from PrusaSlicer 3.0.0-alpha15 (src/libslic3r/src/libslic3r/PrintObject.cpp,
+// support_layer_directly_below() and bridges_directly_below()).
+static ExPolygons support_directly_below(const Layer &layer)
+{
+    const PrintObject       &object = *layer.object();
+    const SlicingParameters &params = object.slicing_parameters();
+    // The first object layer lies on the bed or on the raft, which have their own settings.
+    if (params.gap_support_object > EPSILON || layer.id() <= params.raft_layers())
+        return {};
+    const SupportLayer *support = object.get_support_layer_at_printz(layer.bottom_z(), EPSILON);
+    if (support == nullptr)
+        return {};
+    // Tree supports other than the organic ones keep their areas in the slices of the support layer.
+    return support->support_islands.empty() ? support->lslices : support->support_islands;
+}
+
+static ExPolygons bridges_directly_below(const Layer &layer)
+{
+    ExPolygons bridges;
+    if (layer.lower_layer != nullptr)
+        for (const LayerRegion *region : layer.lower_layer->regions())
+            for (const Surface *bridge : region->fill_surfaces.filter_by_type(stBottomBridge))
+                bridges.push_back(bridge->expolygon);
+    return offset_ex(bridges, float(scale_(1.)));
+}
+
+// Tinman: cuts a path where it crosses into or out of the areas that over_support_interface_speed,
+// over_support_interface_acceleration and over_bridge_speed slow down, and returns the pieces with the
+// SpeedLimit flags of each and the length of the uncut line each of their lines comes from. Returns no
+// pieces when the path is not cut, and then at most the flags of the whole path. Ported from PrusaSlicer
+// 3.0.0-alpha15 (src/libslic3r/src/libslic3r/GCode/ExtrusionProcessor.cpp, split_path_by_speed_limit_region()).
+// PrusaSlicer cuts the extrusions in a PrintObject step; here they are cut at export, so that nothing changes
+// while the options are 0 and changing them only redoes the export.
+ExtrusionPaths GCode::cut_at_speed_limit_regions(const ExtrusionPath &path, std::vector<std::vector<double>> &uncut_line_lengths,
+                                                 std::vector<uint8_t> &speed_limits)
+{
+    const ExtrusionRole role         = path.role();
+    const bool          over_support = (m_config.over_support_interface_speed.value > 0 || m_config.over_support_interface_acceleration.value > 0) &&
+                                       (is_perimeter(role) || is_infill(role) || role == erGapFill);
+    const bool          over_bridge  = role == erSolidInfill && m_config.over_bridge_speed.value > 0;
+    if ((! over_support && ! over_bridge) || m_layer == nullptr || dynamic_cast<const SupportLayer*>(m_layer) != nullptr ||
+        path.is_force_no_extrusion() || path.polyline.points.size() < 2)
+        return {};
+
+    std::vector<std::pair<const AABBTreeLines::LinesDistancer<Line>*, uint8_t>> regions;
+    auto add_region = [this, &regions](SpeedLimitRegion &region, ExPolygons (*areas)(const Layer &), uint8_t limit) {
+        if (region.layer != m_layer) {
+            region.layer    = m_layer;
+            region.boundary = AABBTreeLines::LinesDistancer<Line>(to_lines(areas(*m_layer)));
+        }
+        if (! region.boundary.get_lines().empty())
+            regions.emplace_back(&region.boundary, limit);
+    };
+    if (over_support)
+        add_region(m_over_support_interface_region, support_directly_below, slOverSupportInterface);
+    if (over_bridge)
+        add_region(m_over_bridge_region, bridges_directly_below, slOverBridge);
+    if (regions.empty())
+        return {};
+
+    // Cut each line where it crosses a boundary, and judge each piece of it by its middle point.
+    struct Part
+    {
+        Points3             points;
+        std::vector<double> uncut_lengths;
+        double              length;
+        uint8_t             limits;
+    };
+    std::vector<Part> parts;
+    const Points3    &points = path.polyline.points;
+    for (size_t i = 1; i < points.size(); ++ i) {
+        const Line   line(points[i - 1].to_point(), points[i].to_point());
+        const double length = line.length();
+        if (length < SCALED_EPSILON)
+            continue;
+        std::vector<double> cuts{ 0., 1. };
+        for (const auto &[boundary, limit] : regions)
+            for (const auto &crossing : boundary->intersections_with_line<false>(line))
+                cuts.emplace_back((crossing.first - line.a).cast<double>().norm() / length);
+        sort_remove_duplicates(cuts);
+        Point3 start = points[i - 1];
+        for (size_t j = 1; j < cuts.size(); ++ j) {
+            const Vec3d  cut = points[i - 1].cast<double>() + cuts[j] * (points[i] - points[i - 1]).cast<double>();
+            const Point3 end = j + 1 == cuts.size() ? points[i] : Point3(cut.x(), cut.y(), cut.z());
+            if (end == start)
+                continue;
+            const Point middle = (start.to_point() + end.to_point()) / 2;
+            uint8_t     limits = 0;
+            for (const auto &[boundary, limit] : regions)
+                if (boundary->outside(middle) < 0)
+                    limits |= limit;
+            if (parts.empty() || parts.back().limits != limits)
+                parts.push_back({ { start }, {}, 0., limits });
+            parts.back().points.push_back(end);
+            parts.back().uncut_lengths.push_back(unscale<double>(length));
+            parts.back().length += (end.to_point() - start.to_point()).cast<double>().norm();
+            start = end;
+        }
+    }
+
+    // A part shorter than the extrusion width joins the part before it, or the one after it at the start.
+    const double      min_length = scale_(path.width);
+    std::vector<Part> merged;
+    for (Part &part : parts)
+        if (! merged.empty() && (part.length < min_length || merged.back().limits == part.limits)) {
+            Part &previous = merged.back();
+            previous.points.insert(previous.points.end(), std::next(part.points.begin()), part.points.end());
+            append(previous.uncut_lengths, std::move(part.uncut_lengths));
+            previous.length += part.length;
+        } else
+            merged.push_back(std::move(part));
+    if (merged.size() > 1 && merged.front().length < min_length) {
+        Part &next = merged[1];
+        next.points.insert(next.points.begin(), merged.front().points.begin(), std::prev(merged.front().points.end()));
+        next.uncut_lengths.insert(next.uncut_lengths.begin(), merged.front().uncut_lengths.begin(), merged.front().uncut_lengths.end());
+        next.length += merged.front().length;
+        merged.erase(merged.begin());
+    }
+
+    // A sloped seam carries its slope along it, a contoured path scales each line's extrusion by its Z offset
+    // and an arc fitted path has no points along its arcs, so these are slowed down whole if any part of them is.
+    const bool has_arcs = std::any_of(path.polyline.fitting_result.begin(), path.polyline.fitting_result.end(),
+                                      [](const PathFittingData &data) { return data.path_type != EMovePathType::Linear_move; });
+    if (merged.size() < 2 || has_arcs || path.z_contoured || dynamic_cast<const ExtrusionPathSloped*>(&path) != nullptr) {
+        uint8_t limits = 0;
+        for (const Part &part : merged)
+            limits |= part.limits;
+        speed_limits = { limits };
+        return {};
+    }
+    ExtrusionPaths pieces;
+    for (Part &part : merged) {
+        pieces.emplace_back(Polyline3(part.points), path);
+        uncut_line_lengths.emplace_back(std::move(part.uncut_lengths));
+        speed_limits.push_back(part.limits);
+    }
+    return pieces;
+}
+
+std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &path_description, double speed, uint8_t speed_limits)
 {
     std::string gcode;
 
@@ -10707,6 +10854,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         } else {
             acceleration = m_config.default_acceleration.get_at(nozzle);
         }
+        // Tinman: over_support_interface_acceleration lowers the acceleration, never raises it (see cut_at_speed_limit_regions()).
+        if ((speed_limits & slOverSupportInterface) && m_config.over_support_interface_acceleration.value > 0)
+            acceleration = std::min(acceleration, m_config.over_support_interface_acceleration.value);
         acceleration_i = (unsigned int)floor(acceleration + 0.5);
     }
 
@@ -10948,6 +11098,18 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         m_resonance_avoidance = true;
     }
 }
+    // Tinman: over_support_interface_speed and over_bridge_speed lower the speed, never raise it (see
+    // cut_at_speed_limit_regions()). 0: no limit.
+    double speed_limit = 0.;
+    if ((speed_limits & slOverSupportInterface) && m_config.over_support_interface_speed.value > 0)
+        speed_limit = m_config.over_support_interface_speed.value;
+    if (speed_limits & slOverBridge) {
+        const double over_bridge_speed = m_config.over_bridge_speed.get_abs_value(NOZZLE_CONFIG(internal_solid_infill_speed));
+        if (over_bridge_speed > 0 && (speed_limit == 0. || over_bridge_speed < speed_limit))
+            speed_limit = over_bridge_speed;
+    }
+    if (speed_limit > 0.)
+        speed = std::min(speed, speed_limit);
     
     bool requires_segmented_extrusion = false;
     // A uniform fan state can be represented by the normal path-wide marker. Only a
@@ -11027,6 +11189,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                                                                               ref_speed, speed, NOZZLE_CONFIG(slowdown_for_curled_perimeters),
                                                                               fan_overlap_threshold);
             }
+            if (speed_limit > 0.)
+                for (ProcessedPoint &point : new_points)
+                    point.speed = std::min(point.speed, float(speed_limit));
             if (!NOZZLE_CONFIG(enable_overhang_speed))
                 for (ProcessedPoint &point : new_points)
                     point.speed = speed;

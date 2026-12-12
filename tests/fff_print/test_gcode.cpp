@@ -23,6 +23,7 @@
 #include "libslic3r/libslic3r.h"
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cstddef>
 #include <fstream>
 #include <ios>
@@ -583,4 +584,158 @@ TEST_CASE("The temperature tower steps the temperature of the tool printing it",
         CHECK(temperatures == std::set<int>{190, 195, 200, 205, 210, 215, 220, 225, 230});
         CHECK(tools == std::set<std::string>{multi_tool ? "1" : "none"});
     }
+}
+
+// An extruding move of one layer: its feature (";TYPE:" tag), its ends, its feed rate and the acceleration set before it.
+struct LayerMove
+{
+    std::string type;
+    Vec2d       a, b;
+    double      f;
+    double      acceleration;
+};
+
+static std::vector<LayerMove> moves_at_z(const std::string &gcode, double z)
+{
+    std::vector<LayerMove> moves;
+    std::string            type;
+    float                  acceleration = 0.f;
+    GCodeReader            parser;
+    parser.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.raw().rfind(";TYPE:", 0) == 0)
+            type = line.raw().substr(6);
+        else if (line.cmd_is("M204"))
+            line.has_value('S', acceleration);
+        else if (line.extruding(self) && line.dist_XY(self) > EPSILON && std::abs(self.z() - z) < 0.01)
+            moves.push_back({ type, Vec2d(self.x(), self.y()), Vec2d(line.new_X(self), line.new_Y(self)), line.new_F(self), acceleration });
+    });
+    return moves;
+}
+
+// Whether both ends of a move lie in [x0, x1] x [y0, y1], measured from the lower left corner of the moves given.
+static auto moves_within(const std::vector<LayerMove> &moves)
+{
+    Vec2d min(DBL_MAX, DBL_MAX);
+    for (const LayerMove &move : moves)
+        min = min.cwiseMin(move.a).cwiseMin(move.b);
+    return [min](const LayerMove &move, double x0, double x1, double y0, double y1) {
+        const auto in = [&](const Vec2d &p) {
+            return p.x() >= min.x() + x0 && p.x() <= min.x() + x1 && p.y() >= min.y() + y0 && p.y() <= min.y() + y1;
+        };
+        return in(move.a) && in(move.b);
+    };
+}
+
+TEST_CASE("Speed and acceleration over a support interface slow down only the object layer resting on it", "[GCode]")
+{
+    // A 30 x 20 mm shelf, 2 mm thick, on a 10 mm wide pedestal: the 20 mm it overhangs rest on support whose
+    // top Z distance is 0, so the shelf's first layer, 10.0 to 10.2 mm, is printed directly on the support.
+    TriangleMesh shelf = make_cube(30, 20, 2);
+    shelf.translate(0, 0, 10);
+    TriangleMesh mesh = make_cube(10, 20, 10.5);
+    mesh.merge(shelf);
+    const auto slice = [&mesh](const char *speed, const char *acceleration) {
+        return Test::slice({ mesh }, {
+            { "enable_support",                      1 },
+            { "support_top_z_distance",              0 },
+            { "layer_height",                        0.2 },
+            { "initial_layer_print_height",          0.2 },
+            { "filament_max_volumetric_speed",       "50" },
+            { "slow_down_for_layer_cooling",         "0" },
+            { "default_acceleration",                "1000" },
+            { "over_support_interface_speed",        speed },
+            { "over_support_interface_acceleration", acceleration },
+        });
+    };
+    const auto object_moves = [](const std::string &gcode, double z) {
+        std::vector<LayerMove> moves = moves_at_z(gcode, z);
+        moves.erase(std::remove_if(moves.begin(), moves.end(), [](const LayerMove &m) { return m.type.find("Support") != std::string::npos; }),
+                    moves.end());
+        return moves;
+    };
+    const auto is_at = [](double value, double expected) { return std::abs(value - expected) < 0.5; };
+
+    const std::string            limited = slice("7", "123");
+    const std::vector<LayerMove> moves   = object_moves(limited, 10.2);
+    REQUIRE(! moves.empty());
+    const auto within        = moves_within(moves);
+    size_t     over_support  = 0;
+    size_t     over_pedestal = 0;
+    for (const LayerMove &move : moves) {
+        INFO(move.type << " (" << move.a.transpose() << ") - (" << move.b.transpose() << ") F" << move.f << " accel " << move.acceleration);
+        if (within(move, 12., 28., 2., 18.)) {
+            ++ over_support;
+            CHECK_THAT(move.f, Catch::Matchers::WithinAbs(7. * 60., 0.5));
+            CHECK_THAT(move.acceleration, Catch::Matchers::WithinAbs(123., 0.5));
+        } else if (within(move, 0., 8., 0., 20.)) {
+            ++ over_pedestal;
+            CHECK(move.f > 7. * 60. + 0.5);
+            CHECK(move.acceleration > 123.5);
+        }
+    }
+    CHECK(over_support > 0);
+    CHECK(over_pedestal > 0);
+    // The outer wall running from the pedestal over the support is cut where it leaves the pedestal.
+    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Outer wall" && is_at(m.f, 7. * 60.); }));
+    CHECK(std::any_of(moves.begin(), moves.end(), [&](const LayerMove &m) { return m.type == "Outer wall" && m.f > 7. * 60. + 0.5; }));
+
+    // The layer above rests on the shelf, not on the support.
+    for (const LayerMove &move : object_moves(limited, 10.4))
+        CHECK(! is_at(move.f, 7. * 60.));
+
+    // At 0 nothing is limited.
+    for (const LayerMove &move : object_moves(slice("0", "0"), 10.2)) {
+        CHECK(! is_at(move.f, 7. * 60.));
+        CHECK(! is_at(move.acceleration, 123.));
+    }
+}
+
+TEST_CASE("Speed over bridges slows down the internal solid infill printed directly above a bridge", "[GCode]")
+{
+    // A 50 x 10 mm deck, 3 mm thick, on two 15 mm wide pillars: it bridges the 20 mm between them from 5.0 to
+    // 5.2 mm, and the internal solid infill from 5.2 to 5.4 mm lies on that bridge.
+    TriangleMesh mesh   = make_cube(15, 10, 5.5);
+    TriangleMesh pillar = make_cube(15, 10, 5.5);
+    pillar.translate(35, 0, 0);
+    TriangleMesh deck = make_cube(50, 10, 3);
+    deck.translate(0, 0, 5);
+    mesh.merge(pillar);
+    mesh.merge(deck);
+    const auto slice = [&mesh](const char *over_bridge_speed) {
+        return Test::slice({ mesh }, {
+            { "layer_height",                  0.2 },
+            { "initial_layer_print_height",    0.2 },
+            { "bottom_shell_layers",           3 },
+            { "internal_solid_infill_speed",   "100" },
+            { "filament_max_volumetric_speed", "50" },
+            { "slow_down_for_layer_cooling",   "0" },
+            { "over_bridge_speed",             over_bridge_speed },
+        });
+    };
+    const auto is_at = [](const LayerMove &move, double f) { return std::abs(move.f - f) < 0.5; };
+
+    // 9 mm/s, or 9% of the 100 mm/s internal solid infill speed.
+    const std::string            limited = slice(GENERATE("9", "9%"));
+    const std::vector<LayerMove> moves   = moves_at_z(limited, 5.4);
+    REQUIRE(! moves.empty());
+    const auto within      = moves_within(moves);
+    size_t     over_bridge = 0;
+    for (const LayerMove &move : moves) {
+        INFO(move.type << " (" << move.a.transpose() << ") - (" << move.b.transpose() << ") F" << move.f);
+        if (move.type != "Internal solid infill")
+            CHECK(! is_at(move, 9. * 60.));
+        else if (within(move, 18., 32., 0., 10.)) {
+            ++ over_bridge;
+            CHECK(is_at(move, 9. * 60.));
+        }
+    }
+    CHECK(over_bridge > 0);
+
+    // The layer above rests on solid infill, not on the bridge.
+    for (const LayerMove &move : moves_at_z(limited, 5.6))
+        CHECK(! is_at(move, 9. * 60.));
+
+    // At 0 nothing is limited.
+    for (const LayerMove &move : moves_at_z(slice("0"), 5.4))
+        CHECK(! is_at(move, 9. * 60.));
 }
