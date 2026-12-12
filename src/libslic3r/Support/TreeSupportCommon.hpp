@@ -580,6 +580,26 @@ public:
         return num_layers_widened > 0 ? branch_radius + num_layers_widened * bp_radius_increase_per_layer : 0;
     }
 
+    /*!
+     * \brief As above, but for a branch whose highest tip is dtt layers above layer_idx: the base radius at the
+     * build plate is capped at half the tip height, so the fixed base cone does not merge the trees under low overhangs.
+     * Ported from PrusaSlicer 3.0.0-alpha11 (commit 7221a5cad, "Fix of organic supports not supporting well low
+     * overhangs", prusa3d/PrusaSlicer#9601).
+     */
+    [[nodiscard]] inline coord_t recommendedMinRadius(LayerIndex layer_idx, LayerIndex dtt) const
+    {
+        assert(dtt >= 0);
+        if (dtt <= 0 || layer_idx >= layer_start_bp_radius)
+            return 0;
+        // Height of the highest tip of this branch above the build plate.
+        const double h = double(layer_idx + dtt) * this->layer_height;
+        static constexpr const double recommended_base2height_ratio = 0.5;
+        // Ideal base radius at the build plate, reduced to the radius at layer_idx.
+        coord_t r = std::min(coord_t(h * recommended_base2height_ratio + 0.5), this->bp_radius);
+        r -= layer_idx * bp_radius_increase_per_layer;
+        return std::max<coord_t>(r, 0);
+    }
+
 #if 0
     /*!
      * \brief Return on which z in microns the layer will be printed. Used only for support infill line generation.
