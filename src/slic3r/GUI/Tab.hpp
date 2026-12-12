@@ -479,6 +479,16 @@ public:
     void            toggle_option(const std::string &opt_key, bool toggle, int opt_index = -1, const wxString& reason = {});
     void            toggle_line(const std::string &opt_key, bool toggle, int opt_index = -1, const wxString& reason = {});
     const OptionStateRegistry& option_state_registry() const { return m_option_state_registry; }
+
+    // Starred settings (process, filament and printer tabs): the lines a user starred also show on a
+    // "Starred" page at the front of the tab, which is in m_pages only while it has lines. Its lines are
+    // copies, which edit the same options and run their own groups' change handlers. The keys are a
+    // per-user preference in the app config (StarredSettings), not part of presets or projects.
+    bool            supports_starred() const;
+    bool            is_starred_page(const Page* page) const { return page != nullptr && page == m_starred_page.get(); }
+    // OptionsGroup::line_star_state() and OptionsGroup::toggle_line_star() of the tab's groups.
+    int             line_star_state(const Line& line) const;
+    void            toggle_line_star(const Line& line);
     // Renames the row that owns the option. `label` is the untranslated English msgid (an L("...")
     // string); it is translated for display and kept as the row's English search alias.
     void            set_option_label(const std::string &opt_key, const wxString &label, int opt_index = -1);
@@ -569,6 +579,27 @@ protected:
 	void			update_frequently_changed_parameters();
 	void			set_tooltips_text();
     void			filter_diff_option(std::vector<std::string> &options);
+
+    // The key a line is starred under (its first option's), empty when the line can't be starred.
+    std::string     starrable_line_key(const Line& line) const;
+    // Rebuilds the Starred page from the starred keys and the tab's other pages, and puts it at the front
+    // of m_pages while it has lines. `in_value_change`: a shown Starred page is rebuilt after the event.
+    void            update_starred_page(bool in_value_change = false);
+    // Gives the Starred page's lines the config indices their own pages edit (see switch_excluder()).
+    void            sync_starred_page();
+    // Whether the active page shows options of the page titled `title`: that page, or the Starred page
+    // with some of its lines.
+    bool            active_page_shows(const wxString& title) const;
+
+    struct StarredSource
+    {
+        std::weak_ptr<Page>               page;
+        std::weak_ptr<ConfigOptionsGroup> group;
+    };
+    PageShp                              m_starred_page;
+    std::vector<std::string>             m_starred_keys;
+    std::vector<const Line*>             m_starred_lines;   // the lines the Starred page copies
+    std::map<std::string, StarredSource> m_starred_sources; // opt_id -> page and group it was copied from
 
     ConfigManipulation m_config_manipulation;
     OptionStateRegistry m_option_state_registry;

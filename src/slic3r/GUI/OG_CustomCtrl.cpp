@@ -377,6 +377,19 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
     wxString availability;
     std::string markdowntip;
 
+    // Starred settings: the line under the mouse shows its star, which has a tooltip of its own.
+    wxString star_tooltip;
+    wxCoord  line_top = 0;
+    for (CtrlLine& line : ctrl_lines) {
+        if (!line.is_visible)
+            continue;
+        line.is_hovered = line_top <= pos.y && pos.y < line_top + line.height;
+        line_top += line.height;
+        if (line.is_hovered && is_point_in_rect(pos, line.rect_star))
+            star_tooltip = line.star_state() == 1 ? _L("Unstar this setting") :
+                                                    _L("Star this setting to also show it on the Starred page");
+    }
+
     // BBS: markdown tip
     CtrlLine* focusedLine = nullptr;
     // BBS
@@ -441,6 +454,9 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
             break;
     }
 
+    if (!star_tooltip.empty())
+        tooltip = star_tooltip;
+
     // Set tooltips with information for each icon
     // BBS: markdown tip
     if (!markdowntip.empty()) {
@@ -470,6 +486,13 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
 void OG_CustomCtrl::OnLeftDown(wxMouseEvent& event)
 {
     const wxPoint pos = event.GetLogicalPosition(wxClientDC(this));
+
+    for (const CtrlLine& line : ctrl_lines)
+        if (line.is_visible && is_point_in_rect(pos, line.rect_star) && line.star_state() >= 0) {
+            opt_group->toggle_line_star(line.og_line);
+            Refresh();
+            return;
+        }
 
     for (const CtrlLine& line : ctrl_lines) {
         if (!line.is_visible) continue;
@@ -517,7 +540,7 @@ void OG_CustomCtrl::OnLeftDown(wxMouseEvent& event)
 void OG_CustomCtrl::OnLeaveWin(wxMouseEvent& event)
 {
     for (CtrlLine& line : ctrl_lines)
-        line.is_focused = false;
+        line.is_focused = line.is_hovered = false;
 
     // BBS: markdown tip
     MarkdownTip::ShowTip("", "", {});
@@ -644,8 +667,9 @@ void OG_CustomCtrl::msw_rescale()
 
     //m_bmp_mode_sz = create_scaled_bitmap("mode_simple", this, wxOSX ? 10 : 12).GetSize();
     m_bmp_blinking_sz = create_scaled_bitmap("blank_16", this).GetSize();
-    if (m_bmp_multi_extruder.bmp().IsOk())
-        m_bmp_multi_extruder.msw_rescale();
+    for (ScalableBitmap* bmp : {&m_bmp_multi_extruder, &m_bmp_star, &m_bmp_star_outline})
+        if (bmp->bmp().IsOk())
+            bmp->msw_rescale();
 
     m_max_win_width = 0;
 
@@ -675,8 +699,9 @@ void OG_CustomCtrl::msw_rescale()
 
 void OG_CustomCtrl::sys_color_changed()
 {
-    if (m_bmp_multi_extruder.bmp().IsOk())
-        m_bmp_multi_extruder.msw_rescale();
+    for (ScalableBitmap* bmp : {&m_bmp_multi_extruder, &m_bmp_star, &m_bmp_star_outline})
+        if (bmp->bmp().IsOk())
+            bmp->msw_rescale();
 }
 
 OG_CustomCtrl::CtrlLine::CtrlLine(  wxCoord         height,
@@ -851,7 +876,20 @@ void OG_CustomCtrl::CtrlLine::render(wxDC& dc, wxCoord h_pos, wxCoord v_pos)
     if (ctrl->opt_group->draw_multi_extruder)
         for (const Option& opt : option_set)
             is_multi_extruder |= opt.opt_id.find_last_of('#') != std::string::npos;
-    if (is_multi_extruder) {
+    // Starred settings: a starred line has a filled star on the left margin, a line that can be starred an
+    // outline one while the mouse is over it. The star takes the place of the multi extruder icon.
+    const int star = star_state();
+    rect_star      = wxRect();
+    if (star == 1 || (star == 0 && is_hovered)) {
+        ScalableBitmap& star_bmp = star == 1 ? ctrl->m_bmp_star : ctrl->m_bmp_star_outline;
+        if (!star_bmp.bmp().IsOk())
+            star_bmp = ScalableBitmap(ctrl, star == 1 ? "score_star_light" : "score_star_outline", 14);
+        const wxSize  bmp_sz = get_bitmap_size(star_bmp.bmp());
+        const wxCoord star_x = std::max(0, h_pos - bmp_sz.GetWidth() - ctrl->m_h_gap);
+        const wxCoord star_y = v_pos + lround((height - bmp_sz.GetHeight()) / 2);
+        rect_star            = wxRect(wxPoint(star_x, star_y), bmp_sz);
+        dc.DrawBitmap(star_bmp.bmp(), star_x, star_y, true);
+    } else if (is_multi_extruder) {
         if (!ctrl->m_bmp_multi_extruder.bmp().IsOk())
             ctrl->m_bmp_multi_extruder = ScalableBitmap(ctrl, "multi_extruder");
         const wxBitmap& bmp    = ctrl->m_bmp_multi_extruder.bmp();
@@ -1099,6 +1137,11 @@ wxCoord OG_CustomCtrl::CtrlLine::draw_edit_bmp(wxDC &dc, wxPoint pos, const wxBi
     dc.DrawBitmap(bmp_edit, h_pos, v_pos);
 
     return h_pos + bmp_w + ctrl->m_h_gap;
+}
+
+int OG_CustomCtrl::CtrlLine::star_state() const
+{
+    return ctrl->opt_group->line_star_state ? ctrl->opt_group->line_star_state(og_line) : -1;
 }
 
 bool OG_CustomCtrl::CtrlLine::launch_browser() const

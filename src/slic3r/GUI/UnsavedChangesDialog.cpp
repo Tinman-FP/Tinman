@@ -632,11 +632,14 @@ static std::map<std::string, int> build_tab_order_map()
 
     std::map<std::string, int> order;
     for (Tab *tab : tabs)
-        for (const PageShp &page : tab->pages())
+        for (const PageShp &page : tab->pages()) {
+            if (tab->is_starred_page(page.get())) // it repeats lines of the other pages
+                continue;
             for (const auto &optgroup : page->m_optgroups)
                 for (const Line &line : optgroup->get_lines())
                     for (const Option &opt : line.get_options())
                         order.emplace(get_pure_opt_key(opt.opt_id), int(order.size()));
+        }
     return order;
 }
 
