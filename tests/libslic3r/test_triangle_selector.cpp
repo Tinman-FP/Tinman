@@ -249,11 +249,12 @@ TEST_CASE("A 0.1 mm brush paints a disc of its size without over-splitting", "[T
 
     const indexed_triangle_set painted = fine.get_facets(EnforcerBlockerType::ENFORCER);
     REQUIRE(!painted.indices.empty());
-    // Only triangles wholly under the brush are painted, so the patch stays inside the disc and covers most of it.
+    // Only triangles wholly under the brush are painted, so the patch stays inside the disc. A triangle crossing the
+    // brush edge is split down to the 0.1 / 5 mm limit, so everything 0.02 mm inside the edge is painted.
     for (const Vec3f &v : painted.vertices)
         REQUIRE((v - center).norm() <= 0.1f + 1e-5f);
-    REQUIRE(painted_area(painted) <= PI * 0.01 + 1e-6);
-    REQUIRE(painted_area(painted) >= 0.7 * PI * 0.01);
+    REQUIRE(painted_area(painted) <= PI * sqr(0.1) + 1e-6);
+    REQUIRE(painted_area(painted) >= PI * sqr(0.1 - 0.02) - 1e-6);
 
     // The selector splits down to radius / 5 along the brush edge, so the smaller dab costs about what a 0.4 mm one does.
     REQUIRE(fine_bits < 2 * coarse_bits);
@@ -267,15 +268,16 @@ TEST_CASE("A 0.1 mm brush paints a disc of its size without over-splitting", "[T
 
     SECTION("a 20 mm stroke stays a thin band") {
         TriangleSelector stroke(mesh);
-        stroke.select_patch(0, TriangleSelector::DoublePointCursor::cursor_factory(Vec3f(20.f, 30.f, 0.f), Vec3f(40.f, 30.f, 0.f), camera, 0.1f,
+        stroke.select_patch(0, TriangleSelector::DoublePointCursor::cursor_factory(Vec3f(20.f, 30.f, 0.f), Vec3f(40.f, 30.f, 0.f), Vec3f(20.f, 30.f, 50.f), 0.1f,
                                                                                    TriangleSelector::CIRCLE, Transform3d::Identity(),
                                                                                    TriangleSelector::ClippingPlane()),
                             EnforcerBlockerType::ENFORCER, Transform3d::Identity(), true);
         const indexed_triangle_set band = stroke.get_facets(EnforcerBlockerType::ENFORCER);
         for (const Vec3f &v : band.vertices)
             REQUIRE(std::abs(v.y() - 30.f) <= 0.1f + 1e-5f);
-        // 20 mm x 0.2 mm, less up to the 0.02 mm split limit along each long edge.
-        REQUIRE(painted_area(band) == Catch::Approx(20. * 0.2).margin(2. * 20. * 0.02));
+        // A 20 mm x 0.2 mm capsule, less at most the 0.02 mm split limit all round.
+        REQUIRE(painted_area(band) <= 20. * 0.2 + PI * sqr(0.1) + 1e-6);
+        REQUIRE(painted_area(band) >= 20. * (0.2 - 2. * 0.02) + PI * sqr(0.1 - 0.02) - 1e-6);
         // Bounded by the stroke's outline over the split limit, not by the 5000 mm^2 triangle it lies on.
         INFO("20 mm stroke: " << stroke.serialize().bitstream.size() << " bits");
         REQUIRE(stroke.serialize().bitstream.size() < 200000);
