@@ -9197,6 +9197,7 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
     // get a copy; don't modify the orientation of the original loop object otherwise
     // next copies (if any) would not detect the correct orientation
     ExtrusionLoop loop = loop_ref;
+    ScopeGuard restore_wall_index([this, wall_index = std::exchange(m_cooling_wall_index, loop_ref.inset_idx)] { m_cooling_wall_index = wall_index; });
 
     bool is_hole = (loop.loop_role() & elrHole) == elrHole;
 
@@ -9506,6 +9507,7 @@ std::string GCode::extrude_multi_path(const ExtrusionMultiPath& multipath, const
 {
     // extrude along the path
     std::string gcode;
+    ScopeGuard restore_wall_index([this, wall_index = std::exchange(m_cooling_wall_index, multipath.inset_idx)] { m_cooling_wall_index = wall_index; });
 
     //Orca: calculate multipath average mm3_per_mm value over the length of the path.
     //This is used for adaptive PA
@@ -11234,6 +11236,11 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         comment = ";_EXTRUDE_SET_SPEED";
         if (is_external_perimeter(path.role()))
             comment += ";_EXTERNAL_PERIMETER";
+        // Tinman: the consistent surface cooling logic keeps the speed of the outer wall and the first inner wall,
+        // overhanging stretches of them included (PrusaSlicer 2.9.3 tags the first inner wall the same way).
+        else if (is_perimeter(path.role()) && m_cooling_wall_index >= 0 && m_cooling_wall_index <= 1 &&
+                 FILAMENT_CONFIG(cooling_slowdown_logic) == int(CoolingSlowdownLogic::ConsistentSurface))
+            comment += ";_SURFACE_PERIMETER";
     }
 
     // Change fan speed based on current extrusion role

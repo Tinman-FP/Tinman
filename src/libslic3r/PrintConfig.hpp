@@ -594,6 +594,14 @@ enum OverhangFanThreshold {
     Overhang_threshold_bridge
 };
 
+// Tinman: how the cooling slows a layer down to its minimum layer time (PrusaSlicer 2.9.3 cooling_slowdown_logic).
+enum class CoolingSlowdownLogic {
+    // Every slowable feature together, the outer walls included.
+    UniformCooling,
+    // The other features first; the outer wall and the first inner wall only if that is not enough.
+    ConsistentSurface,
+};
+
 // BBS
 enum BedType {
     btDefault = 0,
@@ -2380,6 +2388,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionPoints,             extruder_offset))
     ((ConfigOptionBools,              reduce_fan_stop_start_freq))
     ((ConfigOptionBools,              dont_slow_down_outer_wall))
+    ((ConfigOptionEnumsGeneric,       cooling_slowdown_logic))
+    ((ConfigOptionFloats,             cooling_perimeter_transition_distance))
     ((ConfigOptionFloats,             fan_cooling_layer_time))
     ((ConfigOptionBools,              activate_air_filtration))
     ((ConfigOptionBools,              activate_air_filtration_during_print))
