@@ -206,3 +206,121 @@ TEST_CASE("A truncated or malformed paint stream drops only the damaged triangle
     REQUIRE_FALSE(recomputed.update_used_states(0));
     REQUIRE(std::none_of(recomputed.used_states.begin(), recomputed.used_states.end(), [](bool used) { return used; }));
 }
+
+static double facet_area(const indexed_triangle_set &its, const stl_triangle_vertex_indices &f)
+{
+    return 0.5 * double((its.vertices[f(1)] - its.vertices[f(0)]).cross(its.vertices[f(2)] - its.vertices[f(0)]).norm());
+}
+
+static double painted_area(const indexed_triangle_set &its)
+{
+    double area = 0.;
+    for (const stl_triangle_vertex_indices &f : its.indices)
+        area += facet_area(its, f);
+    return area;
+}
+
+static std::unique_ptr<TriangleSelector::Cursor> circle(const Vec3f &center, const Vec3f &camera, float radius)
+{
+    return TriangleSelector::SinglePointCursor::cursor_factory(center, camera, radius, TriangleSelector::CIRCLE, Transform3d::Identity(),
+                                                               TriangleSelector::ClippingPlane());
+}
+
+TEST_CASE("A 0.1 mm brush paints a disc of its size without over-splitting", "[TriangleSelector]")
+{
+    // One right triangle with 100 mm legs: a dab in its middle is split down from far above the brush size.
+    const TriangleMesh mesh(indexed_triangle_set{{{0, 1, 2}}, {{0.f, 0.f, 0.f}, {100.f, 0.f, 0.f}, {0.f, 100.f, 0.f}}});
+    const Vec3f        center(30.f, 30.f, 0.f);
+    const Vec3f        camera(30.f, 30.f, 50.f);
+
+    TriangleSelector fine(mesh);
+    fine.select_patch(0, circle(center, camera, 0.1f), EnforcerBlockerType::ENFORCER, Transform3d::Identity(), true);
+    TriangleSelector coarse(mesh);
+    coarse.select_patch(0, circle(center, camera, 0.4f), EnforcerBlockerType::ENFORCER, Transform3d::Identity(), true);
+    const size_t fine_bits   = fine.serialize().bitstream.size();
+    const size_t coarse_bits = coarse.serialize().bitstream.size();
+    INFO("0.1 mm dab: " << fine_bits << " bits, 0.4 mm dab: " << coarse_bits << " bits");
+
+    const indexed_triangle_set painted = fine.get_facets(EnforcerBlockerType::ENFORCER);
+    REQUIRE(!painted.indices.empty());
+    // Only triangles wholly under the brush are painted, so the patch stays inside the disc and covers most of it.
+    for (const Vec3f &v : painted.vertices)
+        REQUIRE((v - center).norm() <= 0.1f + 1e-5f);
+    REQUIRE(painted_area(painted) <= PI * 0.01 + 1e-6);
+    REQUIRE(painted_area(painted) >= 0.7 * PI * 0.01);
+
+    // The selector splits down to radius / 5 along the brush edge, so the smaller dab costs about what a 0.4 mm one does.
+    REQUIRE(fine_bits < 2 * coarse_bits);
+
+    SECTION("the painting saves and loads back unchanged") {
+        TriangleSelector restored(mesh);
+        restored.deserialize(fine.serialize());
+        REQUIRE(restored.serialize() == fine.serialize());
+        REQUIRE(painted_area(restored.get_facets(EnforcerBlockerType::ENFORCER)) == Catch::Approx(painted_area(painted)));
+    }
+
+    SECTION("a 20 mm stroke stays a thin band") {
+        TriangleSelector stroke(mesh);
+        stroke.select_patch(0, TriangleSelector::DoublePointCursor::cursor_factory(Vec3f(20.f, 30.f, 0.f), Vec3f(40.f, 30.f, 0.f), camera, 0.1f,
+                                                                                   TriangleSelector::CIRCLE, Transform3d::Identity(),
+                                                                                   TriangleSelector::ClippingPlane()),
+                            EnforcerBlockerType::ENFORCER, Transform3d::Identity(), true);
+        const indexed_triangle_set band = stroke.get_facets(EnforcerBlockerType::ENFORCER);
+        for (const Vec3f &v : band.vertices)
+            REQUIRE(std::abs(v.y() - 30.f) <= 0.1f + 1e-5f);
+        // 20 mm x 0.2 mm, less up to the 0.02 mm split limit along each long edge.
+        REQUIRE(painted_area(band) == Catch::Approx(20. * 0.2).margin(2. * 20. * 0.02));
+        // Bounded by the stroke's outline over the split limit, not by the 5000 mm^2 triangle it lies on.
+        INFO("20 mm stroke: " << stroke.serialize().bitstream.size() << " bits");
+        REQUIRE(stroke.serialize().bitstream.size() < 200000);
+    }
+}
+
+TEST_CASE("The height range cursor paints every facet between two heights", "[TriangleSelector]")
+{
+    // A 10 mm cube whose faces are 10 mm triangles, lifted 5 mm: the band is given in world Z.
+    const TriangleMesh mesh  = make_cube(10., 10., 10.);
+    Transform3d        trafo = Transform3d::Identity();
+    trafo.translate(Vec3d(0., 0., 5.));
+    const float z_world = 8.f; // mesh Z 3
+    const float height  = 2.f; // up to mesh Z 5
+
+    auto paint_band = [&](TriangleSelector &selector, EnforcerBlockerType state) {
+        // The start facet does not matter: the cursor starts from every facet crossing the band.
+        selector.select_patch(0, TriangleSelector::SinglePointCursor::cursor_factory(z_world, Vec3f(5.f, -50.f, 4.f), height, trafo,
+                                                                                     TriangleSelector::ClippingPlane()),
+                              state, Transform3d::Identity(), true);
+    };
+
+    TriangleSelector selector(mesh);
+    paint_band(selector, EnforcerBlockerType::ENFORCER);
+    const indexed_triangle_set painted = selector.get_facets(EnforcerBlockerType::ENFORCER);
+    REQUIRE(!painted.indices.empty());
+
+    // Nothing outside the band, within the cursor's 0.02 mm tolerance.
+    for (const Vec3f &v : painted.vertices) {
+        REQUIRE(v.z() >= 3.f - 0.02f - 1e-5f);
+        REQUIRE(v.z() <= 5.f + 0.02f + 1e-5f);
+    }
+
+    // All four walls, those facing away from the camera too: each 10 mm x 2 mm, less up to the 0.1 mm split limit
+    // at either edge of the band.
+    std::array<double, 4> wall_area{};
+    for (const stl_triangle_vertex_indices &f : painted.indices) {
+        const Vec3f n = its_face_normal(painted, f);
+        REQUIRE(std::abs(n.z()) < 1e-4f);
+        wall_area[std::abs(n.x()) > 0.5f ? (n.x() > 0.f ? 0 : 1) : (n.y() > 0.f ? 2 : 3)] += facet_area(painted, f);
+    }
+    for (const double area : wall_area) {
+        REQUIRE(area >= 10. * (2. - 2. * 0.1));
+        REQUIRE(area <= 10. * (2. + 2. * 0.02) + 1e-4);
+    }
+
+    SECTION("erasing a band clears only that band") {
+        TriangleSelector all(mesh);
+        for (int facet = 0; facet < int(mesh.its.indices.size()); ++facet)
+            all.set_facet(facet, EnforcerBlockerType::ENFORCER);
+        paint_band(all, EnforcerBlockerType::NONE);
+        REQUIRE(painted_area(all.get_facets(EnforcerBlockerType::ENFORCER)) == Catch::Approx(600. - painted_area(painted)).margin(1e-3));
+    }
+}
