@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -29,6 +30,8 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ModelArrange.hpp"
+#include "libslic3r/Slicing.hpp"
+#include "libslic3r/Support/TreeSupportCommon.hpp"
 
 using namespace Slic3r::Test;
 using namespace Slic3r;
@@ -210,6 +213,29 @@ TEST_CASE("Tree support toolpaths do not depend on the MST tie order", "[TreeSup
         { "tree_support_branch_angle",    40 },
         { "support_line_width",           0.4 },
     });
+}
+
+// PrusaSlicer 3.0.0-alpha11 (#9601): an organic trunk aims for a base no wider than half the height of
+// its highest tip, so short trees under a low overhang no longer widen into each other.
+TEST_CASE("Organic trunks under a low overhang aim for a base of half their height", "[TreeSupport]")
+{
+    using TreeSupport3D::LayerIndex;
+    const TreeSupport3D::TreeSupportSettings config(TreeSupport3D::TreeSupportMeshGroupSettings{}, SlicingParameters{});
+    REQUIRE(config.layer_start_bp_radius > 5);
+
+    // A tip ten layers above the plate.
+    const LayerIndex low_tip = 10;
+    CHECK(config.recommendedMinRadius(0, low_tip) <= low_tip * config.layer_height / 2 + 1);
+    CHECK(config.recommendedMinRadius(0, low_tip) < config.recommendedMinRadius(0));
+
+    // A tip high enough for the full base keeps the old aim, give or take the rounding to whole layers.
+    const auto high_tip = LayerIndex(2 * config.bp_radius / config.layer_height + 1);
+    for (const LayerIndex layer : { 0, 5, config.layer_start_bp_radius - 1 }) {
+        CAPTURE(layer);
+        CHECK(std::abs(config.recommendedMinRadius(layer, high_tip - layer) - config.recommendedMinRadius(layer)) <=
+              config.bp_radius_increase_per_layer);
+    }
+    CHECK(config.recommendedMinRadius(config.layer_start_bp_radius, high_tip) == 0);
 }
 
 // Tinman: auto spacing beside tree support (get_instance_arrange_poly() and auto_inflation()).
