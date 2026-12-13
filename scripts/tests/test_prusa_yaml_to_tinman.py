@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -113,6 +114,31 @@ class EvaluatorTest(unittest.TestCase):
         with self.assertRaisesRegex(pp.PresetError, "no printer_config 'c1lindx-4t'.*tc-2t"):
             pp.resolve(pp.Bundle(FIXTURE), "c1lindx-4t")
 
+    def test_slicer_version_from_the_vendor_index(self):
+        self.assertIsNone(pp.Bundle(FIXTURE).slicer_version)  # no TestVendor.idx
+        index = ("# comment\n"
+                 "min_slic3r_version = 3.0.0-alpha14\n"
+                 "0.0.2 Newer\n"
+                 "max_slic3r_version = 3.0.0-alpha13\n"
+                 "min_slic3r_version = 2.9.0\n"
+                 "0.0.1 The fixture's version\n"
+                 "0.0.0 Older\n")
+        with bundle_copy(index) as folder:
+            self.assertEqual(pp.Bundle(folder).slicer_version, "2.9.0")
+        with bundle_copy(index.replace("0.0.1 The", "0.0.3 Not the")) as folder:
+            self.assertIsNone(pp.Bundle(folder).slicer_version)
+
+
+@contextlib.contextmanager
+def bundle_copy(index):
+    """The fixture bundle in a temporary folder, with `index` as its TestVendor.idx."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = os.path.join(tmp, "TestVendor")
+        shutil.copytree(FIXTURE, folder)
+        with open(folder + ".idx", "w", encoding="utf-8") as fh:
+            fh.write(index)
+        yield folder
+
 
 class GenerateTest(unittest.TestCase):
     def test_fixture_matches_expected_json(self):
@@ -131,6 +157,21 @@ class GenerateTest(unittest.TestCase):
                     open(os.path.join(EXPECTED, "report.json"), encoding="utf-8") as b:
                 self.assertEqual(json.load(a), json.load(b))
 
+    def test_percentage_widths_follow_the_prusaslicer_version(self):
+        # The fixture's first_layer_extrusion_width is 125%; the first layer is 0.2 mm on a 0.4 mm nozzle.
+        def first_layer_width(presets):
+            (process,) = [p for p in presets if p["name"].startswith("0.20mm Normal")]
+            return process["initial_layer_line_width"]
+
+        presets, report = gen.generate(pp.Bundle(FIXTURE), "tc-2t", TINMAN)
+        self.assertEqual((first_layer_width(presets), report["percent_widths_of"]), ("0.5", "nozzle diameter"))
+        with bundle_copy("min_slic3r_version = 2.9.0\n0.0.1 Made for PrusaSlicer 2.9\n") as folder:
+            presets, report = gen.generate(pp.Bundle(folder), "tc-2t", TINMAN)
+        self.assertEqual((first_layer_width(presets), report["prusaslicer_version"], report["percent_widths_of"]),
+                         ("0.25", "2.9.0", "layer height"))
+        presets, _ = gen.generate(pp.Bundle(FIXTURE), "tc-2t", TINMAN, slicer_version="2.8.1")
+        self.assertEqual(first_layer_width(presets), "0.25")
+
     def test_every_written_key_is_a_tinman_key(self):
         presets, _ = gen.generate(pp.Bundle(FIXTURE), "tc-2t", TINMAN)
         kinds = {"machine": "machine", "process": "process", "filament": "filament"}
@@ -147,12 +188,26 @@ class MappingTest(unittest.TestCase):
         return gen.map_preset(TINMAN, kind, values, ctx or self.CTX)
 
     def test_percentages_become_absolute(self):
-        out, _ = self.map("print", {"layer_height": 0.2, "first_layer_height": 0.3, "extrusion_width": "225%",
-                                    "first_layer_extrusion_width": "150%", "perimeter_speed": 120,
-                                    "small_perimeter_speed": "25%"})
+        values = {"layer_height": 0.2, "first_layer_height": 0.3, "extrusion_width": "112.5%",
+                  "first_layer_extrusion_width": "150%", "perimeter_speed": 120, "small_perimeter_speed": "25%",
+                  "support_material_xy_spacing": "50%"}
+        # PrusaSlicer 3.0: a width is a percentage of the nozzle diameter.
+        out, _ = self.map("print", values)
         self.assertEqual(out["process"]["line_width"], 0.45)
-        self.assertEqual(out["process"]["initial_layer_line_width"], 0.45)
+        self.assertEqual(out["process"]["initial_layer_line_width"], 0.6)
         self.assertEqual(out["process"]["small_perimeter_speed"], 30)
+        self.assertEqual(out["process"]["support_object_xy_distance"], 0.225)  # of the 1.125 x nozzle outer wall
+        # PrusaSlicer 2.x: of the layer height, the first layer's for the first layer width.
+        out, _ = self.map("print", dict(values, external_perimeter_extrusion_width="200%"),
+                          dict(self.CTX, widths_of_nozzle=False))
+        self.assertEqual(out["process"]["line_width"], 0.225)
+        self.assertEqual(out["process"]["initial_layer_line_width"], 0.45)
+        self.assertEqual(out["process"]["support_object_xy_distance"], 0.2)
+
+    def test_widths_of_nozzle_from_3_0(self):
+        for version, of_nozzle in (("3.0.0-alpha14", True), ("3.1.2", True), ("2.9.0", False), ("2.6.0-beta1", False),
+                                   (None, True), ("", True)):
+            self.assertEqual(gen.widths_of_nozzle(version), of_nozzle, version)
 
     def test_retraction_goes_to_the_machine_or_the_filament_override(self):
         out, _ = self.map("print", {"retract_length": 0.7, "retract_lift": 0.4, "travel_ramping_lift": 0})

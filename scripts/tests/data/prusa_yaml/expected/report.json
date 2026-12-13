@@ -2,6 +2,8 @@
   {
     "printer_config": "tc-2t",
     "vendor_version": "0.0.1",
+    "prusaslicer_version": null,
+    "percent_widths_of": "nozzle diameter",
     "printer_preset": "Test Changer",
     "tool": "0.4HF",
     "tool_count": 2,
