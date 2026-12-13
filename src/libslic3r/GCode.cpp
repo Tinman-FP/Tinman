@@ -13224,6 +13224,21 @@ void GCode::assign_object_label_ids(Print &print)
     }
 }
 
+// Marlin reads a command into MAX_CMD_SIZE bytes (96 in Marlin and in Prusa's Buddy firmware), which leaves 95
+// characters before a comment. Buddy crops a longer line and stops the print with a "Gcode Cropped" warning, so a
+// long object name is shortened, at a UTF-8 character boundary, to keep "M486 A<name>" within that.
+static std::string marlin_object_label(const std::string &name)
+{
+    constexpr size_t max_command_length = 95;
+    constexpr size_t max_name_length    = max_command_length - std::char_traits<char>::length("M486 A");
+    if (name.size() <= max_name_length)
+        return name;
+    size_t length = max_name_length;
+    while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80)
+        --length;
+    return name.substr(0, length);
+}
+
 // Writes the exclude-object definitions for the ids assign_object_label_ids() set.
 std::string GCode::set_object_info(Print *print) {
     const auto gflavor = print->config().gcode_flavor.value;
@@ -13232,7 +13247,10 @@ std::string GCode::set_object_info(Print *print) {
         return "";
     std::ostringstream gcode;
     // Orca: check if we are in pa calib mode
-    if (print->calib_mode() == CalibMode::Calib_PA_Pattern) {
+    // The PA pattern's whole-bed outline is a Klipper object definition. Marlin and RepRapFirmware have no
+    // EXCLUDE_OBJECT_DEFINE, and Buddy stops the print on its 116-character line (see marlin_object_label()),
+    // so they define the pattern's handle objects with M486 like any other print.
+    if (print->calib_mode() == CalibMode::Calib_PA_Pattern && gflavor == gcfKlipper) {
         BoundingBoxf bbox_bed(print->config().printable_area.values);
         bbox_bed.offset(-25.0);
         Polygon polygon_bed;
@@ -13264,7 +13282,7 @@ std::string GCode::set_object_info(Print *print) {
                         gcode << " A"
                               << "\"" << inst_name << "\"";
                     else
-                        gcode << "\nM486 A" << inst_name;
+                        gcode << "\nM486 A" << marlin_object_label(inst_name);
                     gcode << "\nM486 S-1\n";
                 }
             }
