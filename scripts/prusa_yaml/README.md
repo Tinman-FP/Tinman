@@ -41,7 +41,11 @@ python3 scripts/prusa_yaml/prusa_yaml_to_tinman.py compare --generated <folder> 
   with `PRUSA3_RENAMED_KEYS`, the PrusaSlicer 3 project import table in
   `src/libslic3r/Format/3mf.cpp` (PR #111); the tests check this when that table is present.
 - **Values.** Enum names are translated (`VALUES`). Widths and speeds that PrusaSlicer gives as
-  percentages are made absolute where Tinman needs millimetres or mm/s. Shrinkage becomes
+  percentages are made absolute where Tinman needs millimetres or mm/s. A percentage extrusion
+  width is of the nozzle diameter in PrusaSlicer 3.0 and of the layer height before it, so the
+  PrusaSlicer version decides: `--prusaslicer-version`, else the `min_slic3r_version` that the
+  vendor index beside the bundle (`PrusaResearch.idx`) gives the bundle's version, else 3.0.
+  `report.json` names the version and the basis used. Shrinkage becomes
   Tinman's percentage of the final size. Pressure advance is sent as `M572` in the filament
   start G-code, as the bundled INDX profile does, because Tinman's `marlin2` flavour would send
   `M900`.

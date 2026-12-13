@@ -234,6 +234,28 @@ class Bundle:
     def version(self):
         return str(self.vendor.get("version", ""))
 
+    @property
+    def slicer_version(self):
+        """The oldest PrusaSlicer this bundle's version is for, from the vendor index that PrusaSlicer keeps
+        beside the folder (<folder>.idx): the min_slic3r_version in force at the bundle's version line, as
+        Index::load in PrusaSlicer's Config/Version.cpp reads it. None without an index or that line."""
+        index = os.path.normpath(self.folder) + ".idx"
+        if not os.path.isfile(index):
+            return None
+        minimum = None
+        with open(index, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, eq, value = line.partition("=")
+                if eq:
+                    if key.strip() == "min_slic3r_version":
+                        minimum = value.strip()
+                elif line.split()[0] == self.version:
+                    return minimum
+        return None
+
     def vendor_features(self, group):
         feats = (self.vendor or {}).get("features") or {}
         return _features(feats.get("presets", {}).get(group) if group in ("printer", "print") else feats.get(group))

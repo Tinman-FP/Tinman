@@ -172,6 +172,21 @@ def _pct_of(v, base, what):
     return v
 
 
+def widths_of_nozzle(slicer_version):
+    """Whether a percentage extrusion width is of the nozzle diameter, as in PrusaSlicer 3.0
+    (Flow::new_from_config_width), and not of the layer height, as in 2.x (Flow::extrusion_width).
+    YAML presets are a 3.0 format, so an unknown version counts as 3.0."""
+    major = re.match(r"\s*(\d+)", slicer_version or "")
+    return major is None or int(major.group(1)) >= 3
+
+
+def _width_base(key, values, ctx):
+    """(base, description) for _pct_of() of a percentage extrusion width."""
+    if ctx.get("widths_of_nozzle", True):
+        return ctx["nozzle_diameter"], "the nozzle diameter"
+    return values.get("first_layer_height" if key.startswith("first_layer") else "layer_height"), "the layer height"
+
+
 def _lift(values, ctx):
     """retract_lift, travel_ramping_lift and travel_max_lift become z_hop and z_hop_types."""
     ramp, prefix = values.get("travel_ramping_lift"), ctx["prefix"]
@@ -252,15 +267,15 @@ def convert(key, value, values, ctx):
         # PrusaSlicer: shrinkage in % (0.4% = the part shrinks 0.4%); Tinman: size after cooling (99.6%).
         return {RENAMED.get(key, key): f"{100 - float(str(value).rstrip('%')):g}%"}
     if key.endswith("_extrusion_width") or key == "extrusion_width":
-        layer = values.get("first_layer_height" if key.startswith("first_layer") else "layer_height")
-        value = _pct_of(value, layer, "the layer height")
+        value = _pct_of(value, *_width_base(key, values, ctx))
     elif key == "small_perimeter_speed":
         value = _pct_of(value, values.get("perimeter_speed"), "perimeter_speed")
     elif key == "support_material_interface_speed":
         value = _pct_of(value, values.get("support_material_speed"), "support_material_speed")
     elif key == "support_material_xy_spacing":
         width = values.get("external_perimeter_extrusion_width") or 1.125 * ctx["nozzle_diameter"]
-        value = _pct_of(value, _pct_of(width, values.get("layer_height"), "the layer height"), "the external perimeter width")
+        width = _pct_of(width, *_width_base("external_perimeter_extrusion_width", values, ctx))
+        value = _pct_of(value, width, "the external perimeter width")
     elif key == "filament_colour" and not value:
         return {}
     elif key == "thumbnails" and isinstance(value, list):
@@ -519,8 +534,9 @@ def _preset(tinman, kind, name, values, count=1):
     return d
 
 
-def generate(bundle, config_id, tinman, tool=None, suffix=""):
-    """Tinman presets for one PrusaSlicer printer configuration: (presets, report)."""
+def generate(bundle, config_id, tinman, tool=None, suffix="", slicer_version=None):
+    """Tinman presets for one PrusaSlicer printer configuration: (presets, report). slicer_version is the
+    PrusaSlicer version the presets are for, by default the bundle's (Bundle.slicer_version)."""
     res = prusa_presets.resolve(bundle, config_id, tool)
     hw = res["hardware"]
     count = len(hw["tools"])
@@ -531,8 +547,12 @@ def generate(bundle, config_id, tinman, tool=None, suffix=""):
     flavor = printer.get("gcode_flavor")
     # PrusaSlicer's GCodeWriter::set_pressure_advance sends M572 for these.
     m572 = flavor == "prusabuddy" or flavor == "marlin2" and bundle.vendor.get("id") == "PrusaResearch"
-    ctx = {"nozzle_diameter": tool_vars.get("nozzle_diameter") or 0.4, "m572": m572}
-    report = {"printer_config": config_id, "vendor_version": bundle.version, "printer_preset": res["printer"]["name"],
+    slicer_version = slicer_version or bundle.slicer_version
+    ctx = {"nozzle_diameter": tool_vars.get("nozzle_diameter") or 0.4, "m572": m572,
+           "widths_of_nozzle": widths_of_nozzle(slicer_version)}
+    report = {"printer_config": config_id, "vendor_version": bundle.version, "prusaslicer_version": slicer_version,
+              "percent_widths_of": "nozzle diameter" if ctx["widths_of_nozzle"] else "layer height",
+              "printer_preset": res["printer"]["name"],
               "tool": hw["tools"][0], "tool_count": count, "unmapped": {}, "unknown_gcode_variables": {}, "notes": []}
 
     def note_unmapped(kind, items):
@@ -753,6 +773,9 @@ def main(argv=None):
     g.add_argument("--out", required=True, help="output folder; machine/, process/ and filament/ are made in it")
     g.add_argument("--suffix", default=" - PrusaSlicer 3", help="appended to every preset name")
     g.add_argument("--tinman-src", default=REPO, help="Tinman source tree for the key list")
+    g.add_argument("--prusaslicer-version",
+                   help="PrusaSlicer version the presets are for (default: the min_slic3r_version of the bundle's "
+                        "version in <bundle>.idx, else 3.0); before 3.0 a percentage width is of the layer height")
     c = sub.add_parser("compare")
     c.add_argument("--generated", required=True, help="a folder written by generate")
     c.add_argument("--machine", nargs="+", required=True, help="bundled machine preset names")
@@ -772,7 +795,7 @@ def main(argv=None):
         bundle, tinman = prusa_presets.Bundle(args.bundle), TinmanKeys(args.tinman_src)
         reports = []
         for cid in args.printer_config:
-            presets, report = generate(bundle, cid, tinman, args.tool, args.suffix)
+            presets, report = generate(bundle, cid, tinman, args.tool, args.suffix, args.prusaslicer_version)
             write_presets(presets, args.out)
             reports.append(report)
             print(f"{cid}: {len(presets)} presets; unmapped keys: "
