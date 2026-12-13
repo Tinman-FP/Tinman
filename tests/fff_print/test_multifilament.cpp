@@ -622,6 +622,55 @@ TEST_CASE("Toolchange gcode is bracketed against FanMover splitting its moves", 
     CHECK(count_occurrences(gcode_str, ";_FAN_MOVER_SKIP_START") <= 1);
 }
 
+// Without a prime tower, GCode::set_extruder() lifts before the change filament G-code. That lift was always a
+// spiral, which drew a circle over the part on tool changers set to Normal Lift (the CORE One INDX profiles).
+TEST_CASE("The lift before a direct toolchange follows the filament's Z-hop type", "[MultiFilament][Regression]")
+{
+    const auto [z_hop_type, spiral] = GENERATE(table<std::string, bool>({
+        {"Normal Lift", false},
+        {"Slope Lift", true},
+        {"Spiral Lift", true},
+        {"Auto Lift", true},
+    }));
+    CAPTURE(z_hop_type);
+    const std::string marker = "; change filament here";
+    DynamicPrintConfig config = multifilament_config(2, {
+        { "skirt_loops",           0 },
+        { "brim_type",             "no_brim" },
+        { "print_sequence",        "by object" },
+        { "change_filament_gcode", marker },
+        { "gcode_comments",        true },
+        { "retraction_length",     "0.8" },
+        { "z_hop",                 "0.4" },
+        { "z_hop_types",           z_hop_type },
+        { "retract_lift_enforce",  "All Surfaces" },
+        // The objects are not arranged and sit around the origin. The writer falls back to a normal lift when the
+        // spiral's circle would leave the bed, so the bed has to take them in.
+        { "printable_area",        "-100x-100,100x-100,100x100,-100x100" },
+    });
+    const std::vector<std::vector<Slic3r::ConfigBase::SetDeserializeItem>> per_object_overrides = {
+        {}, { { "outer_wall_filament_id", "2" }, { "inner_wall_filament_id", "2" } }
+    };
+    const std::string gcode = slice_with_object_overrides({ cube(20), cube(20) }, config, per_object_overrides);
+
+    // The lift is written between the toolchange retraction and the change filament G-code. Without arc fitting a
+    // spiral lift is a run of G1 moves and only the first carries its comment. Loading the first filament lifts nothing.
+    size_t lifts = 0;
+    for (size_t change = gcode.find("\n" + marker + "\n"); change != std::string::npos;
+         change = gcode.find("\n" + marker + "\n", change + 1)) {
+        const size_t retract = gcode.rfind("; retract for toolchange", change);
+        if (retract == std::string::npos)
+            continue;
+        const std::string lift = gcode.substr(retract, change - retract);
+        INFO(lift);
+        REQUIRE(lift.find(marker) == std::string::npos);
+        ++lifts;
+        CHECK(lift.find(spiral ? "; spiral lift Z" : "; normal lift Z") != std::string::npos);
+        CHECK(lift.find(spiral ? "; normal lift Z" : "; spiral lift Z") == std::string::npos);
+    }
+    CHECK(lifts > 0);
+}
+
 TEST_CASE("Filament start and end G-code get the same placeholders on every toolchange path", "[MultiFilament]")
 {
     const std::string path = GENERATE(as<std::string>{}, "direct", "type1");
