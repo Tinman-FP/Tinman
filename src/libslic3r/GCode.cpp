@@ -161,6 +161,15 @@ namespace Slic3r {
 
 namespace {
 
+// The lift written in place, with no travel to climb along: before a tool change and before a timelapse photo. A
+// spiral, except for Normal Lift, which lifts straight up. A slope needs a travel, so it spirals too.
+LiftType in_place_lift_type(ZHopType z_hop_type)
+{
+    return z_hop_type == ZHopType::zhtAuto || z_hop_type == ZHopType::zhtSpiral || z_hop_type == ZHopType::zhtSlope ?
+               LiftType::SpiralLift :
+               LiftType::NormalLift;
+}
+
 // Follow XY commands in a generated G-code block. This deliberately handles
 // only standard motion/modal commands: an opaque macro that moves the head is
 // already outside the position guarantees made by GCodeWriter.
@@ -1524,10 +1533,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
         std::string toolchange_gcode_str;
 
-        ZHopType z_hope_type = ZHopType(gcodegen.config().z_hop_types.get_at(gcodegen.get_filament_config_index((int)gcodegen.writer().filament()->id())));
-        LiftType auto_lift_type = LiftType::NormalLift;
-        if (z_hope_type == ZHopType::zhtAuto || z_hope_type == ZHopType::zhtSpiral || z_hope_type == ZHopType::zhtSlope)
-            auto_lift_type = LiftType::SpiralLift;
+        const LiftType auto_lift_type = in_place_lift_type(
+            ZHopType(gcodegen.config().z_hop_types.get_at(gcodegen.get_filament_config_index((int) gcodegen.writer().filament()->id()))));
 
         // BBS: should be placed before toolchange parsing
         std::string toolchange_retract_str = gcodegen.retract(tcr.is_tool_change && !is_nozzle_change, false, auto_lift_type, true);
@@ -7358,10 +7365,7 @@ LayerResult GCode::process_layer(
     bool has_wipe_tower             = (layer_tools.has_wipe_tower && m_wipe_tower);
 
 
-    ZHopType z_hope_type = ZHopType(FILAMENT_CONFIG(z_hop_types));
-    LiftType auto_lift_type = LiftType::NormalLift;
-    if (z_hope_type == ZHopType::zhtAuto || z_hope_type == ZHopType::zhtSpiral || z_hope_type == ZHopType::zhtSlope)
-        auto_lift_type = LiftType::SpiralLift;
+    const LiftType auto_lift_type = in_place_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types)));
 
     // BBS: don't use lazy_raise when enable spiral vase
     gcode += this->change_layer(print_z);  // this will increase m_layer_index
@@ -13049,7 +13053,10 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     std::string change_filament_gcode = m_config.change_filament_gcode.value;
 
     // Move the lift gcode here which is in the change_filament_gcode originally
-    change_filament_gcode = this->retract(false, false, LiftType::SpiralLift, true) + change_filament_gcode;
+    // The outgoing filament's Z-hop type sets the lift, as on the prime tower. It was always a spiral, which drew a
+    // circle up to about 18 mm across over the part on tool changers set to Normal Lift.
+    change_filament_gcode = this->retract(false, false, in_place_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types))), true) +
+                            change_filament_gcode;
 
     std::string toolchange_gcode_parsed;
     //Orca: Ignore change_filament_gcode if is the first call for a tool change and manual_filament_change is enabled
