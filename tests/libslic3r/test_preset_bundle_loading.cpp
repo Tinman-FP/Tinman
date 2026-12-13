@@ -1918,7 +1918,7 @@ TEST_CASE("A project's edited filament keeps the preset's compatible printers an
     // For FirstSlotParentSelected only the parent the project inherits from is loaded, so it is the one selected.
     const std::string preset_name = load == Load::FirstSlotParentSelected ? "Parent PLA" : "My PLA";
     PresetCollection filaments(Preset::TYPE_FILAMENT, Preset::filament_options(),
-                               static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults()));
+                               static_print_config_ref(FullPrintConfig::defaults()));
     Preset &user = add_inmemory_preset(filaments, preset_name);
     user.is_project_embedded = load == Load::LaterSlotEmbedded;
     user.config.option<ConfigOptionStrings>("compatible_printers", true)->values = {"My Printer"};
