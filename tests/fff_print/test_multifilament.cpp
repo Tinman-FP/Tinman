@@ -644,23 +644,29 @@ TEST_CASE("The lift before a direct toolchange follows the filament's Z-hop type
         { "z_hop",                 "0.4" },
         { "z_hop_types",           z_hop_type },
         { "retract_lift_enforce",  "All Surfaces" },
+        // The objects are not arranged and sit around the origin. The writer falls back to a normal lift when the
+        // spiral's circle would leave the bed, so the bed has to take them in.
+        { "printable_area",        "-100x-100,100x-100,100x100,-100x100" },
     });
     const std::vector<std::vector<Slic3r::ConfigBase::SetDeserializeItem>> per_object_overrides = {
         {}, { { "outer_wall_filament_id", "2" }, { "inner_wall_filament_id", "2" } }
     };
     const std::string gcode = slice_with_object_overrides({ cube(20), cube(20) }, config, per_object_overrides);
 
-    // The lift is the last move written before the change filament G-code. Loading the first filament lifts nothing.
+    // The lift is written between the toolchange retraction and the change filament G-code. Without arc fitting a
+    // spiral lift is a run of G1 moves and only the first carries its comment. Loading the first filament lifts nothing.
     size_t lifts = 0;
     for (size_t change = gcode.find("\n" + marker + "\n"); change != std::string::npos;
          change = gcode.find("\n" + marker + "\n", change + 1)) {
-        const size_t      line_start = gcode.rfind('\n', change - 1) + 1;
-        const std::string line       = gcode.substr(line_start, change - line_start);
-        if (line.find("lift Z") == std::string::npos)
+        const size_t retract = gcode.rfind("; retract for toolchange", change);
+        if (retract == std::string::npos)
             continue;
+        const std::string lift = gcode.substr(retract, change - retract);
+        INFO(lift);
+        REQUIRE(lift.find(marker) == std::string::npos);
         ++lifts;
-        INFO(line);
-        CHECK(line.find(spiral ? "; spiral lift Z" : "; normal lift Z") != std::string::npos);
+        CHECK(lift.find(spiral ? "; spiral lift Z" : "; normal lift Z") != std::string::npos);
+        CHECK(lift.find(spiral ? "; normal lift Z" : "; spiral lift Z") == std::string::npos);
     }
     CHECK(lifts > 0);
 }
