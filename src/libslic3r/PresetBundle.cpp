@@ -6460,12 +6460,25 @@ DynamicPrintConfig PresetBundle::config_from_gcode(const std::string &path, Forw
             if (const ConfigOption *below = base.option(key); below != nullptr && static_cast<const ConfigOptionVectorBase *>(below)->size() > 0)
                 config.set_key_value(key, below->clone());
     Preset::normalize(config);
-    // The block holds flush_volumes_matrix already multiplied by the multiplier the slice used, so a
-    // multiplier of 1 keeps the purge volumes the file was sliced with. G-code from before 2.3.2 held the
-    // plain matrix and loses a multiplier other than 1.
-    for (const char *key : { "flush_multiplier", "flush_multiplier_fast" })
-        if (auto *multiplier = config.option<ConfigOptionFloats>(key))
-            std::fill(multiplier->values.begin(), multiplier->values.end(), 1.);
+    // The block holds flush_volumes_matrix already multiplied by the multiplier the slice used
+    // (GCode::append_full_config). Dividing that multiplier back out keeps the purge volumes the file was
+    // sliced with while the project keeps the file's own multiplier: these settings stay with the project and
+    // the printer after the preview, and every table the app recalculates later, as on a colour change, is
+    // scaled by that multiplier. prime_volume_mode is not in the block, so the multiplier divided out is the
+    // one this bundle's mode slices with. A nozzle with a multiplier of 0 purged nothing and keeps its empty
+    // block. G-code from before 2.3.2 held the plain table, which this enlarges, so it purges what the plain
+    // table does.
+    const bool   fast        = config.opt_enum<PrimeVolumeMode>("prime_volume_mode") == PrimeVolumeMode::pvmFast;
+    const auto  &multipliers = config.option<ConfigOptionFloats>(fast ? "flush_multiplier_fast" : "flush_multiplier")->values;
+    auto        &matrix      = config.option<ConfigOptionFloats>("flush_volumes_matrix")->values;
+    const size_t filaments   = config.option<ConfigOptionStrings>("filament_colour")->size();
+    const size_t block       = filaments * filaments;
+    // The block is multiplied only when the matrix has one filaments x filaments block per nozzle.
+    if (block > 1 && block * multipliers.size() == matrix.size())
+        for (size_t nozzle = 0; nozzle < multipliers.size(); ++nozzle)
+            if (multipliers[nozzle] > 0.)
+                for (size_t i = nozzle * block; i < (nozzle + 1) * block; ++i)
+                    matrix[i] /= multipliers[nozzle];
     return config;
 }
 
@@ -6839,6 +6852,9 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
             if (!print_compatible_printers.empty()) {
                 ConfigOptionStrings* compatible_printers = config.option<ConfigOptionStrings>("compatible_printers", true);
                 compatible_printers->values = print_compatible_printers;
+            } else {
+                // Without a stored list, load_external_preset does not apply compatible_printers over the local process the project names.
+                config.erase("compatible_printers");
             }
 
             load_preset(this->prints, 0, "print_settings_id", print_different_keys_set, std::string());
@@ -6850,6 +6866,10 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
             //BBS: add config related logs
             BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": load printer preset from printer_settings_id");
             load_preset(this->printers, num_filaments + 1, "printer_settings_id", printer_different_keys_set, std::string());
+            // Resets an edited process to the project's empty list when its local list leaves out the project's printer.
+            if (print_compatible_printers.empty() && this->prints.current_is_dirty() &&
+                !is_compatible_with_printer(this->prints.get_edited_preset_with_vendor_profile(), this->printers.get_edited_preset_with_vendor_profile()))
+                this->prints.get_edited_preset().config.option<ConfigOptionStrings>("compatible_printers", true)->values.clear();
 
             // 3) Now load the filaments. If there are multiple filament presets, split them and load them.
             auto old_filament_profile_names = config.option<ConfigOptionStrings>("filament_settings_id", true);
