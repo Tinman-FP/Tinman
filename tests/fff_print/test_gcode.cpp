@@ -123,9 +123,18 @@ TEST_CASE("The PA pattern defines its objects with the firmware's own commands",
     Model model;
     Test::init_print(std::vector<TriangleMesh>{Test::cube(20.)}, print, model, config);
     Calib_Params params;
-    params.mode = CalibMode::Calib_PA_Pattern;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.08;
+    params.step  = 0.002;
+    // The pattern is custom G-code at its layers, made from the handle object as Plater::_calib_pa_pattern_gen_gcode() does.
+    CalibPressureAdvancePattern pattern(params, config, false, *model.objects.front(), Vec3d::Zero());
+    model.plates_custom_gcodes[model.curr_plate_index] =
+        pattern.generate_custom_gcodes(config, false, *model.objects.front(), Vec3d::Zero());
+    print.apply(model, config);
     print.set_calib_params(params);
     const std::string gcode = Test::gcode(print);
+    REQUIRE(gcode.find("; start pressure advance pattern for layer") != std::string::npos);
 
     if (flavor == "klipper") {
         CHECK(gcode.find("\nEXCLUDE_OBJECT_DEFINE NAME=Orca-PA-Calibration-Test CENTER=0,0 POLYGON=") != std::string::npos);
