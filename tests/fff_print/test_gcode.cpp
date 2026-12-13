@@ -109,6 +109,65 @@ TEST_CASE("Klipper object labels name each copy without the characters Klipper c
     }
 }
 
+// Prusa's Buddy firmware (Marlin 2 flavor) reads 95 characters of a command and stops the print on a longer line
+// ("Gcode Cropped"). The PA pattern wrote Klipper's whole-bed EXCLUDE_OBJECT_DEFINE, 116 characters on the CORE One's
+// bed, for every flavor.
+TEST_CASE("The PA pattern defines its objects with the firmware's own commands", "[GCode][Calib][Regression]")
+{
+    const std::string flavor = GENERATE(as<std::string>{}, "klipper", "marlin2", "marlin", "reprapfirmware");
+    CAPTURE(flavor);
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"gcode_flavor", flavor}, {"exclude_object", "1"},
+                                   {"printable_area", "0x0,250x0,250x220,0x220"}});
+    Print print;
+    Model model;
+    Test::init_print(std::vector<TriangleMesh>{Test::cube(20.)}, print, model, config);
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.08;
+    params.step  = 0.002;
+    // The pattern is custom G-code at its layers, made from the handle object as Plater::_calib_pa_pattern_gen_gcode() does.
+    CalibPressureAdvancePattern pattern(params, config, false, *model.objects.front(), Vec3d::Zero());
+    model.plates_custom_gcodes[model.curr_plate_index] =
+        pattern.generate_custom_gcodes(config, false, *model.objects.front(), Vec3d::Zero());
+    print.apply(model, config);
+    print.set_calib_params(params);
+    const std::string gcode = Test::gcode(print);
+    REQUIRE(gcode.find("; start pressure advance pattern for layer") != std::string::npos);
+
+    if (flavor == "klipper") {
+        CHECK(gcode.find("\nEXCLUDE_OBJECT_DEFINE NAME=Orca-PA-Calibration-Test CENTER=0,0 POLYGON=") != std::string::npos);
+        return;
+    }
+    CHECK(gcode.find("EXCLUDE_OBJECT") == std::string::npos);
+    CHECK(gcode.find("\nM486 S0") != std::string::npos);
+    if (flavor == "reprapfirmware")
+        return;
+    std::string        too_long;
+    std::istringstream lines(gcode);
+    for (std::string line; std::getline(lines, line);)
+        if (line.substr(0, line.find(';')).size() > 95)
+            too_long += line + "\n";
+    INFO(too_long);
+    CHECK(too_long.empty());
+}
+
+TEST_CASE("A long object name is shortened to a Marlin command Buddy reads whole", "[GCode][Regression]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"gcode_flavor", "marlin2"}, {"exclude_object", "1"}});
+    Print print;
+    Model model;
+    Test::init_print(std::vector<TriangleMesh>{Test::cube(20.)}, print, model, config);
+    // "M486 A" leaves 89 bytes for the name; the 89th and 90th are a two-byte "é", which is not cut in half.
+    model.objects.front()->name = std::string(88, 'a') + "\xC3\xA9" + "bbbb";
+    print.apply(model, config);
+
+    const std::string gcode = Test::gcode(print);
+    CHECK(gcode.find("\nM486 A" + std::string(88, 'a') + "\n") != std::string::npos);
+}
+
 // The outline written to EXCLUDE_OBJECT_DEFINE is simplified with exclude_object_tolerance. A larger value must
 // leave fewer points, which keeps the exclude-object array small on printers that stall while parsing it.
 TEST_CASE("A larger exclude object tolerance writes fewer outline points", "[GCode]")
