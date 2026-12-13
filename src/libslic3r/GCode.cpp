@@ -13054,9 +13054,11 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
 
     // Move the lift gcode here which is in the change_filament_gcode originally
     // The outgoing filament's Z-hop type sets the lift, as on the prime tower. It was always a spiral, which drew a
-    // circle up to about 18 mm across over the part on tool changers set to Normal Lift.
-    change_filament_gcode = this->retract(false, false, in_place_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types))), true) +
-                            change_filament_gcode;
+    // circle up to about 18 mm across over the part on tool changers set to Normal Lift. Loading the first filament
+    // has no outgoing one, and retract() writes nothing then.
+    if (m_writer.filament() != nullptr)
+        change_filament_gcode = this->retract(false, false, in_place_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types))), true) +
+                                change_filament_gcode;
 
     std::string toolchange_gcode_parsed;
     //Orca: Ignore change_filament_gcode if is the first call for a tool change and manual_filament_change is enabled
