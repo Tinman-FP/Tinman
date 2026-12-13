@@ -3392,6 +3392,7 @@ std::pair<Preset*, bool> PresetCollection::load_external_preset(
         it = this->find_preset_renamed(original_name);
         found = it != m_presets.end();
     }
+    const bool found_by_name = found;
     // Tinman: an embedded preset is stored without its filament_id, and load_project_embedded_presets can only take
     // a parent's, so a reopened project's copy of a parentless preset had none. The project names it for the slot.
     if (found && it->is_project_embedded && it->filament_id.empty() && m_type == Preset::TYPE_FILAMENT)
@@ -3415,6 +3416,13 @@ std::pair<Preset*, bool> PresetCollection::load_external_preset(
             }
             return nullptr;
         }, &keys);
+    // A project stores no filament compatible lists and a process's only as print_compatible_printers, so cfg fills a missing list from the default or parent preset, which is not applied over an existing preset.
+    // Tinman: unlike OrcaSlicer #17770, a new "Name(project.3mf)" filament copy keeps no list, so it stays compatible with
+    // the project's own printer copy; save_current_preset gives it its source's list when it is saved to the library.
+    if (m_type == Preset::TYPE_FILAMENT || (m_type == Preset::TYPE_PRINT && found_by_name && !combined_config.has("compatible_printers")))
+        keys.erase(std::remove_if(keys.begin(), keys.end(),
+                                  [](const std::string &key) { return key == "compatible_printers" || key == "compatible_prints"; }),
+                   keys.end());
     std::string                 &inherits = Preset::inherits(cfg);
 
     //BBS: add config related logs
