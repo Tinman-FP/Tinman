@@ -369,7 +369,7 @@ static void belt_brim_band_paths(const BeltBrimContext      &bc,
 
         // A bead as tall as the clearance and line_pitch apart from the next fills exactly
         // one pitch x clearance cell of the sheet, at any clearance.  (with_cross_section()
-        // makes a round bead of a quarter of the area asked for when the cell is small.)
+        // makes a round bead instead when the cell is small.)
         const float height_f = float(clearance);
         const Flow  f(Flow::rounded_rectangle_extrusion_width_from_spacing(float(line_pitch), height_f), height_f,
                       bc.brim_flow.nozzle_diameter());
