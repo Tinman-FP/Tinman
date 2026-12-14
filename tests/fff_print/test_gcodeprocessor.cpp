@@ -373,6 +373,53 @@ TEST_CASE("Line ends of the exported G-code mark every newline in the file", "[G
     CHECK(difference.first == result.lines_ends.end());
 }
 
+// The 2026-12-13 Qidi Plus 4 report: G-Flex PETG on a 70 C bed, above its 63 C vitrification temperature, was
+// told to open the chamber although its exhaust fan ran throughout the print.
+TEST_CASE("The bed temperature warning allows for an exhaust fan that vents the chamber", "[GCodeProcessor][Regression]")
+{
+    struct Case
+    {
+        const char* name;
+        bool        air_filtration; // the printer has an exhaust fan
+        bool        exhaust;        // the filament runs it during the print
+        int         chamber;        // the filament heats the chamber to this, 0 for not at all
+        bool        warned;
+    };
+    const auto test_case = GENERATE(values<Case>({
+        {"no exhaust fan", true, false, 0, true},
+        {"the exhaust fan runs during the print", true, true, 0, false},
+        {"a printer without air filtration", false, true, 0, true},
+        {"the chamber is heated to the vitrification temperature", true, true, 63, true},
+        {"the chamber is heated below it", true, true, 45, false},
+    }));
+    INFO(test_case.name);
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    for (const char* plate : {"supertack_plate_temp", "cool_plate_temp", "textured_cool_plate_temp", "eng_plate_temp",
+                              "hot_plate_temp", "textured_plate_temp"}) {
+        config.set_deserialize_strict(plate, "70");
+        config.set_deserialize_strict(std::string(plate) + "_initial_layer", "70");
+    }
+    config.set_deserialize_strict({
+        {"temperature_vitrification", 63},
+        {"support_air_filtration", test_case.air_filtration},
+        {"activate_air_filtration", test_case.exhaust},
+        {"activate_air_filtration_during_print", true},
+        {"during_print_exhaust_fan_speed", 70},
+        {"activate_chamber_temp_control", test_case.chamber > 0},
+        {"chamber_temperature", test_case.chamber},
+    });
+    Print print;
+    Model model;
+    Test::init_print({Test::cube(20)}, print, model, config);
+    GCodeProcessorResult result;
+    const std::string    gcode = Test::gcode(print, &result);
+    REQUIRE((gcode.find("M140 S70") != std::string::npos || gcode.find("M190 S70") != std::string::npos));
+    const bool warned = std::any_of(result.warnings.begin(), result.warnings.end(), [](const GCodeProcessorResult::SliceWarning& w) {
+        return w.msg == BED_TEMP_TOO_HIGH_THAN_FILAMENT;
+    });
+    CHECK(warned == test_case.warned);
+}
+
 TEST_CASE("Reloaded moves name their lines in G-code a script rewrote in place", "[GCodeProcessor]")
 {
     Print print;

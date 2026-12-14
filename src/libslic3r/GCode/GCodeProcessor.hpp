@@ -1364,6 +1364,11 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         ExtruderTemps m_extruder_temps;
         bool  m_is_XL_printer = false;
         int m_highest_bed_temp;
+        // Tinman: per filament, the exhaust fan speed it runs during the print and the chamber temperature
+        // it heats to (0 for none), for the bed temperature warning. Filled by apply_config.
+        bool             m_support_air_filtration{false};
+        std::vector<int> m_filament_exhaust_fan_speed;
+        std::vector<int> m_filament_chamber_temp;
         float m_extruded_last_z;
         float m_first_layer_height; // mm
         float m_zero_layer_height; // mm
@@ -1763,6 +1768,9 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         float get_filament_unload_time(size_t extruder_id);
         float get_extruder_change_time(size_t extruder_id);
         int   get_filament_vitrification_temperature(size_t extrude_id);
+        void  apply_chamber_config(bool support_air_filtration, const std::vector<unsigned char>& activate_air_filtration,
+                                   const std::vector<unsigned char>& during_print, const std::vector<int>& exhaust_fan_speed,
+                                   const std::vector<unsigned char>& chamber_temp_control, const std::vector<int>& chamber_temp);
         void process_custom_gcode_time(CustomGCode::Type code);
         void process_filaments(CustomGCode::Type code);
 
