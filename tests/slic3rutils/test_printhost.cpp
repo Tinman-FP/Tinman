@@ -292,6 +292,7 @@ std::vector<std::string> queue_events(bool accept)
     events.progress = [log](size_t, int progress) { log->add("progress " + std::to_string(progress), progress >= 100); };
     events.error    = [log](size_t, wxString error) { log->add("error " + error.ToStdString(), true); };
     events.cancel   = [log](size_t) { log->add("cancel", true); };
+    events.info     = [log](size_t, wxString tag, wxString status) { log->add(tag.ToStdString() + " " + status.ToStdString()); };
     PrintHostJobQueue queue(events);
 
     PrintHostJob job;
@@ -585,12 +586,15 @@ TEST_CASE("An upload reaches 100% only once the printer has accepted it", "[Prin
 {
     SECTION("the printer stores the file")
     {
-        CHECK(queue_events(true) == std::vector<std::string>{"progress 0", "progress 50", "progress 99", "all bytes sent", "progress 100"});
+        CHECK(queue_events(true) == std::vector<std::string>{"progress 0", "progress 50", "progress 99",
+                                                             "status Waiting for the printer to confirm", "all bytes sent",
+                                                             "progress 100"});
     }
     SECTION("the printer refuses the file after every byte arrived")
     {
-        CHECK(queue_events(false) ==
-              std::vector<std::string>{"progress 0", "progress 50", "progress 99", "all bytes sent", "error File is loaded, upload not permitted"});
+        CHECK(queue_events(false) == std::vector<std::string>{"progress 0", "progress 50", "progress 99",
+                                                              "status Waiting for the printer to confirm", "all bytes sent",
+                                                              "error File is loaded, upload not permitted"});
     }
 }
 
@@ -782,15 +786,16 @@ struct UploadResult
     double      seconds = 0.;
 };
 
-// PUTs `file` to `host` as a monitored upload, aborted after `stall_timeout` seconds without progress.
-UploadResult monitored_put(const LocalHost &host, const GcodeFile &file, long stall_timeout)
+// PUTs `file` to `host` as a monitored upload, aborted after `stall_timeout` seconds without progress
+// or `reply_timeout` seconds without a reply after the last byte.
+UploadResult monitored_put(const LocalHost &host, const GcodeFile &file, long stall_timeout, long reply_timeout = 30)
 {
     UploadResult result;
     const auto   start = std::chrono::steady_clock::now();
     Http::put("http://" + host.address() + "/upload")
         .set_put_body(file.path())
         .timeout_max(60) // a stall that goes unnoticed fails the test instead of hanging it
-        .monitor_upload("Test", stall_timeout)
+        .monitor_upload("Test", stall_timeout, reply_timeout)
         .on_complete([&](std::string, unsigned status) {
             result.completed = true;
             result.status    = status;
@@ -899,6 +904,31 @@ TEST_CASE("The wait for a print host's reply after the last byte is not a stall"
     CHECK(result.completed);
     CHECK(result.status == 201);
     CHECK(result.seconds >= 2.5);
+}
+
+// The 2026-12-13 Prusa CORE One INDX report: PrusaLink took every byte in 29 s, then sent no reply for 26
+// minutes, while Tinman showed "Uploading". The same file's next upload got its reply 3.7 s after the last byte.
+TEST_CASE("A print host that sends no reply after the last byte is given up on", "[PrintHost][Upload]")
+{
+    LocalHost host([](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &stop) {
+        read_body(socket, request);
+        while (!stop)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    });
+    GcodeFile    file(256 << 10);
+    InfoLog      log;
+    UploadResult result = monitored_put(host, file, 1, 2);
+    INFO("error: " << result.error << ", after " << result.seconds << " s");
+
+    CHECK_FALSE(result.completed);
+    CHECK_THAT(result.error, Catch::Matchers::StartsWith(Http::UploadUnansweredError));
+    CHECK(result.seconds >= 2.);
+    CHECK(result.seconds < 30.);
+    CHECK_THAT(log.line("Test upload: "), Catch::Matchers::ContainsSubstring("no reply after"));
+    // What the user is shown.
+    const std::string shown = format_error("", result.error, 0);
+    CHECK_THAT(shown, Catch::Matchers::StartsWith("The printer received the whole file"));
+    CHECK_THAT(shown, Catch::Matchers::ContainsSubstring(std::to_string(PrintHost::UploadReplyTimeout / 60) + " minutes"));
 }
 
 TEST_CASE("A print host upload logs its size, time and speed without the printer's address", "[PrintHost][Upload]")

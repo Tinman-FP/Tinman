@@ -1582,9 +1582,12 @@ std::vector<PrintHostQueueDialog::JobStatus> PrintHostQueueDialog::job_statuses(
     static const char *const names[] = {"queued", "uploading", "error", "cancelling", "cancelled", "completed"};
     std::vector<JobStatus>   jobs;
     for (int i = 0; i < job_list->GetItemCount() && i < static_cast<int>(upload_names.size()); ++i) {
-        wxVariant error;
+        wxVariant error, status, progress;
         job_list->GetValue(error, i, COL_ERRORMSG);
-        jobs.push_back({names[get_state(i)], upload_names[i].first, upload_names[i].second, into_u8(error.GetString())});
+        job_list->GetValue(status, i, COL_STATUS);
+        job_list->GetValue(progress, i, COL_PROGRESS);
+        jobs.push_back({names[get_state(i)], upload_names[i].first, upload_names[i].second, into_u8(error.GetString()),
+                        into_u8(status.GetString()), int(progress.GetLong())});
     }
     return jobs;
 }

@@ -218,6 +218,11 @@ wxString PrintHost::format_error(const std::string &body, const std::string &err
             return GUI::format_wxstr(_L("The upload stalled: no data got through for %1% seconds, so Tinman stopped it. "
                                         "Check that the printer is on and its network connection works, then send the job again."),
                                      UploadStallTimeout);
+        } else if (boost::starts_with(error, Http::UploadUnansweredError)) {
+            return GUI::format_wxstr(_L("The printer received the whole file but sent no reply for %1% minutes, so Tinman stopped "
+                                        "waiting. Check the printer before you send the job again: the file may already be on it, "
+                                        "or printing."),
+                                     UploadReplyTimeout / 60);
         }else if(error.find("curl:Couldn't resolve host name")!= std::string::npos){
             return _L("The Hostname/IP/URL could not be parsed, please check it and try again.");
         } else if (error.find("Connection was reset") != std::string::npos){
@@ -256,6 +261,8 @@ struct PrintHostJobQueue::priv
     PrintHostJobQueue::Events events; // used when there is no dialog
     // The running job's host sent DispatchedInfoTag: Cancel can no longer hide its outcome.
     bool job_dispatched = false;
+    // The running job has sent its last byte and says so on its status line.
+    bool job_awaits_reply = false;
 
     priv(PrintHostJobQueue *q) : q(q) {}
 
@@ -433,6 +440,11 @@ void PrintHostJobQueue::priv::progress_fn(Http::Progress progress, bool &cancel)
             emit_progress(gui_progress);
             prev_progress = gui_progress;
         }
+        // Otherwise "Uploading" stays up, with nothing moving, for as long as the printer takes to reply.
+        if (progress.ultotal > 0 && progress.ulnow == progress.ultotal && !job_awaits_reply) {
+            job_awaits_reply = true;
+            emit_info(PrintHostJobQueue::StatusInfoTag, _L("Waiting for the printer to confirm"));
+        }
     }
 }
 
@@ -519,7 +531,8 @@ bool PrintHostJobQueue::upload_job(PrintHostJob &job, PrintHost::ProgressFn prog
 
 void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 {
-    job_dispatched = false;
+    job_dispatched   = false;
+    job_awaits_reply = false;
     emit_progress(0);   // Indicate the upload is starting
 
     bool success = PrintHostJobQueue::upload_job(the_job,
