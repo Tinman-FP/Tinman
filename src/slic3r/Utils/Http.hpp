@@ -105,13 +105,14 @@ public:
     // Sets a maximum total request timeout in seconds
     Http& timeout_max(long timeout);
     // For print host uploads. Aborts the request when no byte of its body has been sent for
-    // `stall_timeout` seconds while some of it is still unsent; on_error() then gets an error that
-    // starts with UploadStalledError. A slow upload that keeps moving is never aborted, and the wait
-    // for the reply after the last byte is not timed. Logs one info line when the request ends: the
-    // bytes sent, the seconds and the average speed, under `label` (never the URL, which holds the
-    // printer's address).
-    Http& monitor_upload(std::string label, long stall_timeout);
-    static constexpr const char *UploadStalledError = "Upload stalled";
+    // `stall_timeout` seconds while some of it is still unsent (on_error() then gets an error that
+    // starts with UploadStalledError), or when no reply has come `reply_timeout` seconds after the last
+    // byte (UploadUnansweredError). A slow upload that keeps moving is never aborted. Logs one info line
+    // when the request ends: the bytes sent, the seconds and the average speed, under `label` (never the
+    // URL, which holds the printer's address).
+    Http& monitor_upload(std::string label, long stall_timeout, long reply_timeout);
+    static constexpr const char *UploadStalledError    = "Upload stalled";
+    static constexpr const char *UploadUnansweredError = "Upload unanswered";
 	// Sets a maximum size of the data that can be received.
 	// A value of zero sets the default limit, which is is 5MB.
 	Http& size_limit(size_t sizeLimit);

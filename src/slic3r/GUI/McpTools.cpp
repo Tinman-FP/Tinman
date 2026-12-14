@@ -329,6 +329,8 @@ std::string upload_error(const PrintHostQueueDialog::JobStatus& job) { return jo
 json upload_json(const PrintHostQueueDialog::JobStatus& job)
 {
     json entry = {{"host", without_credentials(job.host)}, {"file", job.file}, {"state", job.state}};
+    if (job.state == "uploading")
+        entry.update({{"progress", job.progress}, {"status", job.status}});
     if (!job.error.empty())
         entry["error"] = upload_error(job);
     return entry;

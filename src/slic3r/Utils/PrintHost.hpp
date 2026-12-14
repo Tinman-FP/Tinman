@@ -62,6 +62,10 @@ public:
 
     // Seconds without a byte of the file sent before an upload is aborted as stalled (Http::monitor_upload).
     static constexpr long UploadStallTimeout = 120;
+    // Seconds without a reply after the file's last byte before Tinman stops waiting (Http::monitor_upload).
+    // PrusaLink replies in seconds (3.7 s on a CORE One INDX) and a Snapmaker U1 in about 90 s; one INDX
+    // upload got no reply for 26 minutes.
+    static constexpr long UploadReplyTimeout = 300;
 
     virtual const char* get_name() const = 0;
 

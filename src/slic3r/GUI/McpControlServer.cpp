@@ -507,6 +507,7 @@ struct McpToolRun
     std::function<std::optional<json>()> poll;         // Written by the start on the GUI thread,
     std::chrono::seconds                 poll_timeout{}; // read after it is done
     Clock::time_point                    deadline;
+    Clock::time_point                    paused_since{}; // Waiting for the assistant to answer a dialog
     bool                                 polling{false};
 };
 
@@ -699,6 +700,12 @@ json McpControlServer::run_tool(const std::string& tool, const json& arguments)
 json McpControlServer::continue_run(const std::shared_ptr<McpToolRun>& run)
 {
     m_interrupted.reset();
+    if (run->paused_since != Clock::time_point{}) {
+        // The time the assistant took to answer is not the tool's: a send dialog read and answered over a
+        // few minutes used up a `print` call's time to start.
+        run->deadline += Clock::now() - run->paused_since;
+        run->paused_since = {};
+    }
     for (;;) {
         if (!run->call) {
             // Between polls; the start succeeded.
@@ -748,7 +755,8 @@ json McpControlServer::continue_run(const std::shared_ptr<McpToolRun>& run)
         if (ended == Ended::Timeout)
             return error_reply("Tinman did not finish `" + run->tool + "` in time. It may be busy; check with `status`.");
         if (ended == Ended::Dialog) {
-            m_interrupted = run;
+            m_interrupted     = run;
+            run->paused_since = Clock::now();
             return ok_reply(json{{"status", "waiting_for_dialog"},
                                  {"tool", run->tool},
                                  {"dialog", read_dialog()},

@@ -102,10 +102,12 @@ public:
     void get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret);
     bool has_active_job(const std::string &host);
     // Every job as the list shows it, oldest first, for the assistant tools. `state` is queued,
-    // uploading, error, cancelling, cancelled or completed.
+    // uploading, error, cancelling, cancelled or completed; `status` is the list's text for it, such as
+    // a host's own status line.
     struct JobStatus
     {
-        std::string state, host, file, error;
+        std::string state, host, file, error, status;
+        int         progress = 0;
     };
     std::vector<JobStatus> job_statuses();
 
