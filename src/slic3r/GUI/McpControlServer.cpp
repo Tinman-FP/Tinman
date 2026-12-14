@@ -706,13 +706,34 @@ json McpControlServer::continue_run(const std::shared_ptr<McpToolRun>& run)
         run->deadline += Clock::now() - run->paused_since;
         run->paused_since = {};
     }
+    const auto dialog_reply = [&]() {
+        m_interrupted     = run;
+        run->paused_since = Clock::now();
+        return ok_reply(json{{"status", "waiting_for_dialog"},
+                             {"tool", run->tool},
+                             {"dialog", read_dialog()},
+                             {"next", "Answer it with the `dialog` tool; `" + run->tool + "` then finishes and returns its result."}});
+    };
+    Clock::time_point held_since{}; // Since when a dialog has held up the polls
     for (;;) {
         if (!run->call) {
             // Between polls; the start succeeded.
             if (Clock::now() > run->deadline)
                 return error_reply("`" + run->tool + "` is still running after its time limit. Check with `status`.");
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
-            run->call = post_to_gui([poll = run->poll]() {
+            // A dialog the tool brought up, such as the slicing warnings an export shows, comes before its result:
+            // the work may finish behind the dialog, and the result would then leave it in the next tool's way.
+            if (m_modals->waiting) {
+                if (held_since == Clock::time_point{})
+                    held_since = Clock::now();
+                else if (Clock::now() - held_since > std::chrono::milliseconds(500))
+                    return dialog_reply();
+                continue;
+            }
+            held_since = {};
+            run->call  = post_to_gui([poll = run->poll, modals = m_modals]() {
+                if (modals->waiting) // Opened since the check above; the next round reports it.
+                    return json();
                 std::optional<json> result = poll();
                 return result ? ok_reply(std::move(*result)) : json();
             });
@@ -754,14 +775,8 @@ json McpControlServer::continue_run(const std::shared_ptr<McpToolRun>& run)
             return error_reply("Tinman is closing.");
         if (ended == Ended::Timeout)
             return error_reply("Tinman did not finish `" + run->tool + "` in time. It may be busy; check with `status`.");
-        if (ended == Ended::Dialog) {
-            m_interrupted     = run;
-            run->paused_since = Clock::now();
-            return ok_reply(json{{"status", "waiting_for_dialog"},
-                                 {"tool", run->tool},
-                                 {"dialog", read_dialog()},
-                                 {"next", "Answer it with the `dialog` tool; `" + run->tool + "` then finishes and returns its result."}});
-        }
+        if (ended == Ended::Dialog)
+            return dialog_reply();
 
         json value = std::move(run->call->value);
         run->call.reset();
