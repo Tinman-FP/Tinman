@@ -774,6 +774,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "extrusion_rate_smoothing_external_perimeter_only",
         "reduce_infill_retraction",
         "filename_format",
+        "binary_gcode",
         "retraction_minimum_travel",
         "retract_before_wipe",
         // Orca:
@@ -6233,7 +6234,12 @@ std::string Print::output_filename(const std::string &filename_base) const
     }
     config.set_key_value("filament_name", new ConfigOptionString(filament_name));
 
-    return this->PrintBase::output_filename(m_config.filename_format.value, ".gcode", filename_base, &config);
+    // Tinman: binary G-code is named .bgcode, and the name is what has it written as binary.
+    std::string filename = this->PrintBase::output_filename(m_config.filename_format.value, m_config.binary_gcode ? ".bgcode" : ".gcode",
+                                                            filename_base, &config);
+    if (m_config.binary_gcode && boost::iends_with(filename, ".gcode"))
+        filename.insert(filename.size() - 5, 1, filename[filename.size() - 5] == 'G' ? 'B' : 'b');
+    return filename;
 }
 
 std::string Print::get_model_name() const

@@ -125,8 +125,8 @@ json build_definitions()
                                         {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 2048}, {"description", "Pixels. Default 768."}}}})));
     tools.push_back(tool("export",
                          "Exports the sliced result to `path`: a path ending in .gcode writes the current plate's G-code, one "
-                         "ending in .gcode.3mf writes a sliced 3MF (all plates with all_plates). Slice first. Nothing is sent to "
-                         "a printer.",
+                         "ending in .bgcode the same as binary G-code (Prusa printers), and one ending in .gcode.3mf a sliced "
+                         "3MF (all plates with all_plates). Slice first. Nothing is sent to a printer.",
                          object_schema({{"path", {{"type", "string"}, {"description", "Absolute path."}}},
                                         {"all_plates", {{"type", "boolean"}}}},
                                        {"path"})));

@@ -274,6 +274,8 @@ set(lisbslic3r_sources
     GCode/BeltKinematics.hpp
     GCode/MachineKinematics.cpp
     GCode/MachineKinematics.hpp
+    GCode/BinaryGCode.cpp
+    GCode/BinaryGCode.hpp
     GCode/ConflictChecker.cpp
     GCode/ConflictChecker.hpp
     GCode/CoolingBuffer.cpp
@@ -738,6 +740,8 @@ target_include_directories(libslic3r SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 
 find_package(JPEG REQUIRED)
 find_package(Draco REQUIRED)
+# Binary G-code (.bgcode); Convert reads it back in the tests.
+find_package(LibBGCode REQUIRED COMPONENTS Convert)
 
 set(OCCT_LIBS
     TKDESTEP
@@ -824,6 +828,7 @@ target_link_libraries(libslic3r
         draco::draco
         glu-libtess
         JPEG::JPEG
+        LibBGCode::bgcode_binarize
         libslic3r_cgal
         mcut
         noise::noise

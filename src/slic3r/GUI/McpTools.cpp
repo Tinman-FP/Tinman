@@ -54,6 +54,7 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ConfigResolutionTrace.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
+#include "libslic3r/GCode/BinaryGCode.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
@@ -838,8 +839,8 @@ McpToolOutcome export_sliced(const json& args)
             throw McpError("Tinman could not write \"" + path + "\".");
         return {json{{"exported", path}, {"bytes", fs::file_size(fs::path(path))}}};
     }
-    if (!boost::algorithm::iends_with(path, ".gcode"))
-        throw McpError("The `path` ends in .gcode or .gcode.3mf.");
+    if (!boost::algorithm::iends_with(path, ".gcode") && !is_binary_gcode_path(path))
+        throw McpError("The `path` ends in .gcode, .bgcode or .gcode.3mf.");
     if (all_plates)
         throw McpError("G-code is exported one plate at a time; select the plate with `show`.");
 

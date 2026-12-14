@@ -383,6 +383,9 @@ endif ()
 # The order of includes respects the dependencies between libraries
 set(DEP_Boost_COMPONENTS system iostreams filesystem thread log locale regex date_time)
 include(Boost/Boost.cmake)
+# Binary G-code (.bgcode) for Prusa printers.
+include(heatshrink/heatshrink.cmake)
+include(LibBGCode/LibBGCode.cmake)
 
 include(Cereal/Cereal.cmake)
 include(Qhull/Qhull.cmake)
@@ -487,6 +490,7 @@ set(_dep_list
     ${ZLIB_PKG}
     ${EXPAT_PKG}
     dep_libnoise
+    dep_LibBGCode
     dep_python3
     dep_wxInspector
     dep_FFMPEG
