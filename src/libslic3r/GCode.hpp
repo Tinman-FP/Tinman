@@ -235,6 +235,8 @@ struct LayerResult {
     bool        nop_layer_result { false };
     // Top Z of the layer, for the cooling buffer's long-layer warning.
     double      print_z { 0. };
+    // The last layer of process_layers(): the cooling buffer writes every layer it still holds.
+    bool        last_layer { false };
 
     static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
 };

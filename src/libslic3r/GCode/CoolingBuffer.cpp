@@ -17,6 +17,7 @@
 #include <cmath>
 #include <charconv>
 #include <cstring>
+#include <deque>
 #include <cstdio>
 #include <iostream>
 #include <iterator>
@@ -42,18 +43,50 @@
 
 namespace Slic3r {
 
-CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_gcodegen(gcodegen), m_toolchange_prefix(gcodegen.writer().toolchange_prefix()), m_current_extruder(0), m_current_nozzle(0)
+// Tinman: cooling_layer_time_step. The layers held until the layers after them within the window are known, and
+// the times of the layers before them.
+struct CoolingBuffer::LayerTimeStep
+{
+    struct Layer
+    {
+        std::string        gcode;
+        size_t             layer_id;
+        double             print_z;
+        // The parser's position and extruder where the layer starts, to parse it again.
+        std::vector<float> start_pos;
+        unsigned int       start_extruder;
+        // After the slowdown for the minimum layer time.
+        float              seconds;
+        // Can make the layers around it slow down. The first layer of a run is slow on purpose and cannot.
+        bool               source;
+    };
+    explicit LayerTimeStep(size_t window) : window(window) {}
+    const size_t      window;
+    std::deque<Layer> held;
+    // The layers written before the held ones in this run, newest last, at most window of them.
+    std::deque<std::pair<float, bool>> written;
+    bool              run_start { true };
+};
+
+CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_gcodegen(gcodegen), m_toolchange_prefix(gcodegen.writer().toolchange_prefix()), m_current_extruder(0), m_current_nozzle(0), m_parse_extruder(0)
 {
     this->reset(gcodegen.writer().get_position());
 
     const std::vector<Extruder> &extruders = gcodegen.writer().extruders();
     m_extruder_ids.reserve(extruders.size());
+    size_t layer_time_step_window = 0;
     for (const Extruder &ex : extruders) {
         m_num_extruders = std::max(ex.id() + 1, m_num_extruders);
         m_extruder_ids.emplace_back(ex.id());
+        if (m_config.slow_down_for_layer_cooling.get_at(ex.id()))
+            layer_time_step_window = std::max(layer_time_step_window,
+                                              CoolingBuffer::layer_time_step_window(float(m_config.cooling_layer_time_step.get_at(ex.id()))));
     }
-
+    if (layer_time_step_window > 0)
+        m_layer_time_step = std::make_unique<LayerTimeStep>(layer_time_step_window);
 }
+
+CoolingBuffer::~CoolingBuffer() = default;
 
 void CoolingBuffer::reset(const Vec3d &position)
 {
@@ -421,7 +454,7 @@ finished:
 	return new_feedrate;
 }
 
-std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z)
+std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z, bool last_layer)
 {
     // Cache the input G-code.
     if (m_gcode.empty())
@@ -429,11 +462,15 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
     else
         m_gcode += gcode;
 
+    if (m_layer_time_step)
+        return this->process_layer_with_time_step(layer_id, flush || last_layer, print_z, last_layer);
+
     std::string out;
     if (flush) {
         // This is either an object layer or the very last print layer. Calculate cool down over the collected support layers
         // and one object layer.
-        std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos);
+        unsigned int extruder = m_current_extruder;
+        std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos, extruder);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
         out = this->apply_layer_cooldown(m_gcode, layer_id, print_z, layer_time_stretched, per_extruder_adjustments);
         m_gcode.clear();
@@ -441,9 +478,85 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
     return out;
 }
 
+size_t CoolingBuffer::layer_time_step_window(float ratio)
+{
+    if (ratio <= 0.f)
+        return 0;
+    ratio = std::max(ratio, layer_time_step_min_ratio);
+    return std::min(layer_time_step_max_window, size_t(std::ceil(std::log(32.f) / std::log(ratio))));
+}
+
+float CoolingBuffer::layer_time_step_target(const std::vector<float> &seconds, const std::vector<bool> &sources, size_t index, float ratio)
+{
+    const size_t window = layer_time_step_window(ratio);
+    ratio = std::max(ratio, layer_time_step_min_ratio);
+    float target = 0.f;
+    for (size_t j = index > window ? index - window : 0; j < std::min(seconds.size(), index + window + 1); ++ j)
+        if (j != index && sources[j])
+            target = std::max(target, seconds[j] / std::pow(ratio, float(j > index ? j - index : index - j)));
+    return target;
+}
+
+std::string CoolingBuffer::process_layer_with_time_step(size_t layer_id, bool flush, double print_z, bool last_layer)
+{
+    LayerTimeStep &step = *m_layer_time_step;
+    if (flush) {
+        LayerTimeStep::Layer layer { std::move(m_gcode), layer_id, print_z, m_current_pos, m_parse_extruder, 0.f, ! step.run_start };
+        m_gcode.clear();
+        // The layer's own time, after the slowdown for the minimum layer time, for the layers around it.
+        std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(layer.gcode, m_current_pos, m_parse_extruder);
+        layer.seconds = this->calculate_layer_slowdown(per_extruder_adjustments);
+        step.run_start = false;
+        step.held.emplace_back(std::move(layer));
+    }
+    std::string out;
+    while (step.held.size() > step.window || (last_layer && ! step.held.empty()))
+        out += this->write_held_layer();
+    if (last_layer) {
+        // A print by object starts over with each object.
+        step.written.clear();
+        step.run_start = true;
+    }
+    return out;
+}
+
+// Slows down the oldest held layer for the layers around it, and writes it.
+std::string CoolingBuffer::write_held_layer()
+{
+    LayerTimeStep       &step  = *m_layer_time_step;
+    LayerTimeStep::Layer layer = std::move(step.held.front());
+    step.held.pop_front();
+    std::vector<float> seconds;
+    std::vector<bool>  sources;
+    for (const auto &[written_seconds, source] : step.written) {
+        seconds.emplace_back(written_seconds);
+        sources.emplace_back(source);
+    }
+    const size_t index = seconds.size();
+    seconds.emplace_back(layer.seconds);
+    sources.emplace_back(layer.source);
+    for (const LayerTimeStep::Layer &held : step.held) {
+        seconds.emplace_back(held.seconds);
+        sources.emplace_back(held.source);
+    }
+
+    std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(layer.gcode, layer.start_pos, layer.start_extruder);
+    for (PerExtruderAdjustments &adj : per_extruder_adjustments)
+        adj.slow_down_layer_time = std::max(adj.slow_down_layer_time,
+            layer_time_step_target(seconds, sources, index, float(m_config.cooling_layer_time_step.get_at(adj.extruder_id))));
+    const float layer_time = this->calculate_layer_slowdown(per_extruder_adjustments);
+    std::string out        = this->apply_layer_cooldown(layer.gcode, layer.layer_id, layer.print_z, layer_time, per_extruder_adjustments);
+    m_layer_times.back().stepped_seconds = std::max(0.f, layer_time - layer.seconds);
+
+    step.written.emplace_back(layer.seconds, layer.source);
+    if (step.written.size() > step.window)
+        step.written.pop_front();
+    return out;
+}
+
 // Parse the layer G-code for the moves, which could be adjusted.
 // Return the list of parsed lines, bucketed by an extruder.
-std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::string &gcode, std::vector<float> &current_pos) const
+std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::string &gcode, std::vector<float> &current_pos, unsigned int &current_extruder) const
 {
     std::vector<PerExtruderAdjustments> per_extruder_adjustments(m_extruder_ids.size());
     std::vector<size_t>                 map_extruder_to_per_extruder_adjustment(m_num_extruders, 0);
@@ -462,7 +575,6 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
         map_extruder_to_per_extruder_adjustment[extruder_id] = i;
     }
 
-    unsigned int      current_extruder  = m_current_extruder;
     PerExtruderAdjustments *adjustment  = &per_extruder_adjustments[map_extruder_to_per_extruder_adjustment[current_extruder]];
     const char       *line_start = gcode.c_str();
     const char       *line_end   = line_start;

@@ -937,3 +937,148 @@ TEST_CASE("With the overhang fan on too, the higher of the two fan speeds is use
     // Both fans change at the start of each outer wall, with one fan command.
     CHECK(superseded_fan_commands(gcode) == 0);
 }
+
+// Tinman: cooling_layer_time_step slows down the layers around a slow layer so that the layer time changes by at most
+// the ratio from one layer to the next.
+TEST_CASE("The layer time step window and targets", "[Cooling][LayerTimeStep]")
+{
+    CHECK(CoolingBuffer::layer_time_step_window(0.f) == 0);
+    // ceil(ln 32 / ln r) layers, enough for a layer 32 times as long as the others.
+    CHECK(CoolingBuffer::layer_time_step_window(2.f) == 5);
+    CHECK(CoolingBuffer::layer_time_step_window(1.5f) == 9);
+    // Under 1.1 counts as 1.1, and no window is wider than 20 layers.
+    CHECK(CoolingBuffer::layer_time_step_window(1.05f) == 20);
+    CHECK(CoolingBuffer::layer_time_step_window(1.1f) == 20);
+
+    std::vector<float> seconds(30, 20.f);
+    std::vector<bool>  sources(30, true);
+    seconds[20] = 320.f;
+    const auto target = [&seconds, &sources](size_t index, float ratio) {
+        return CoolingBuffer::layer_time_step_target(seconds, sources, index, ratio);
+    };
+    SECTION("The steps halve away from a 320 s layer at 2") {
+        CHECK(target(19, 2.f) == Catch::Approx(160.f));
+        CHECK(target(21, 2.f) == Catch::Approx(160.f));
+        CHECK(target(18, 2.f) == Catch::Approx(80.f));
+        CHECK(target(17, 2.f) == Catch::Approx(40.f));
+        // From here the 20 s layers next to it set the target: 20 / 2.
+        CHECK(target(16, 2.f) == Catch::Approx(20.f));
+        CHECK(target(10, 2.f) == Catch::Approx(10.f));
+        // The slow layer itself has no slower layer around it.
+        CHECK(target(20, 2.f) == Catch::Approx(10.f));
+    }
+    SECTION("Off, nothing is raised") {
+        CHECK(target(19, 0.f) == 0.f);
+    }
+    SECTION("A layer that is not a source raises nothing") {
+        sources[20] = false;
+        CHECK(target(19, 2.f) == Catch::Approx(10.f));
+    }
+    SECTION("A slow layer beyond the window raises nothing") {
+        // 2: a window of 5 layers.
+        CHECK(target(14, 2.f) == Catch::Approx(10.f));
+        CHECK(target(15, 2.f) == Catch::Approx(10.f));
+    }
+}
+
+namespace {
+
+// Seconds of extrusion (G1 with E, length / F) per layer, keyed by the ;Z: of the layer.
+std::map<std::string, double> extrusion_seconds_by_z(const std::string &gcode)
+{
+    std::map<std::string, double> seconds;
+    std::istringstream            input(gcode);
+    std::string                   line;
+    std::string                   z;
+    double                        feedrate = 0.;
+    Vec2d                         pos      = Vec2d::Zero();
+    while (std::getline(input, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            z = line.substr(3);
+            continue;
+        }
+        if (line.rfind("G1 ", 0) != 0)
+            continue;
+        std::istringstream words(line.substr(3));
+        std::string        word;
+        Vec2d              end = pos;
+        double             e   = 0.;
+        while (words >> word && word[0] != ';') {
+            const double value = std::stod(word.substr(1));
+            switch (word[0]) {
+            case 'X': end.x() = value; break;
+            case 'Y': end.y() = value; break;
+            case 'E': e = value; break;
+            case 'F': feedrate = value; break;
+            default: break;
+            }
+        }
+        if (e > 0. && feedrate > 0. && ! z.empty())
+            seconds[z] += (end - pos).norm() / (feedrate / 60.);
+        pos = end;
+    }
+    return seconds;
+}
+
+} // namespace
+
+TEST_CASE("The max layer time step changes nothing without a slow layer", "[Cooling][LayerTimeStep]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "layer_height", "0.2" },
+        { "initial_layer_print_height", "0.2" },
+        // Every layer of the cubes slows down to the same 30 s, so no layer is slower than the others.
+        { "slow_down_for_layer_cooling", "1" },
+        { "slow_down_layer_time", "30" },
+        { "slow_down_min_speed", "5" },
+    });
+    const bool by_object = GENERATE(false, true);
+    if (by_object)
+        config.set_deserialize_strict({ { "print_sequence", "by object" } });
+    // The layers are held for the layers after them, and written once the last layer of each object is in.
+    const std::string off = slice({ cube(20), cube(20) }, config);
+    config.set_deserialize_strict({ { "cooling_layer_time_step", "1.5" } });
+    const std::string on = slice({ cube(20), cube(20) }, config);
+    CHECK(! motion_lines(off).empty());
+    CHECK(motion_lines(on) == motion_lines(off));
+}
+
+TEST_CASE("The max layer time step slows down the layers around a long bridge layer", "[Cooling][LayerTimeStep][Regression]")
+{
+    // The long bridge layer of "A long bridge layer is reported": layer 26, Z 5.20.
+    DynamicPrintConfig config = bridge_fan_config();
+    config.set_deserialize_strict({
+        { "internal_bridge_speed", "50" },
+        { "bridge_speed", "2" },
+        { "slow_down_for_layer_cooling", "1" },
+        { "slow_down_layer_time", "1" },
+        { "slow_down_min_speed", "1" },
+    });
+    const LongLayerExport off = export_long_layers(mesh(TestMesh::bridge), config);
+    SECTION("Off") {
+        CHECK(off.warning.find("max layer time step") == std::string::npos);
+    }
+    SECTION("At 2") {
+        config.set_deserialize_strict({ { "cooling_layer_time_step", "2" } });
+        const LongLayerExport on = export_long_layers(mesh(TestMesh::bridge), config);
+        INFO(on.warning);
+        const std::map<std::string, double> before = extrusion_seconds_by_z(off.gcode);
+        const std::map<std::string, double> after  = extrusion_seconds_by_z(on.gcode);
+        REQUIRE(before.count("5.2") == 1);
+        REQUIRE(after.count("5.2") == 1);
+        const double bridge = after.at("5.2");
+        INFO("bridge layer " << bridge << " s, " << before.at("5.2") << " s off");
+        CHECK(bridge == Catch::Approx(before.at("5.2")).epsilon(0.01));
+        // The layer next to it takes at least half as long, the next one a quarter, within 5 %.
+        for (const auto &[z, share] : std::vector<std::pair<std::string, double>>{ { "5", 0.5 }, { "5.4", 0.5 }, { "4.8", 0.25 }, { "5.6", 0.25 } }) {
+            INFO("Z " << z << ": " << before.at(z) << " s off, " << after.at(z) << " s on");
+            CHECK(before.at(z) < share * bridge);
+            CHECK(after.at(z) >= 0.95 * share * bridge);
+        }
+        // Far from the bridge the layers keep their time.
+        CHECK(after.at("2") == Catch::Approx(before.at("2")).epsilon(0.01));
+        CHECK(on.warning.find("Layer 26 (Z 5.20 mm) takes about ") == 0);
+        CHECK(on.warning.find("\nThe max layer time step slowed down ") != std::string::npos);
+    }
+}
