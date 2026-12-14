@@ -618,8 +618,10 @@ def generate(bundle, config_id, tinman, tool=None, suffix="", slicer_version=Non
 
     presets = []
     for name, values, _, _ in processes:
+        # PrusaSlicer measures the brim gap from the first layer after elephant foot compensation; Tinman does
+        # that only with brim_use_efc_outline. Without it, gap 0.1 and compensation 0.2 leave the brim 0.3 mm off.
         values = dict(values, compatible_printers=[machine_name], compatible_printers_condition="",
-                      print_extruder_id=["1"], print_extruder_variant=[variant])
+                      print_extruder_id=["1"], print_extruder_variant=[variant], brim_use_efc_outline=True)
         presets.append(_preset(tinman, "process", name, values))
     for f in res["filaments"]:
         name = f"{_clean(f['name'])} @{label}{suffix}"

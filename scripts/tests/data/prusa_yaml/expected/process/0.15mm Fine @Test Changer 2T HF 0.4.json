@@ -5,6 +5,7 @@
     "from": "User",
     "instantiation": "true",
     "version": "2.5.1.0",
+    "brim_use_efc_outline": "1",
     "compatible_printers": [
         "Test Changer 2T HF 0.4 nozzle"
     ],
