@@ -1544,7 +1544,8 @@ std::vector<CoolingBuffer::LongLayer> CoolingBuffer::find_long_layers(const std:
         while (end < layers.size() && layers[end].print_z > layers[end - 1].print_z + EPSILON)
             ++ end;
         for (size_t i = begin + 1; i < end; ++ i) {
-            if (layers[i].seconds < long_layer_min_seconds)
+            // A layer that only cooling_layer_time_step made this long is not a long layer.
+            if (layers[i].seconds - layers[i].stepped_seconds < long_layer_min_seconds)
                 continue;
             around.clear();
             for (size_t j = i > begin + long_layer_window ? i - long_layer_window : begin; j < std::min(end, i + long_layer_window + 1); ++ j)

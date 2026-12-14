@@ -3271,7 +3271,9 @@ void PrintConfigDef::init_fff_params()
                      "from one layer to the next. For example, at 1.5 a layer of 300 s gets layers of at least 200 s "
                      "next to it, then 133 s, 89 s and so on, on both sides, until the steps meet the normal layer "
                      "times. Every object on the plate then cools down more evenly around the slow layer, which can stop "
-                     "a line forming there on materials that mark when a layer cools for long. The layers slow down only "
+                     "a line forming there on materials that mark when a layer cools for long. Any layer that takes more "
+                     "than this many times as long as the layer next to it counts, top and bottom surfaces too, so 2 or "
+                     "more leaves most ordinary layers alone. The layers slow down only "
                      "as far as the minimum print speed allows, and the fan follows their longer layer times. The first "
                      "layer never slows down the layers above it. Up to 20 layers on each side are slowed, and values "
                      "under 1.1 count as 1.1. 0 turns it off.");

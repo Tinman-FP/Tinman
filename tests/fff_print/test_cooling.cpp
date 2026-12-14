@@ -296,6 +296,24 @@ TEST_CASE("Long layers are found against the median of the layers around them", 
         seconds[20] = seconds[21] = 320.f;
         CHECK(long_layer_indices(layer_times(seconds)) == std::vector<size_t>{ 20, 21 });
     }
+    SECTION("A layer the max layer time step slowed down is not long") {
+        // A 320 s layer with steps of 2 around it: the 160 s layers next to it took 20 s before the step.
+        seconds[20] = 320.f;
+        std::vector<CoolingBuffer::LayerTime> layers = layer_times(seconds);
+        for (size_t i : { 19, 21 }) {
+            layers[i].seconds         = 160.f;
+            layers[i].stepped_seconds = 140.f;
+        }
+        for (size_t i : { 18, 22 }) {
+            layers[i].seconds         = 80.f;
+            layers[i].stepped_seconds = 60.f;
+        }
+        const std::vector<CoolingBuffer::LongLayer> long_layers = CoolingBuffer::find_long_layers(layers);
+        REQUIRE(long_layers.size() == 1);
+        CHECK(long_layers.front().index == 20);
+        // The median of the layers around it as they are now.
+        CHECK(long_layers.front().neighbours_median_seconds == 20.f);
+    }
     SECTION("A step up to long layers is not a long layer") {
         std::fill(seconds.begin() + 15, seconds.end(), 200.f);
         CHECK(long_layer_indices(layer_times(seconds)).empty());
@@ -1028,10 +1046,11 @@ TEST_CASE("The max layer time step changes nothing without a slow layer", "[Cool
     config.set_deserialize_strict({
         { "layer_height", "0.2" },
         { "initial_layer_print_height", "0.2" },
-        // Every layer of the cubes slows down to the same 30 s, so no layer is slower than the others.
+        // Every layer of the cubes, the top and bottom surfaces included, slows down to the same 150 s, so no layer
+        // is slower than the others.
         { "slow_down_for_layer_cooling", "1" },
-        { "slow_down_layer_time", "30" },
-        { "slow_down_min_speed", "5" },
+        { "slow_down_layer_time", "150" },
+        { "slow_down_min_speed", "1" },
     });
     const bool by_object = GENERATE(false, true);
     if (by_object)
@@ -1040,8 +1059,27 @@ TEST_CASE("The max layer time step changes nothing without a slow layer", "[Cool
     const std::string off = slice({ cube(20), cube(20) }, config);
     config.set_deserialize_strict({ { "cooling_layer_time_step", "1.5" } });
     const std::string on = slice({ cube(20), cube(20) }, config);
-    CHECK(! motion_lines(off).empty());
-    CHECK(motion_lines(on) == motion_lines(off));
+    const std::string off_lines = motion_lines(off);
+    const std::string on_lines  = motion_lines(on);
+    CHECK(! off_lines.empty());
+    // The first line that differs, if any.
+    size_t at = 0;
+    while (at < std::min(off_lines.size(), on_lines.size()) && off_lines[at] == on_lines[at])
+        ++ at;
+    const size_t line_start = off_lines.rfind('\n', at == 0 ? 0 : at - 1);
+    const size_t from       = line_start == std::string::npos ? 0 : line_start + 1;
+    INFO("line " << std::count(off_lines.begin(), off_lines.begin() + from, '\n') + 1 << ": off \"" << off_lines.substr(from, 80)
+                 << "\", on \"" << on_lines.substr(from, 80) << "\"");
+    // And the layers that take longer.
+    const std::map<std::string, double> off_seconds = extrusion_seconds_by_z(off);
+    const std::map<std::string, double> on_seconds  = extrusion_seconds_by_z(on);
+    std::string                         slower;
+    for (const auto &[z, seconds] : on_seconds)
+        if (off_seconds.count(z) && seconds > off_seconds.at(z) + 0.5)
+            slower += " Z " + z + ": " + std::to_string(off_seconds.at(z)) + " s to " + std::to_string(seconds) + " s;";
+    INFO("slower layers:" << slower);
+    CHECK(on_lines.size() == off_lines.size());
+    CHECK(at == off_lines.size());
 }
 
 TEST_CASE("The max layer time step slows down the layers around a long bridge layer", "[Cooling][LayerTimeStep][Regression]")
@@ -1070,15 +1108,22 @@ TEST_CASE("The max layer time step slows down the layers around a long bridge la
         const double bridge = after.at("5.2");
         INFO("bridge layer " << bridge << " s, " << before.at("5.2") << " s off");
         CHECK(bridge == Catch::Approx(before.at("5.2")).epsilon(0.01));
-        // The layer next to it takes at least half as long, the next one a quarter, within 5 %.
-        for (const auto &[z, share] : std::vector<std::pair<std::string, double>>{ { "5", 0.5 }, { "5.4", 0.5 }, { "4.8", 0.25 }, { "5.6", 0.25 } }) {
+        // The deck layer above takes at least half as long, and the layers two away a quarter, within 5 %.
+        for (const auto &[z, share] : std::vector<std::pair<std::string, double>>{ { "5.4", 0.5 }, { "4.8", 0.25 }, { "5.6", 0.25 } }) {
             INFO("Z " << z << ": " << before.at(z) << " s off, " << after.at(z) << " s on");
             CHECK(before.at(z) < share * bridge);
             CHECK(after.at(z) >= 0.95 * share * bridge);
         }
+        // The legs below the bridge cannot take half as long at the 1 mm/s minimum speed: they slow down as far as
+        // it allows, which is longer than the layer below them.
+        INFO("Z 5: " << before.at("5") << " s off, " << after.at("5") << " s on");
+        CHECK(after.at("5") > 10. * before.at("5"));
+        CHECK(after.at("5") >= after.at("4.8"));
         // Far from the bridge the layers keep their time.
         CHECK(after.at("2") == Catch::Approx(before.at("2")).epsilon(0.01));
+        // Only the bridge layer is named, not the layers the step slowed down.
         CHECK(on.warning.find("Layer 26 (Z 5.20 mm) takes about ") == 0);
+        CHECK(on.warning.find("\nLayer ") == std::string::npos);
         CHECK(on.warning.find("\nThe max layer time step slowed down ") != std::string::npos);
     }
 }

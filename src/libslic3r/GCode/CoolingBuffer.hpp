@@ -46,7 +46,8 @@ public:
     static constexpr int boosted_fan_min_percent = 50;
 
     // A layer that takes long_layer_min_seconds or more, and long_layer_min_ratio times or more the median time of
-    // the layers around it: up to long_layer_window layers below it and as many above.
+    // the layers around it: up to long_layer_window layers below it and as many above. The time that
+    // cooling_layer_time_step added does not count towards long_layer_min_seconds.
     struct LongLayer
     {
         // Into the LayerTime list.
