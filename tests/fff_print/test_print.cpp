@@ -594,10 +594,12 @@ ModelObject* add_named_cube(Model& model, const std::string& name)
 
 // Resolve `format` to an output file name for a print of `model`. `filename_base`, when set,
 // is the saved-project name passed to output_filename().
-std::string resolved_output_name(Model& model, const std::string& format, const std::string& filename_base = {})
+std::string resolved_output_name(Model& model, const std::string& format, const std::string& filename_base = {},
+                                 bool binary_gcode = false)
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_key_value("filename_format", new ConfigOptionString(format));
+    config.set_key_value("binary_gcode", new ConfigOptionBool(binary_gcode));
 
     Print print;
     for (ModelObject* obj : model.objects)
@@ -754,6 +756,18 @@ TEST_CASE("Print: {first_object_name} is not replaced by the saved-project file 
     Model model;
     add_named_cube(model, "WidgetPart");
     CHECK(resolved_output_name(model, "{first_object_name}", "SavedProject") == "WidgetPart.gcode");
+}
+
+TEST_CASE("Print: binary G-code is named .bgcode", "[Print][BinaryGCode]")
+{
+    Model model;
+    add_named_cube(model, "WidgetPart");
+    CHECK(resolved_output_name(model, "{first_object_name}.gcode", {}, true) == "WidgetPart.bgcode");
+    CHECK(resolved_output_name(model, "{first_object_name}", {}, true) == "WidgetPart.bgcode");
+    CHECK(resolved_output_name(model, "{first_object_name}.GCODE", {}, true) == "WidgetPart.BGCODE");
+    // Another extension is the user's choice, and is written as G-code text.
+    CHECK(resolved_output_name(model, "{first_object_name}.gco", {}, true) == "WidgetPart.gco");
+    CHECK(resolved_output_name(model, "{first_object_name}.gcode") == "WidgetPart.gcode");
 }
 
 TEST_CASE("Print::validate stacks independent warnings", "[Print][validate]")

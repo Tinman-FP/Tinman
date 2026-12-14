@@ -2515,6 +2515,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     // Corexy farthest-point timelapse (default false → inert for existing printers)
     ((ConfigOptionBool,               farthest_point_timelapse))
     ((ConfigOptionString,             thumbnails))
+    // Tinman: export and upload binary G-code (.bgcode).
+    ((ConfigOptionBool,               binary_gcode))
     // BBS: move from PrintObjectConfig
     // Tinman: independent_support_layer_height is in PrintObjectConfig.
     ((ConfigOptionBool,               combine_brims))

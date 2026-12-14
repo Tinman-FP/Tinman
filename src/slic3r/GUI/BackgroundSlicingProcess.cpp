@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include <new>
+#include "libslic3r/GCode/BinaryGCode.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Zipper.hpp"
@@ -926,12 +927,28 @@ void BackgroundSlicingProcess::finalize_gcode()
     };
     m_print->set_status(99, _utf8(L("Successfully executed post-processing script")));
 
+    // Tinman: a .bgcode name gets binary G-code, written beside the G-code and copied in its place.
+    const bool        binary      = is_binary_gcode_path(export_path);
+    const std::string binary_path = output_path + ".bgcode";
+    ScopeGuard        remove_binary([binary, &binary_path] {
+        boost::system::error_code ec;
+        if (binary)
+            boost::filesystem::remove(binary_path, ec);
+    });
+
     // FIXME localize the messages
     std::string error_message;
     int copy_ret_val = CopyFileResult::SUCCESS;
     try {
-        copy_ret_val = copy_file(output_path, export_path, error_message, m_export_path_on_removable_media);
+        if (binary) {
+            m_print->set_status(99, _u8L("Writing binary G-code"));
+            convert_to_binary_gcode(output_path, binary_path);
+        }
+        copy_ret_val = copy_file(binary ? binary_path : output_path, export_path, error_message, m_export_path_on_removable_media);
         remove_post_processed_temp_file();
+    } catch (const Slic3r::ExportError &) {
+        remove_post_processed_temp_file();
+        throw;
     } catch (...) {
         remove_post_processed_temp_file();
         throw Slic3r::ExportError(_u8L("Unknown error occurred during exporting G-code."));
@@ -974,7 +991,9 @@ void BackgroundSlicingProcess::finalize_gcode()
     if (m_export_statistics)
         export_gcode_statistics(*m_gcode_result, gcode_statistics_path(export_path));
 
-	reload_arc_support_preview_from_gcode(export_path);
+	// Tinman: binary G-code cannot be read back for the preview, which keeps the G-code as sliced.
+	if (! binary)
+		reload_arc_support_preview_from_gcode(export_path);
     m_print->set_status(100, GUI::format(_L("G-code file exported to %1%"), export_path));
 }
 
@@ -1130,6 +1149,15 @@ void BackgroundSlicingProcess::prepare_upload()
                                              m_fff_print->full_print_config());
                 if (post_process)
                     m_upload_job.upload_data.upload_path = output_name_str;
+            }
+            // Tinman: a .bgcode name gets binary G-code, sent in place of the G-code.
+            if (is_binary_gcode_path(m_upload_job.upload_data.upload_path.string())) {
+                const boost::filesystem::path text_path = std::exchange(source_path, source_path.string() + ".bgcode");
+                ScopeGuard remove_text([&text_path] {
+                    boost::system::error_code ec;
+                    boost::filesystem::remove(text_path, ec);
+                });
+                convert_to_binary_gcode(text_path.string(), source_path.string());
             }
         }
     } else {

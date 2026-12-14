@@ -10357,6 +10357,15 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back("ColPic");
     def->set_default_value(new ConfigOptionEnum<GCodeThumbnailsFormat>(GCodeThumbnailsFormat::PNG));
 
+    // Tinman: written from the finished G-code at export and upload, so the G-code and its preview are the same.
+    def = this->add("binary_gcode", coBool);
+    def->label = L("Binary G-code");
+    def->tooltip = L("Export and upload binary G-code (.bgcode), the compressed format of Prusa printers such as the MK4, "
+                     "XL, MINI and CORE One. It holds the same G-code in a few times fewer bytes, so an upload to PrusaLink "
+                     "finishes that much sooner. A file name changed to end in .gcode is still written as G-code text.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("use_relative_e_distances", coBool);
     def->label = L("Use relative E distances");
     def->tooltip = L("Relative extrusion is recommended when using \"label_objects\" option. "
