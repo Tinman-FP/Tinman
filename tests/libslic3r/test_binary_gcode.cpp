@@ -1,3 +1,4 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "libslic3r/Exception.hpp"
@@ -5,12 +6,17 @@
 #include "libslic3r/Utils.hpp"
 
 #include <LibBGCode/convert/convert.hpp>
+#include <LibBGCode/core/core.hpp>
 
-#include <boost/filesystem.hpp>
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <ios>
 #include <sstream>
 #include <string>
 #include <vector>

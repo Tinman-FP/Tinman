@@ -4,6 +4,7 @@
 #include "../Utils.hpp"
 
 #include <LibBGCode/binarize/binarize.hpp>
+#include <LibBGCode/core/core.hpp>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/beast/core/detail/base64.hpp>
@@ -12,9 +13,13 @@
 #include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <ios>
 #include <map>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
