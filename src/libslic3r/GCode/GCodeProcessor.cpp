@@ -3348,6 +3348,9 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
         m_result.filament_vitrification_temperature[i] = static_cast<float>(config.temperature_vitrification.get_at(i));
         m_result.filament_costs[i]      = static_cast<float>(config.filament_cost.get_at(i));
     }
+    apply_chamber_config(config.support_air_filtration.value, config.activate_air_filtration.values,
+                         config.activate_air_filtration_during_print.values, config.during_print_exhaust_fan_speed.values,
+                         config.activate_chamber_temp_control.values, config.chamber_temperature.values);
 
     if (m_flavor == gcfMarlinLegacy || m_flavor == gcfMarlinFirmware || m_flavor == gcfKlipper || m_flavor == gcfRepRapFirmware) {
         m_time_processor.machine_limits = reinterpret_cast<const MachineEnvelopeConfig&>(config);
@@ -3660,6 +3663,21 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
             m_result.filament_vitrification_temperature.emplace_back(DEFAULT_FILAMENT_VITRIFICATION_TEMPERATURE);
         }
     }
+    {
+        // A file's config block may lack these (older or other slicers): no venting and no chamber heating.
+        const auto bools = [&config](const char* key) {
+            const auto* opt = config.option<ConfigOptionBools>(key);
+            return opt != nullptr ? opt->values : std::vector<unsigned char>{};
+        };
+        const auto ints = [&config](const char* key) {
+            const auto* opt = config.option<ConfigOptionInts>(key);
+            return opt != nullptr ? opt->values : std::vector<int>{};
+        };
+        const auto* support = config.option<ConfigOptionBool>("support_air_filtration");
+        apply_chamber_config(support != nullptr && support->value, bools("activate_air_filtration"),
+                             bools("activate_air_filtration_during_print"), ints("during_print_exhaust_fan_speed"),
+                             bools("activate_chamber_temp_control"), ints("chamber_temperature"));
+    }
 
     const ConfigOptionPoints* extruder_offset = config.option<ConfigOptionPoints>("extruder_offset");
     const ConfigOptionBool* single_extruder_multi_material = config.option<ConfigOptionBool>("single_extruder_multi_material");
@@ -3970,6 +3988,9 @@ void GCodeProcessor::reset()
     m_has_filament_switcher = false;
 
     m_highest_bed_temp = 0;
+    m_support_air_filtration = false;
+    m_filament_exhaust_fan_speed.clear();
+    m_filament_chamber_temp.clear();
 
     m_extruded_last_z = 0.0f;
     m_zero_layer_height = 0.0f;
@@ -8475,6 +8496,26 @@ float GCodeProcessor::get_extruder_change_time(size_t extruder_id)
 }
 
 //BBS
+// What G-code export does with the chamber: it runs the exhaust fan at the highest during-print speed the
+// used filaments ask for when the printer supports air filtration, and heats the chamber to the highest
+// chamber temperature they ask for.
+void GCodeProcessor::apply_chamber_config(bool support_air_filtration, const std::vector<unsigned char>& activate_air_filtration,
+                                          const std::vector<unsigned char>& during_print, const std::vector<int>& exhaust_fan_speed,
+                                          const std::vector<unsigned char>& chamber_temp_control, const std::vector<int>& chamber_temp)
+{
+    const auto at = [](const auto& values, size_t i) { return i < values.size() ? values[i] : 0; };
+    const size_t count = std::max({activate_air_filtration.size(), chamber_temp_control.size(), size_t(m_result.filaments_count)});
+    m_support_air_filtration = support_air_filtration;
+    m_filament_exhaust_fan_speed.assign(count, 0);
+    m_filament_chamber_temp.assign(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        if (at(activate_air_filtration, i) && at(during_print, i))
+            m_filament_exhaust_fan_speed[i] = at(exhaust_fan_speed, i);
+        if (at(chamber_temp_control, i))
+            m_filament_chamber_temp[i] = at(chamber_temp, i);
+    }
+}
+
 int GCodeProcessor::get_filament_vitrification_temperature(size_t extrude_id)
 {
     if (extrude_id < m_result.filament_vitrification_temperature.size())
@@ -8711,9 +8752,19 @@ void GCodeProcessor::update_slice_warnings()
     GCodeProcessorResult::SliceWarning warning;
     warning.level = 1;
     if (m_highest_bed_temp != 0) {
+        // Tinman: the warning asks for the chamber to be opened. A print that runs the exhaust fan vents it
+        // already, unless it also heats the chamber to the filament's vitrification temperature.
+        int exhaust_fan_speed = 0, chamber_temp = 0;
+        for (size_t id : used_filaments) {
+            if (id < m_filament_exhaust_fan_speed.size())
+                exhaust_fan_speed = std::max(exhaust_fan_speed, m_filament_exhaust_fan_speed[id]);
+            if (id < m_filament_chamber_temp.size())
+                chamber_temp = std::max(chamber_temp, m_filament_chamber_temp[id]);
+        }
+        const bool vented = m_support_air_filtration && exhaust_fan_speed > 0;
         for (size_t i = 0; i < used_filaments.size(); i++) {
             int temperature = get_filament_vitrification_temperature(used_filaments[i]);
-            if (temperature != 0 && m_highest_bed_temp >= temperature)
+            if (temperature != 0 && m_highest_bed_temp >= temperature && !(vented && chamber_temp < temperature))
                 warning.params.push_back(std::to_string(used_filaments[i]));
         }
     }
