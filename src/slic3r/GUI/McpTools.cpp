@@ -18,6 +18,8 @@
 #include <boost/beast/core/detail/base64.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/system/error_code.hpp>
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 
@@ -827,8 +829,17 @@ McpToolOutcome export_sliced(const json& args)
     for (int i : indices)
         if (!plates.get_plate(i)->is_slice_result_valid())
             throw McpError("Plate " + std::to_string(i + 1) + " is not sliced; slice first.");
+    // A folder that doesn't exist yet is made, as `mkdir -p` would. Otherwise the copy into it fails, and on
+    // macOS the message blames a write-locked SD card.
+    const auto make_folder = [&path]() {
+        const fs::path            folder = fs::path(path).parent_path();
+        boost::system::error_code ec;
+        if (!fs::is_directory(folder, ec) && !fs::create_directories(folder, ec) && ec)
+            throw McpError("Tinman could not create the folder \"" + folder.string() + "\": " + ec.message());
+    };
 
     if (boost::algorithm::iends_with(path, ".gcode.3mf")) {
+        make_folder();
         SaveStrategy strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel;
         if (wxGetApp().app_config->get_bool("export_statistics"))
             strategy = strategy | SaveStrategy::WithStatistics;
@@ -841,6 +852,7 @@ McpToolOutcome export_sliced(const json& args)
     if (all_plates)
         throw McpError("G-code is exported one plate at a time; select the plate with `show`.");
 
+    make_folder();
     boost::system::error_code ignored;
     fs::remove(fs::path(path), ignored); // So a finished export is the new file
     p.export_gcode(false, fs::path(path));
