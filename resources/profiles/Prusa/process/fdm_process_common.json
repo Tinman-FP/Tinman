@@ -10,6 +10,7 @@
 	"bridge_speed": "50",
 	"brim_width": "5",
 	"brim_object_gap": "0.1",
+	"brim_use_efc_outline": "1",
 	"compatible_printers": [],
 	"compatible_printers_condition": "",
 	"print_sequence": "by layer",

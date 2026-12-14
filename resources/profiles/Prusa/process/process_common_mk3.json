@@ -8,6 +8,7 @@
 	"bridge_angle": "0",
 	"bridge_no_support": "0",
 	"brim_object_gap": "0.1",
+	"brim_use_efc_outline": "1",
 	"brim_type": "outer_only",
 	"brim_width": "0",
 	"compatible_printers": "",
