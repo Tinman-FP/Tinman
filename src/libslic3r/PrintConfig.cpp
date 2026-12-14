@@ -3264,6 +3264,24 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats{ 0. });
 
+    // Tinman: evens out a layer that takes far longer than the layers around it (CoolingBuffer).
+    def = this->add("cooling_layer_time_step", coFloats);
+    def->label = L("Max layer time step");
+    def->tooltip = L("Slows down the layers around a slow layer, so that the layer time changes by at most this ratio "
+                     "from one layer to the next. For example, at 1.5 a layer of 300 s gets layers of at least 200 s "
+                     "next to it, then 133 s, 89 s and so on, on both sides, until the steps meet the normal layer "
+                     "times. Every object on the plate then cools down more evenly around the slow layer, which can stop "
+                     "a line forming there on materials that mark when a layer cools for long. Any layer that takes more "
+                     "than this many times as long as the layer next to it counts, top and bottom surfaces too, so 2 or "
+                     "more leaves most ordinary layers alone. The layers slow down only "
+                     "as far as the minimum print speed allows, and the fan follows their longer layer times. The first "
+                     "layer never slows down the layers above it. Up to 20 layers on each side are slowed, and values "
+                     "under 1.1 count as 1.1. 0 turns it off.");
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats{ 0. });
+
     def = this->add("fan_cooling_layer_time", coFloats);
     def->label = L("Layer time");
     def->tooltip = L("The part cooling fan will be enabled for layers where the estimated time is shorter than this value. Fan speed is interpolated between the minimum and maximum fan speeds according to layer printing time.");

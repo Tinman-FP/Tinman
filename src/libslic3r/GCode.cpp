@@ -3907,6 +3907,20 @@ std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &laye
         warning += "\n" + Slic3r::format(_(L("%1% more layers take %2% or longer, and %3% times or more the median of the layers around them.")),
                                          long_layers.size() - named, duration(CoolingBuffer::long_layer_min_seconds),
                                          CoolingBuffer::long_layer_min_ratio);
+    // cooling_layer_time_step: what it added, counting the layers it slowed by a second or more.
+    size_t stepped_layers  = 0;
+    float  stepped_seconds = 0.f;
+    for (const CoolingBuffer::LayerTime &layer : layers)
+        if (layer.stepped_seconds >= 1.f) {
+            ++ stepped_layers;
+            stepped_seconds += layer.stepped_seconds;
+        }
+    if (stepped_layers > 0) {
+        if (! warning.empty())
+            warning += "\n";
+        warning += Slic3r::format(_(L("The max layer time step slowed down %1% layers, adding about %2% in all.")), stepped_layers,
+                                  duration(stepped_seconds));
+    }
     return warning;
 }
 
@@ -5821,7 +5835,10 @@ void GCode::process_layers(
             check_placeholder_parser_failed();
             print.throw_if_canceled();
             m_extrusion_quality_estimator.set_precomputed_layers(std::move(precomputed.overhang_layers));
-            return this->process_layer(print, layer.second, layer_tools, &layer == &layers_to_print.back(), &print_object_instances_ordering, tool_ordering.get_most_used_extruder(), size_t(-1));
+            const bool  last_layer = &layer == &layers_to_print.back();
+            LayerResult result     = this->process_layer(print, layer.second, layer_tools, last_layer, &print_object_instances_ordering, tool_ordering.get_most_used_extruder(), size_t(-1));
+            result.last_layer      = last_layer;
+            return result;
         });
     if (m_spiral_vase) {
         float nozzle_diameter  = EXTRUDER_CONFIG(nozzle_diameter);
@@ -5846,7 +5863,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in) -> std::string {
         	if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
             [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {
@@ -5919,7 +5936,10 @@ void GCode::process_layers(
             check_placeholder_parser_failed();
             print.throw_if_canceled();
             m_extrusion_quality_estimator.set_precomputed_layers(std::move(precomputed.overhang_layers));
-            return this->process_layer(print, { std::move(layer) }, tool_ordering.tools_for_layer(layer.print_z()), &layer == &layers_to_print.back(), nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
+            const bool  last_layer = &layer == &layers_to_print.back();
+            LayerResult result     = this->process_layer(print, { std::move(layer) }, tool_ordering.tools_for_layer(layer.print_z()), last_layer, nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
+            result.last_layer      = last_layer;
+            return result;
         });
     if (m_spiral_vase) {
         float nozzle_diameter  = EXTRUDER_CONFIG(nozzle_diameter);
@@ -5943,7 +5963,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in)->std::string {
             if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
         [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {

@@ -2402,6 +2402,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionBools,              dont_slow_down_outer_wall))
     ((ConfigOptionEnumsGeneric,       cooling_slowdown_logic))
     ((ConfigOptionFloats,             cooling_perimeter_transition_distance))
+    ((ConfigOptionFloats,             cooling_layer_time_step))
     ((ConfigOptionFloats,             fan_cooling_layer_time))
     ((ConfigOptionBools,              activate_air_filtration))
     ((ConfigOptionBools,              activate_air_filtration_during_print))
