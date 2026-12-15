@@ -2,15 +2,20 @@
 
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "McpControlServer.hpp"
 
+#include "libslic3r/Point.hpp"
+
 namespace Slic3r {
 class ConfigBase;
 class ConfigResolutionTrace;
 class Model;
+class ModelObject;
 } // namespace Slic3r
 
 namespace Slic3r::GUI {
@@ -26,6 +31,14 @@ void mcp_announce_control();
 // step of its resolution (for a filament slot, that slot's preset), and the objects, parts and height
 // ranges whose own value overrides it. `slot` is 1-based, or 0 for printer and process settings.
 nlohmann::json mcp_setting_source(const std::string& key, const ConfigResolutionTrace& trace, int slot, const Model& model);
+
+// The object's parts as list_objects reports them: number, name, type (part, negative_volume, modifier, support_blocker,
+// support_enforcer) and bounds on its first instance, in mm from `origin`, the corner of the plate it is on.
+nlohmann::json mcp_object_parts(const ModelObject& object, const Vec3d& origin);
+
+// add_part's shape and size, [x, y, z] in mm, as the add menus' primitive and the values of its size dialog. Throws
+// McpError when the size does not fit the shape.
+std::pair<std::string, std::vector<double>> mcp_primitive(const std::string& shape, const Vec3d& size);
 
 // The value of `key` as get_settings reports it. Printer connection secrets and addresses, which
 // Help > Profile Overview leaves out too, read "(hidden)" when set, so an assistant never sees them.

@@ -82,7 +82,41 @@ json build_definitions()
     tools.push_back(tool("save_project",
                          "Saves the project, to `path` if given (a .3mf), otherwise to its current file.",
                          object_schema({{"path", {{"type", "string"}}}})));
-    tools.push_back(tool("list_objects", "The objects in the project: number, name, plate, filament slot, size and instances."));
+    tools.push_back(tool("list_objects",
+                         "The objects in the project: number, name, plate, filament slot, size, instances, bounds on the plate, "
+                         "and each object's parts with their type (part, negative_volume, modifier, support_blocker, "
+                         "support_enforcer) and bounds. Bounds are in mm on the object's plate, in the printer's coordinates as "
+                         "the G-code uses them, for the object's first instance."));
+    tools.push_back(tool("add_part",
+                         "Adds a part to an object, as the object list's right-click Add Support Blocker, Add Support Enforcer, "
+                         "Add Modifier, Add Negative Part or Add Part > Cube, Cylinder or Sphere does. A support blocker stops "
+                         "support from being generated inside it, a support enforcer adds support there, a modifier carries "
+                         "settings of its own for the region inside it (these tools can't set them yet), a negative volume cuts "
+                         "the object away and a part adds to it. `position` is the part's centre and `size` its extent, in mm on "
+                         "the object's plate, in the same coordinates as list_objects' bounds; a cylinder stands upright. On an "
+                         "object with several instances the part is placed against the first and repeats on each. Returns the "
+                         "new part's number, name, type and bounds. Part numbers follow the object list, which keeps parts "
+                         "first, then negative volumes, modifiers, blockers and enforcers, so adding a part can renumber the "
+                         "others.",
+                         object_schema({{"object", {{"type", "integer"}, {"minimum", 1}}},
+                                        {"type",
+                                         {{"type", "string"},
+                                          {"enum", {"support_blocker", "support_enforcer", "modifier", "negative_volume", "part"}}}},
+                                        {"shape", {{"type", "string"}, {"enum", {"box", "cylinder", "sphere"}}, {"description", "Default box."}}},
+                                        {"size",
+                                         {{"type", "array"},
+                                          {"items", {{"type", "number"}, {"exclusiveMinimum", 0}}},
+                                          {"minItems", 3},
+                                          {"maxItems", 3},
+                                          {"description", "[x, y, z] in mm. A cylinder is [diameter, diameter, height], a sphere "
+                                                          "[diameter, diameter, diameter]."}}},
+                                        {"position",
+                                         {{"type", "array"},
+                                          {"items", {{"type", "number"}}},
+                                          {"minItems", 3},
+                                          {"maxItems", 3},
+                                          {"description", "[x, y, z] of the part's centre, in mm on the plate."}}}},
+                                       {"object", "type", "size", "position"})));
     tools.push_back(tool("set_object_filament",
                          "Prints the given objects with a filament slot (the extruder or tool on multi-tool printers), as the "
                          "object list's filament column does.",

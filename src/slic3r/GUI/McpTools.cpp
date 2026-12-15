@@ -65,6 +65,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/calib.hpp"
 #include "libslic3r/libslic3r.h"
@@ -578,23 +579,62 @@ McpToolOutcome save_project(const json& args)
     return {json{{"saved", into_u8(p.get_project_filename(".3mf"))}}};
 }
 
+// The part types the object list's add menus make, by the names add_part and list_objects use.
+constexpr std::array<std::pair<ModelVolumeType, const char*>, 5> PART_TYPES = {{
+    {ModelVolumeType::MODEL_PART, "part"},
+    {ModelVolumeType::NEGATIVE_VOLUME, "negative_volume"},
+    {ModelVolumeType::PARAMETER_MODIFIER, "modifier"},
+    {ModelVolumeType::SUPPORT_BLOCKER, "support_blocker"},
+    {ModelVolumeType::SUPPORT_ENFORCER, "support_enforcer"},
+}};
+
+double round_mm(double value)
+{
+    const double rounded = std::round(value * 100.) / 100.;
+    return rounded == 0. ? 0. : rounded; // Not -0
+}
+
+json mm(const Vec3d& value) { return {round_mm(value.x()), round_mm(value.y()), round_mm(value.z())}; }
+
+json bounds_on_plate(const BoundingBoxf3& box, const Vec3d& origin) { return {{"min", mm(box.min - origin)}, {"max", mm(box.max - origin)}}; }
+
+// The corner of the plate the object's first instance is on, which positions on that plate count from.
+Vec3d plate_origin(int object_idx)
+{
+    PartPlateList& plates = plater().get_partplate_list();
+    const int      plate  = plates.find_instance(object_idx, 0);
+    return plate >= 0 ? plates.get_plate(plate)->get_origin() : Vec3d::Zero();
+}
+
+// An [x, y, z] argument.
+Vec3d vec3_arg(const json& args, const std::string& key)
+{
+    const json value = args.value(key, json());
+    if (!value.is_array() || value.size() != 3 || !std::all_of(value.begin(), value.end(), [](const json& v) { return v.is_number(); }))
+        throw McpError("Give `" + key + "` as [x, y, z] in mm.");
+    return {value[0].get<double>(), value[1].get<double>(), value[2].get<double>()};
+}
+
 json object_list()
 {
     Plater&        p       = plater();
     PartPlateList& plates  = p.get_partplate_list();
     json           objects = json::array();
     for (size_t i = 0; i < p.model().objects.size(); ++i) {
-        const ModelObject* object = p.model().objects[i];
-        const Vec3d        size   = object->instance_bounding_box(0).size();
-        const auto&        config = object->config.get();
-        const int          slot   = config.has("extruder") ? config.opt_int("extruder") : 0;
-        const int          plate  = plates.find_instance(static_cast<int>(i), 0);
-        json               entry  = {{"object", i + 1},
-                                     {"name", object->name},
-                                     {"plate", plate >= 0 ? json(plate + 1) : json()},
-                                     {"filament_slot", std::max(slot, 1)},
-                                     {"size_mm", {std::round(size.x() * 100.) / 100., std::round(size.y() * 100.) / 100., std::round(size.z() * 100.) / 100.}},
-                                     {"instances", object->instances.size()}};
+        const ModelObject*  object = p.model().objects[i];
+        const BoundingBoxf3 box    = object->instance_bounding_box(0);
+        const auto&         config = object->config.get();
+        const int           slot   = config.has("extruder") ? config.opt_int("extruder") : 0;
+        const int           plate  = plates.find_instance(static_cast<int>(i), 0);
+        const Vec3d         origin = plate_origin(static_cast<int>(i));
+        json                entry  = {{"object", i + 1},
+                                      {"name", object->name},
+                                      {"plate", plate >= 0 ? json(plate + 1) : json()},
+                                      {"filament_slot", std::max(slot, 1)},
+                                      {"size_mm", mm(box.size())},
+                                      {"bounds_mm", bounds_on_plate(box, origin)},
+                                      {"instances", object->instances.size()},
+                                      {"parts", mcp_object_parts(*object, origin)}};
         if (plate < 0)
             entry["off_plate"] = true; // Outside every plate, so it is not sliced
         objects.push_back(entry);
@@ -603,6 +643,35 @@ json object_list()
 }
 
 McpToolOutcome list_objects(const json&) { return {json{{"objects", object_list()}}}; }
+
+// The object list's right-click Add Support Blocker, Add Support Enforcer, Add Modifier, Add Negative Part and Add Part
+// menus, with the size given instead of asked for and the part placed where it is given.
+McpToolOutcome add_part(const json& args)
+{
+    Plater&   p      = plater();
+    const int number = args.value("object", 0);
+    if (number < 1 || number > static_cast<int>(p.model().objects.size()))
+        throw McpError("There is no object " + std::to_string(number) + "; see list_objects.");
+    const std::string type_name = args.value("type", "");
+    const auto type = std::find_if(PART_TYPES.begin(), PART_TYPES.end(), [&type_name](const auto& t) { return type_name == t.second; });
+    if (type == PART_TYPES.end())
+        throw McpError("`type` is support_blocker, support_enforcer, modifier, negative_volume or part.");
+    const auto [primitive, size] = mcp_primitive(args.value("shape", "box"), vec3_arg(args, "size"));
+    const Vec3d origin = plate_origin(number - 1);
+    const Vec3d center = origin + vec3_arg(args, "position");
+
+    ModelObject&           object = *p.model().objects[number - 1];
+    ObjectList&            list   = *wxGetApp().obj_list();
+    Plater::SingleSnapshot single(&p); // One undo step, as from the menu
+    list.select_items({{&object, nullptr}});
+    ModelVolume* volume = list.get_selected_obj_idx() == number - 1 ? list.add_generic_subobject(primitive, type->first, size, center) : nullptr;
+    if (volume == nullptr)
+        throw McpError("Tinman could not select object " + std::to_string(number) + " to add the part to.");
+    const auto index  = static_cast<size_t>(std::find(object.volumes.begin(), object.volumes.end(), volume) - object.volumes.begin());
+    json       result = mcp_object_parts(object, origin)[index];
+    result["object"]  = number;
+    return {result};
+}
 
 McpToolOutcome set_object_filament(const json& args)
 {
@@ -1020,6 +1089,7 @@ std::map<std::string, McpToolHandler> mcp_tool_handlers()
             {"new_project", new_project},
             {"save_project", save_project},
             {"list_objects", list_objects},
+            {"add_part", add_part},
             {"set_object_filament", set_object_filament},
             {"arrange", arrange},
             {"slice", slice},
@@ -1043,6 +1113,42 @@ std::string mcp_setting_value(const ConfigBase& config, const std::string& key)
 {
     std::string value = config.opt_serialize(key);
     return value.empty() || ConfigResolutionTrace::reportable(key) ? value : "(hidden)";
+}
+
+json mcp_object_parts(const ModelObject& object, const Vec3d& origin)
+{
+    json parts = json::array();
+    if (object.instances.empty())
+        return parts;
+    const Transform3d& instance = object.instances.front()->get_matrix();
+    for (size_t i = 0; i < object.volumes.size(); ++i) {
+        const ModelVolume& volume = *object.volumes[i];
+        const auto type = std::find_if(PART_TYPES.begin(), PART_TYPES.end(), [&volume](const auto& t) { return volume.type() == t.first; });
+        parts.push_back({{"part", i + 1},
+                         {"name", volume.name},
+                         {"type", type != PART_TYPES.end() ? type->second : ModelVolume::type_to_string(volume.type())},
+                         {"bounds_mm", bounds_on_plate(volume.mesh().transformed_bounding_box(instance * volume.get_matrix()), origin)}});
+    }
+    return parts;
+}
+
+std::pair<std::string, std::vector<double>> mcp_primitive(const std::string& shape, const Vec3d& size)
+{
+    if (!size.allFinite() || size.minCoeff() <= 0.)
+        throw McpError("Each `size` value is a length in mm, above 0.");
+    if (shape == "box")
+        return {"Cube", {size.x(), size.y(), size.z()}};
+    if (shape == "cylinder") {
+        if (std::abs(size.x() - size.y()) > EPSILON)
+            throw McpError("A cylinder stands upright: its `size` is [diameter, diameter, height].");
+        return {"Cylinder", {size.x(), size.z()}};
+    }
+    if (shape == "sphere") {
+        if (std::abs(size.x() - size.y()) > EPSILON || std::abs(size.x() - size.z()) > EPSILON)
+            throw McpError("A sphere's `size` is [diameter, diameter, diameter].");
+        return {"Sphere", {size.x()}};
+    }
+    throw McpError("`shape` is box, cylinder or sphere.");
 }
 
 json mcp_setting_source(const std::string& key, const ConfigResolutionTrace& trace, int slot, const Model& model)

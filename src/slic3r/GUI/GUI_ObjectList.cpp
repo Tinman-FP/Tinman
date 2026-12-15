@@ -2623,9 +2623,25 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
         return;
     }
 
+    if (get_selected_obj_idx() < 0)
+        return;
+    const std::optional<std::vector<double>> size = primitive_size(type_name, interactive);
+    if (!size || add_generic_subobject(type_name, type, *size) == nullptr)
+        return;
+
+    //Show Dialog
+    if (wxGetApp().app_config->get("do_not_show_modifer_tips").empty()) {
+        TipsDialog dlg(wxGetApp().mainframe, _L("Add Modifier"), _L("Switch to per-object setting mode to edit modifier settings."), "do_not_show_modifer_tips");
+        dlg.ShowModal();
+    }
+}
+
+ModelVolume* ObjectList::add_generic_subobject(const std::string& type_name, ModelVolumeType type, const std::vector<double>& size,
+                                               const std::optional<Vec3d>& center)
+{
     const int obj_idx = get_selected_obj_idx();
     if (obj_idx < 0)
-        return;
+        return nullptr;
 
     const Selection& selection = scene_selection();
     assert(obj_idx == selection.get_object_idx());
@@ -2636,11 +2652,7 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
     int instance_idx = *selection.get_instance_idxs().begin();
     assert(instance_idx != -1);
     if (instance_idx == -1)
-        return;
-
-    const std::optional<std::vector<double>> size = primitive_size(type_name, interactive);
-    if (!size)
-        return;
+        return nullptr;
 
     take_snapshot(_u8L("Add primitive"));
 
@@ -2651,7 +2663,7 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
     // Adding a volume must not lift an object the user sank into the bed (FFF only).
     const bool sinking = printer_technology() != ptSLA && model_object.min_z() < SINKING_Z_THRESHOLD;
 
-    TriangleMesh mesh = create_mesh(type_name, *size, instance_bb);
+    TriangleMesh mesh = create_mesh(type_name, size, instance_bb);
 
 	// Mesh will be centered when loading.
     ModelVolume *new_volume = model_object.add_volume(std::move(mesh), type);
@@ -2665,6 +2677,7 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
     auto offset = (type_name == "Slab") ?
         // Slab: Lift to print bed
 		Vec3d(0., 0., 0.5 * mesh_bb.size().z() + instance_bb.min.z() - v->get_instance_offset().z()) :
+        center ? Vec3d(*center - v->get_instance_offset()) :
         // Translate the new modifier to be pickable: move to the left front corner of the instance's bounding box, lift to print bed.
         Vec3d(instance_bb.max.x(), instance_bb.min.y(), instance_bb.min.z()) + 0.5 * mesh_bb.size() - v->get_instance_offset();
     new_volume->set_offset(v->get_instance_transformation().get_matrix_no_offset().inverse() * offset);
@@ -2706,12 +2719,7 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
 
     //BBS Switch to Objects List after add a modifier
     wxGetApp().params_panel()->switch_to_object(true);
-
-    //Show Dialog
-    if (wxGetApp().app_config->get("do_not_show_modifer_tips").empty()) {
-        TipsDialog dlg(wxGetApp().mainframe, _L("Add Modifier"), _L("Switch to per-object setting mode to edit modifier settings."), "do_not_show_modifer_tips");
-        dlg.ShowModal();
-    }
+    return new_volume;
 }
 
 void ObjectList::switch_to_object_process()
