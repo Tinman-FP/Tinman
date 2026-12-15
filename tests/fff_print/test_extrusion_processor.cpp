@@ -983,10 +983,12 @@ TEST_CASE("A plate sliced again for a G-code setting exports the G-code of its f
     const std::string first = gcode(print);
     REQUIRE(has_curled_lines(*print.objects().front()));
 
-    // binary_gcode reaches only the G-code export, so the layers are kept.
+    // binary_gcode reaches only the G-code export, so the layers are kept. It is switched in the config the print
+    // holds, which carries the filament maps slicing wrote back, as the GUI's does.
+    DynamicPrintConfig applied = print.full_print_config();
     for (const char *binary : {"1", "0"}) {
-        config.set_deserialize_strict("binary_gcode", binary);
-        print.apply(model, config);
+        applied.set_deserialize_strict("binary_gcode", binary);
+        print.apply(model, applied);
         print.process();
     }
     CHECK(first_different_line(first, gcode(print)) == "");
