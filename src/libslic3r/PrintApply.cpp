@@ -2378,6 +2378,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         update_filament_self_index_cache();
     }
 
+    // A region of one object can switch the curled wall estimate on or off for every object. An estimate read the walls
+    // before posSimplifyPath fitted arcs to them in place, so it is made again from new perimeters, as a fresh slice would.
+    if (const bool estimates_curled = this->estimates_curled_extrusions(); estimates_curled != m_estimates_curled_extrusions) {
+        for (PrintObject *object : m_objects)
+            update_apply_status(object->invalidate_step(estimates_curled ? posPerimeters : posEstimateCurledExtrusions));
+        m_estimates_curled_extrusions = estimates_curled;
+    }
+
     // Update SlicingParameters for each object where the SlicingParameters is not valid.
     // If it is not valid, then it is ensured that PrintObject.m_slicing_params is not in use
     // (posSlicing and posSupportMaterial was invalidated).
