@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "Event.hpp"
 #include "ObjectDataViewModel.hpp"
 
+#include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
 class wxBitmap;
@@ -323,6 +325,11 @@ public:
     void                load_modifier(const wxArrayString& input_files, ModelObject& model_object, std::vector<ModelVolume*>& added_volumes, ModelVolumeType type, bool from_galery = false);
     // interactive uses the size the user enters or saved as default; otherwise the shape gets its built-in default size.
     void                load_generic_subobject(const std::string& type_name, const ModelVolumeType type, bool interactive = true);
+    // What load_generic_subobject does once it has the size (the values of the primitive's size dialog), without the
+    // tips dialog. The part is centred on `center` in world coordinates, or else beside the object. Returns the new
+    // part, or nullptr when no object is selected.
+    ModelVolume*        add_generic_subobject(const std::string& type_name, ModelVolumeType type, const std::vector<double>& size,
+                                              const std::optional<Vec3d>& center = std::nullopt);
     void                load_shape_object(const std::string &type_name, bool interactive);
     void                load_mesh_object(const TriangleMesh &mesh, const wxString &name, bool center = true);
     // One object holding one part per mesh; the parts keep their placement relative to each other.

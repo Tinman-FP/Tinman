@@ -13,12 +13,14 @@
 
 // McpTools.hpp brings in Boost.Asio: include it before the libslic3r headers, as McpTools.cpp does.
 // In the other order clang-cl on Windows arm64 can't find CP_ACP in Asio's socket_ops.ipp.
+#include "slic3r/GUI/McpControlServer.hpp"
 #include "slic3r/GUI/McpTools.hpp"
 #include "slic3r/Utils/McpBridge.hpp"
 
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ConfigResolutionTrace.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
@@ -219,6 +221,48 @@ TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]"
     CHECK(GUI::mcp_setting_value(config, "printhost_password").empty()); // Unset stays empty
     CHECK(GUI::mcp_setting_value(config, "print_host") == "(hidden)");
     CHECK(GUI::mcp_setting_value(config, "layer_height") == "0.2");
+}
+
+TEST_CASE("MCP add_part: a shape and size become an add menu's primitive and its size dialog's values", "[mcp]")
+{
+    using Primitive = std::pair<std::string, std::vector<double>>;
+    CHECK(GUI::mcp_primitive("box", Vec3d(10., 20., 30.)) == Primitive{"Cube", {10., 20., 30.}});
+    CHECK(GUI::mcp_primitive("cylinder", Vec3d(8., 8., 20.)) == Primitive{"Cylinder", {8., 20.}});
+    CHECK(GUI::mcp_primitive("sphere", Vec3d(6., 6., 6.)) == Primitive{"Sphere", {6.}});
+    CHECK_THROWS_AS(GUI::mcp_primitive("cylinder", Vec3d(8., 9., 20.)), GUI::McpError); // Upright and round only
+    CHECK_THROWS_AS(GUI::mcp_primitive("sphere", Vec3d(6., 6., 7.)), GUI::McpError);
+    CHECK_THROWS_AS(GUI::mcp_primitive("box", Vec3d(10., 0., 10.)), GUI::McpError);
+    CHECK_THROWS_AS(GUI::mcp_primitive("cone", Vec3d(10., 10., 10.)), GUI::McpError);
+
+    for (const json& tool : mcp_tool_definitions())
+        if (tool["name"] == "add_part") {
+            const json& schema = tool["inputSchema"];
+            CHECK(schema["required"] == json{"object", "type", "size", "position"});
+            CHECK(schema["properties"]["type"]["enum"] ==
+                  json{"support_blocker", "support_enforcer", "modifier", "negative_volume", "part"});
+            CHECK(schema["properties"]["shape"]["enum"] == json{"box", "cylinder", "sphere"});
+        }
+}
+
+TEST_CASE("MCP list_objects: each part's type and its bounds on the object's plate", "[mcp]")
+{
+    Model        model;
+    ModelObject* object = model.add_object();
+    CHECK(GUI::mcp_object_parts(*object, Vec3d::Zero()).empty()); // No instance yet
+    object->add_instance()->set_offset(Vec3d(320., 50., 0.));      // On a plate whose corner is at x 300
+    object->add_volume(TriangleMesh(its_make_cube(20., 10., 10.)))->name = "Body"; // Centred: its offset is (10, 5, 5)
+    ModelVolume* blocker = object->add_volume(TriangleMesh(its_make_cube(4., 4., 6.)), ModelVolumeType::SUPPORT_BLOCKER);
+    blocker->name        = "Generic-Cube";
+    blocker->set_offset(Vec3d(-5., 0., 3.));
+    object->add_volume(TriangleMesh(its_make_cube(1., 1., 1.)), ModelVolumeType::PRECISE_SEAM_CENTER)->name = "Seam";
+
+    const json parts = GUI::mcp_object_parts(*object, Vec3d(300., 0., 0.));
+    REQUIRE(parts.size() == 3);
+    CHECK(parts[0] == json::parse(R"({"part": 1, "name": "Body", "type": "part",
+                                      "bounds_mm": {"min": [20, 50, 0], "max": [40, 60, 10]}})"));
+    CHECK(parts[1] == json::parse(R"({"part": 2, "name": "Generic-Cube", "type": "support_blocker",
+                                      "bounds_mm": {"min": [13, 48, 0], "max": [17, 52, 6]}})"));
+    CHECK(parts[2]["type"] == "precise_seam_center"); // Types add_part doesn't make keep the project file's name
 }
 
 TEST_CASE("MCP bridge: stdio loop answers line by line and survives bad input", "[mcp]")
