@@ -686,10 +686,11 @@ bool same_point(const ProcessedPoint &a, const ProcessedPoint &b)
     return a.p == b.p && float_bits(a.speed) == float_bits(b.speed) && float_bits(a.overlap) == float_bits(b.overlap);
 }
 
-// A cone widening by 0.2 mm per 0.2 mm layer, so its outer walls curl, and round, so arc fitting changes their points.
+// A cone widening by 1/3 mm per 0.2 mm layer, so its outer walls curl (at 45 degrees they do not), and round, so arc
+// fitting changes their points.
 TriangleMesh flared_mesh()
 {
-    TriangleMesh mesh(its_make_frustum(20., 10.));
+    TriangleMesh mesh(its_make_frustum(20., 6.));
     mesh.mirror_z();
     return mesh;
 }
