@@ -3,5 +3,6 @@
 	"name": "fdm_machine_common_nextruder",
 	"inherits": "fdm_machine_common",
 	"from": "system",
+	"binary_gcode": "1",
 	"instantiation": "false"
 }

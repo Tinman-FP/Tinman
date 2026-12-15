@@ -3,6 +3,7 @@
 	"name": "fdm_machine_common_xl",
 	"inherits": "fdm_machine_common",
 	"from": "system",
+	"binary_gcode": "1",
 	"instantiation": "false",
 	"gcode_flavor": "marlin2",
 	"extruder_clearance_radius": "67",
