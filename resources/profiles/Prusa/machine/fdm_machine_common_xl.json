@@ -4,6 +4,7 @@
 	"inherits": "fdm_machine_common",
 	"from": "system",
 	"instantiation": "false",
+	"binary_gcode": "1",
 	"gcode_flavor": "marlin2",
 	"extruder_clearance_radius": "67",
 	"extruder_clearance_height_to_rod": "21",

@@ -5,6 +5,7 @@
 	"from": "system",
 	"setting_id": "OAXzyU4MWaOZaRuO",
 	"instantiation": "true",
+	"binary_gcode": "1",
 	"gcode_flavor": "marlin2",
 	"printer_model": "Prusa MINI",
 	"printer_variant": "0.8",

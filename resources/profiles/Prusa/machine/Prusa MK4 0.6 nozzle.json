@@ -5,6 +5,7 @@
 	"from": "system",
 	"setting_id": "znyKdoWHiEQK2d1K",
 	"instantiation": "true",
+	"binary_gcode": "1",
 	"gcode_flavor": "marlin2",
 	"printer_model": "Prusa MK4",
 	"default_filament_profile": [
