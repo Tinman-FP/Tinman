@@ -1529,6 +1529,8 @@ private:
 
     // Islands of objects and their supports extruded at the 1st layer.
     Polygons            first_layer_islands() const;
+    // Whether PrintObject::estimate_curled_extrusions() estimates the curled walls, which it decides for the whole print.
+    bool                estimates_curled_extrusions() const;
 
     static SlicingPipelineHookFn s_slicing_pipeline_hook_fn;
     bool m_pipeline_plugin_active { false };
@@ -1607,6 +1609,8 @@ private:
     // Estimated print time, filament consumed.
     PrintStatistics                         m_print_statistics;
     bool                                    m_support_used {false};
+    // estimates_curled_extrusions() as of the last apply(), which the done posEstimateCurledExtrusions steps were run with.
+    bool                                    m_estimates_curled_extrusions {false};
     StatisticsByExtruderCount               m_statistics_by_extruder_count;
 
     std::vector<unsigned int> m_slice_used_filaments;

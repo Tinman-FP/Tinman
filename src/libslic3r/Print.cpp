@@ -4976,6 +4976,17 @@ void Print::_make_skirt()
     }
 }
 
+// Only the slowdown for curled perimeters reads the curled lines, and they stay empty unless some region has overhang speed on.
+bool Print::estimates_curled_extrusions() const
+{
+    const auto any_region_enables = [this](ConfigOptionBoolsNullable PrintRegionConfig::*option) {
+        return std::any_of(m_print_regions.begin(), m_print_regions.end(),
+                           [option](const PrintRegion *region) { return any_enabled(region->config().*option); });
+    };
+    return any_region_enables(&PrintRegionConfig::enable_overhang_speed) &&
+           any_region_enables(&PrintRegionConfig::slowdown_for_curled_perimeters);
+}
+
 Polygons Print::first_layer_islands() const
 {
     Polygons islands;
