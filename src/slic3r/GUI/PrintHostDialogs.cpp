@@ -1984,11 +1984,13 @@ CrealityPrintHostSendDialog::CrealityPrintHostSendDialog(const fs::path&        
                                                          const wxArrayString&       storage_names,
                                                          bool                       switch_to_device_tab,
                                                          PrintHost*                 printhost,
-                                                         std::vector<int>           used_filaments)
+                                                         std::vector<int>           used_filaments,
+                                                         std::string                start_cfs_slot)
     : PrintHostSendDialog(path, post_actions, groups, storage_paths, storage_names, switch_to_device_tab)
     , m_enableSelfTest(false)
     , m_printhost(printhost)
     , m_used_filaments(std::move(used_filaments))
+    , m_start_cfs_slot(std::move(start_cfs_slot))
 {}
 
 CrealityPrintHostSendDialog::~CrealityPrintHostSendDialog()
@@ -2251,7 +2253,16 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
             // Default: the CFS slot of this type with the closest colour, then the external spool's for
             // a filament the plate prints with, else the CFS slot in the filament's own position. Defaulting
             // filament 1 to the spool holder sent a K2 job to it and locked the other rows (2026-11-20 report).
-            combo->SetSelection(default_creality_mapping_slot(mapping_slots, gc_type, gc_color, i, used));
+            // A start G-code that loads its own slot (START_PRINT ... CFS_SLOT=) names it for the job's
+            // first filament; it is only known to be this row's when the plate prints with this one alone.
+            int named = -1;
+            if (!m_start_cfs_slot.empty() && m_used_filaments.size() == 1 && m_used_filaments.front() == i) {
+                const auto slot = std::find_if(m_printer_slots.begin(), m_printer_slots.end(),
+                                               [this](const SlotInfo& s) { return s.tool_id == m_start_cfs_slot; });
+                if (slot != m_printer_slots.end())
+                    named = int(slot - m_printer_slots.begin());
+            }
+            combo->SetSelection(default_creality_mapping_slot(mapping_slots, gc_type, gc_color, i, used, named));
             // A focused read-only combo picks the slot whose name starts with a typed letter, so a file name
             // typed while a slot list held the focus remapped filaments unseen (2026-11-20 report). Letters
             // and digits do nothing here; the mouse and the arrow keys still choose a slot.

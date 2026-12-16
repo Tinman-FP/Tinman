@@ -228,7 +228,8 @@ public:
                                 const wxArrayString&           storage_names,
                                 bool                           switch_to_device_tab,
                                 PrintHost*                     printhost,
-                                std::vector<int>               used_filaments);
+                                std::vector<int>               used_filaments,
+                                std::string                    start_cfs_slot = {});
     ~CrealityPrintHostSendDialog() override;
 
     virtual void                               init() override;
@@ -264,6 +265,7 @@ private:
     std::vector<std::string> m_gcode_filament_types;
     std::vector<BitmapComboBox*> m_slot_combos; // one per gcode filament
     std::vector<int>        m_used_filaments; // 0-based filaments the sliced plate prints with; empty if unknown
+    std::string             m_start_cfs_slot; // The slot the job's start G-code loads itself, e.g. "T1A"; empty if none
 };
 
 class FlashforgePrintHostSendDialog : public PrintHostSendDialog

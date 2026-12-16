@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include "libslic3r/Preset.hpp"
@@ -311,5 +313,62 @@ TEST_CASE("A filament defaults to the external spool only when the plate prints 
     SECTION("no slots give no selection")
     {
         CHECK(default_creality_mapping_slot({}, "ABS", "#000000", 0, true) == -1);
+    }
+}
+
+// From a K2 Plus send (2026-12-16): the start G-code loaded the ABS from T1A (START_PRINT ... CFS_SLOT=T1A),
+// but the filament profile is black and the CFS held white ABS in T1A and T2B and green ABS in T2A. The
+// closest colour mapped filament 1 to T2A, the printer swapped T2A in for T1A, and T2A didn't feed.
+TEST_CASE("The slot a job's start G-code loads is its filament's default", "[CFS][Creality][Regression]")
+{
+    const std::vector<CrealityMappingSlot> slots = {
+        {"PLA", "#FFFFFF", /*external*/ true}, // spool holder
+        {"ABS", "#FFFFFF"},                     // T1A
+        {"ABS", "#72A530"},                     // T2A
+        {"ABS", "#FFFFFF"},                     // T2B
+        {"PLA", "#000000"},                     // T2C
+    };
+
+    CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, true) == 2); // the closest colour, as before
+    CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, true, 1) == 1);
+    CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, true, 3) == 3);
+
+    SECTION("not when the slot holds another material, is the spool holder, or isn't listed")
+    {
+        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, true, 4) == 2);
+        CHECK(default_creality_mapping_slot(slots, "PLA", "#FFFFFF", 0, true, 0) == 4);
+        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, true, 5) == 2);
+    }
+}
+
+TEST_CASE("A job's start G-code names the CFS slot it loads", "[CFS][Creality]")
+{
+    auto read = [](const std::string& gcode) {
+        std::istringstream in(gcode);
+        return read_creality_start_cfs_slot(in);
+    };
+
+    CHECK(read("; HEADER_BLOCK_START\nG90\nSTART_PRINT EXTRUDER_TEMP=240 BED_TEMP=100 CFS_SLOT=T1A\nG1 X0\n") == "T1A");
+    CHECK(read("  start_print cfs_slot=t2b EXTRUDER_TEMP=240\r\n") == "T2B");
+    CHECK(read("START_PRINT CFS_SLOT=T12C\n") == "T12C");
+
+    SECTION("only the first START_PRINT command counts, and not in a comment")
+    {
+        CHECK(read("START_PRINT EXTRUDER_TEMP=240\nSTART_PRINT CFS_SLOT=T1A\n").empty());
+        CHECK(read("; machine_start_gcode = START_PRINT CFS_SLOT=T1A\nG28\n").empty());
+        CHECK(read("START_PRINT EXTRUDER_TEMP=240 ; CFS_SLOT=T1A\n").empty());
+        CHECK(read("START_PRINT_LATE CFS_SLOT=T1A\n").empty());
+        CHECK(read("G28\nG1 X10\n").empty());
+    }
+    SECTION("a value that isn't a slot names none")
+    {
+        CHECK(read("START_PRINT CFS_SLOT=\n").empty());
+        CHECK(read("START_PRINT CFS_SLOT=T1\n").empty());
+        CHECK(read("START_PRINT CFS_SLOT=1A\n").empty());
+        CHECK(read("START_PRINT CFS_SLOT=TXA\n").empty());
+    }
+    SECTION("a file that can't be read names none")
+    {
+        CHECK(read_creality_start_cfs_slot_file("/no/such/folder/job.gcode").empty());
     }
 }
