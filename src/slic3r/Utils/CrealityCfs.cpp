@@ -3,11 +3,16 @@
 
 #include "libslic3r/Color.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <istream>
 #include <limits>
 #include <map>
 #include <string>
 #include <vector>
 
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
 
 namespace Slic3r {
@@ -90,8 +95,10 @@ bool parse_creality_cfs_response(const std::string& response, std::vector<Creali
 }
 
 int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots, const std::string& type,
-                                  const std::string& color, int position, bool used)
+                                  const std::string& color, int position, bool used, int named)
 {
+    if (named >= 0 && named < int(slots.size()) && !slots[named].external && slots[named].type == type)
+        return named;
     ColorRGB wanted;
     const bool has_color = decode_color(color, wanted);
     auto distance = [&](const CrealityMappingSlot& slot) {
@@ -132,6 +139,43 @@ int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots,
     if (first_cfs >= 0)
         return first_cfs;
     return slots.empty() ? -1 : 0;
+}
+
+std::string read_creality_start_cfs_slot(std::istream& gcode)
+{
+    // The start G-code comes before the first layer; give up on a file without START_PRINT well before its end.
+    static constexpr int max_lines = 100000;
+    auto is_space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+    std::string line;
+    for (int read = 0; read < max_lines && std::getline(gcode, line); ++read) {
+        line.erase(std::min(line.find(';'), line.size())); // A comment, or the config block's template
+        const auto begin = std::find_if_not(line.begin(), line.end(), is_space);
+        const std::string command(begin, std::find_if(begin, line.end(), is_space));
+        if (!boost::algorithm::iequals(command, "START_PRINT"))
+            continue;
+        // Its arguments, KEY=VALUE separated by whitespace.
+        for (auto it = begin + command.size(); it != line.end();) {
+            it                     = std::find_if_not(it, line.end(), is_space);
+            const auto        end  = std::find_if(it, line.end(), is_space);
+            const std::string word(it, end);
+            it = end;
+            if (!boost::algorithm::istarts_with(word, "CFS_SLOT="))
+                continue;
+            std::string slot = word.substr(9);
+            std::transform(slot.begin(), slot.end(), slot.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            const bool valid = slot.size() >= 3 && slot.front() == 'T' && std::isupper(static_cast<unsigned char>(slot.back())) &&
+                               std::all_of(slot.begin() + 1, slot.end() - 1, [](unsigned char c) { return std::isdigit(c) != 0; });
+            return valid ? slot : std::string();
+        }
+        return {};
+    }
+    return {};
+}
+
+std::string read_creality_start_cfs_slot_file(const std::string& path)
+{
+    boost::nowide::ifstream gcode(path);
+    return gcode ? read_creality_start_cfs_slot(gcode) : std::string();
 }
 
 } // namespace Slic3r
