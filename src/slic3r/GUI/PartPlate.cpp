@@ -33,6 +33,7 @@
 #include <imgui.h>
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include <cstdlib>
 #include <limits>
@@ -8474,6 +8475,11 @@ int PartPlateList::store_to_3mf_structure(PlateDataPtrs& plate_data_list, bool w
 		plate_data_item->locked = m_plate_list[i]->m_locked;
 		plate_data_item->plate_index = m_plate_list[i]->m_plate_index;
 		plate_data_item->plate_name  = m_plate_list[i]->get_plate_name();
+		// Tinman: keep a calibration's settings with its plate, so the reopened project slices it the same.
+		Print *plate_print = nullptr;
+		m_plate_list[i]->get_print((PrintBase **) &plate_print, nullptr, nullptr);
+		if (plate_print)
+			plate_data_item->calibration = calib_params_to_json(plate_print->calib_params());
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% before load, width %2%, height %3%, size %4%!")
 			%(i+1) %m_plate_list[i]->thumbnail_data.width %m_plate_list[i]->thumbnail_data.height %m_plate_list[i]->thumbnail_data.pixels.size();
 		plate_data_item->plate_thumbnail.load_from(m_plate_list[i]->thumbnail_data);
@@ -8613,6 +8619,13 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 		GCodeResult* gcode_result = nullptr;
 		PrintBase* fff_print = nullptr;
 		m_plate_list[index]->get_print(&fff_print, &gcode_result, nullptr);
+		// Tinman: a calibration's settings come back with its plate; a plate saved without them isn't one.
+		{
+			Calib_Params calib_params;
+			if (!plate_data_list[i]->calibration.empty() && !calib_params_from_json(plate_data_list[i]->calibration, calib_params))
+				BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": plate %1%: can't read its calibration settings, it loads as an ordinary plate") % (i + 1);
+			dynamic_cast<Print*>(fff_print)->set_calib_params(calib_params);
+		}
 		PrintStatistics& ps = (dynamic_cast<Print*>(fff_print))->print_statistics();
 		gcode_result->print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time = atoi(plate_data_list[i]->gcode_prediction.c_str());
 		ps.total_weight = atof(plate_data_list[i]->gcode_weight.c_str());

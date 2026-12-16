@@ -9,6 +9,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Utils.hpp"
@@ -483,6 +484,59 @@ static bool load_project(const std::string& path, Model& model, const ScopedTemp
                                      &is_orca_3mf, &file_version, nullptr, LoadStrategy::LoadModel | LoadStrategy::LoadConfig);
     release_PlateData_list(plates);
     return loaded;
+}
+
+TEST_CASE("A calibration plate keeps its calibration settings in the project", "[3mf][Calib][Regression]")
+{
+    // A reopened temperature tower sliced at one temperature: the bands lived only on the open Print.
+    Calib_Params tower;
+    tower.mode  = CalibMode::Calib_Temp_Tower;
+    tower.start = 270.;
+    tower.end   = 245.;
+    tower.step  = 5.;
+
+    Model        model;
+    ModelObject* object = model.add_object();
+    object->add_volume(make_cube(10., 10., 10.));
+    object->add_instance();
+    ScopedTemporaryDir src_dir("orca_calibration_src");
+    model.set_backup_path(src_dir.string());
+
+    DynamicPrintConfig cfg;
+    PlateData          calibration_plate, ordinary_plate;
+    calibration_plate.plate_index = 0;
+    calibration_plate.calibration = calib_params_to_json(tower);
+    ordinary_plate.plate_index    = 1;
+    ScopedTemporaryFile file(".3mf");
+    const std::string   path = file.string();
+    StoreParams         sp;
+    sp.path     = path.c_str();
+    sp.model    = &model;
+    sp.config   = &cfg;
+    sp.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence;
+    sp.plate_data_list = {&calibration_plate, &ordinary_plate};
+    REQUIRE(store_bbs_3mf(sp));
+
+    Model              loaded;
+    ScopedTemporaryDir dst_dir("orca_calibration_dst");
+    loaded.set_backup_path(dst_dir.string());
+    DynamicPrintConfig        config;
+    ConfigSubstitutionContext ctxt{ForwardCompatibilitySubstitutionRule::Enable};
+    PlateDataPtrs             plates;
+    std::vector<Preset*>      project_presets;
+    bool   is_bbl_3mf = false, is_orca_3mf = false;
+    Semver file_version;
+    REQUIRE(load_bbs_3mf(path.c_str(), &config, &ctxt, &loaded, &plates, &project_presets, &is_bbl_3mf, &is_orca_3mf,
+                         &file_version, nullptr, LoadStrategy::LoadModel | LoadStrategy::LoadConfig));
+    REQUIRE(plates.size() == 2);
+    Calib_Params read;
+    CHECK(calib_params_from_json(plates[0]->calibration, read));
+    CHECK(read.mode == CalibMode::Calib_Temp_Tower);
+    CHECK(read.start == 270.);
+    CHECK(read.end == 245.);
+    CHECK(read.step == 5.);
+    CHECK(plates[1]->calibration.empty());
+    release_PlateData_list(plates);
 }
 
 TEST_CASE("A plate's G-code statistics are stored next to its G-code", "[3mf]")

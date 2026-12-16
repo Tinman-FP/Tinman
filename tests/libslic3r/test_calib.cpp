@@ -1001,3 +1001,58 @@ TEST_CASE("Flow coupon labels are engraved again in segment digits from a 0.6 mm
         CHECK(cube->volumes.front()->id() == loaded_id);
     }
 }
+
+TEST_CASE("A calibration's settings survive being saved as text", "[Calib][Regression]")
+{
+    Calib_Params params;
+    params.mode                = CalibMode::Calib_Input_shaping_freq;
+    params.extruder_id         = 1;
+    params.start               = 270.;
+    params.end                 = 245.;
+    params.step                = 5.;
+    params.print_numbers       = true;
+    params.freqStartX          = 15.5;
+    params.freqEndX            = 110.25;
+    params.freqStartY          = 12.;
+    params.freqEndY            = 90.;
+    params.test_model          = 1;
+    params.shaper_type         = "mzv";
+    params.accelerations       = {1000., 2500.5};
+    params.speeds              = {50., 125.};
+    params.vfa_layer_height    = 0.12;
+    params.nozzle_based_resize = false;
+
+    Calib_Params read;
+    REQUIRE(calib_params_from_json(calib_params_to_json(params), read));
+    CHECK(read.mode == params.mode);
+    CHECK(read.extruder_id == params.extruder_id);
+    CHECK(read.start == params.start);
+    CHECK(read.end == params.end);
+    CHECK(read.step == params.step);
+    CHECK(read.print_numbers == params.print_numbers);
+    CHECK(read.freqStartX == params.freqStartX);
+    CHECK(read.freqEndX == params.freqEndX);
+    CHECK(read.freqStartY == params.freqStartY);
+    CHECK(read.freqEndY == params.freqEndY);
+    CHECK(read.test_model == params.test_model);
+    CHECK(read.shaper_type == params.shaper_type);
+    CHECK(read.accelerations == params.accelerations);
+    CHECK(read.speeds == params.speeds);
+    CHECK(read.vfa_layer_height == params.vfa_layer_height);
+    CHECK(read.nozzle_based_resize == params.nozzle_based_resize);
+
+    SECTION("an ordinary plate saves nothing") {
+        CHECK(calib_params_to_json(Calib_Params()).empty());
+    }
+    SECTION("text it can't use leaves the settings as they were") {
+        const std::string unreadable = GENERATE(as<std::string>{}, "", "not json", "[]", R"({"start": 200})",
+                                                R"({"mode": "a_calibration_from_a_newer_build"})", R"({"mode": 6})",
+                                                R"({"mode": "temp_tower", "start": "hot"})");
+        Calib_Params kept;
+        kept.mode  = CalibMode::Calib_PA_Tower;
+        kept.start = 0.02;
+        CHECK_FALSE(calib_params_from_json(unreadable, kept));
+        CHECK(kept.mode == CalibMode::Calib_PA_Tower);
+        CHECK(kept.start == 0.02);
+    }
+}

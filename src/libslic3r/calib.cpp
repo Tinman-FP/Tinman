@@ -38,8 +38,86 @@
 #include <set>
 #include <stdexcept>
 #include <boost/log/trivial.hpp>
+#include <nlohmann/json.hpp>
 
 namespace Slic3r {
+
+// Saved by name, not number, so a calibration Orca adds upstream can't shift the saved ones.
+static const std::pair<CalibMode, const char *> calib_mode_names[] = {
+    {CalibMode::Calib_PA_Line, "pa_line"},
+    {CalibMode::Calib_PA_Pattern, "pa_pattern"},
+    {CalibMode::Calib_PA_Tower, "pa_tower"},
+    {CalibMode::Calib_Auto_PA_Line, "auto_pa_line"},
+    {CalibMode::Calib_Flow_Rate, "flow_rate"},
+    {CalibMode::Calib_Temp_Tower, "temp_tower"},
+    {CalibMode::Calib_Vol_speed_Tower, "volumetric_speed_tower"},
+    {CalibMode::Calib_VFA_Tower, "vfa_tower"},
+    {CalibMode::Calib_Retraction_tower, "retraction_tower"},
+    {CalibMode::Calib_Input_shaping_freq, "input_shaping_frequency"},
+    {CalibMode::Calib_Input_shaping_damp, "input_shaping_damping"},
+    {CalibMode::Calib_Cornering, "cornering"},
+};
+
+std::string calib_params_to_json(const Calib_Params &params)
+{
+    const auto named = std::find_if(std::begin(calib_mode_names), std::end(calib_mode_names),
+                                    [&params](const auto &entry) { return entry.first == params.mode; });
+    if (named == std::end(calib_mode_names))
+        return {};
+    nlohmann::json j;
+    j["mode"]                = named->second;
+    j["extruder_id"]         = params.extruder_id;
+    j["start"]               = params.start;
+    j["end"]                 = params.end;
+    j["step"]                = params.step;
+    j["print_numbers"]       = params.print_numbers;
+    j["freq_start_x"]        = params.freqStartX;
+    j["freq_end_x"]          = params.freqEndX;
+    j["freq_start_y"]        = params.freqStartY;
+    j["freq_end_y"]          = params.freqEndY;
+    j["test_model"]          = params.test_model;
+    j["shaper_type"]         = params.shaper_type;
+    j["accelerations"]       = params.accelerations;
+    j["speeds"]              = params.speeds;
+    j["vfa_layer_height"]    = params.vfa_layer_height;
+    j["nozzle_based_resize"] = params.nozzle_based_resize;
+    return j.dump();
+}
+
+bool calib_params_from_json(const std::string &json, Calib_Params &params)
+{
+    const nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
+    if (!j.is_object() || !j.contains("mode") || !j["mode"].is_string())
+        return false;
+    const std::string mode = j["mode"].get<std::string>();
+    const auto named = std::find_if(std::begin(calib_mode_names), std::end(calib_mode_names),
+                                    [&mode](const auto &entry) { return mode == entry.second; });
+    if (named == std::end(calib_mode_names))
+        return false;
+    Calib_Params read;
+    read.mode = named->first;
+    try {
+        read.extruder_id         = j.value("extruder_id", read.extruder_id);
+        read.start               = j.value("start", read.start);
+        read.end                 = j.value("end", read.end);
+        read.step                = j.value("step", read.step);
+        read.print_numbers       = j.value("print_numbers", read.print_numbers);
+        read.freqStartX          = j.value("freq_start_x", read.freqStartX);
+        read.freqEndX            = j.value("freq_end_x", read.freqEndX);
+        read.freqStartY          = j.value("freq_start_y", read.freqStartY);
+        read.freqEndY            = j.value("freq_end_y", read.freqEndY);
+        read.test_model          = j.value("test_model", read.test_model);
+        read.shaper_type         = j.value("shaper_type", read.shaper_type);
+        read.accelerations       = j.value("accelerations", read.accelerations);
+        read.speeds              = j.value("speeds", read.speeds);
+        read.vfa_layer_height    = j.value("vfa_layer_height", read.vfa_layer_height);
+        read.nozzle_based_resize = j.value("nozzle_based_resize", read.nozzle_based_resize);
+    } catch (const nlohmann::json::exception &) {
+        return false;
+    }
+    params = read;
+    return true;
+}
 
 int calibration_step_count(double start, double end, double step)
 {
