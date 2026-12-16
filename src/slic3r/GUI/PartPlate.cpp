@@ -33,6 +33,7 @@
 #include <imgui.h>
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include <cstdlib>
 #include <limits>
