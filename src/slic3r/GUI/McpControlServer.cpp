@@ -38,6 +38,7 @@
 #include <boost/log/trivial.hpp>
 
 #include <wx/app.h>
+#include <wx/bmpcbox.h>
 #include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/choice.h>
@@ -54,6 +55,8 @@
 #include <wx/string.h>
 #include <wx/textctrl.h>
 #include <wx/tglbtn.h>
+#include <wx/types.h>
+#include <wx/unichar.h>
 #include <wx/weakref.h>
 
 #ifdef _WIN32
@@ -113,6 +116,23 @@ std::string plain_label(wxString label)
     return label.ToStdString(wxConvUTF8);
 }
 
+// A text that only decorates, such as the arrow between a filament and its printer slot in the Creality
+// send dialog: arrows, bullets, dashes and punctuation. It names nothing, so it is neither a control's
+// label nor a text worth reading out.
+bool is_decoration(const wxString& text)
+{
+    for (const wxUniChar c : text) {
+        const wxUint32 code = c.GetValue();
+        const bool decorative = (code < 0x80 && (std::isspace(static_cast<int>(code)) || std::ispunct(static_cast<int>(code)))) ||
+                                (code >= 0x2000 && code <= 0x206F) || // General punctuation: dashes, bullets
+                                (code >= 0x2190 && code <= 0x21FF) || // Arrows
+                                (code >= 0x25A0 && code <= 0x25FF);   // Geometric shapes
+        if (!decorative)
+            return false;
+    }
+    return true;
+}
+
 std::string lowercase(std::string text)
 {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -139,7 +159,8 @@ bool is_button(wxWindow* window) { return dynamic_cast<wxButton*>(window) != nul
 bool is_control(wxWindow* window)
 {
     return is_button(window) || dynamic_cast<::RadioGroup*>(window) != nullptr || dynamic_cast<::ComboBox*>(window) != nullptr ||
-           dynamic_cast<wxChoice*>(window) != nullptr || dynamic_cast<::CheckBox*>(window) != nullptr ||
+           dynamic_cast<wxChoice*>(window) != nullptr || dynamic_cast<wxBitmapComboBox*>(window) != nullptr ||
+           dynamic_cast<::CheckBox*>(window) != nullptr ||
            dynamic_cast<wxCheckBox*>(window) != nullptr || dynamic_cast<wxTextCtrl*>(window) != nullptr ||
            dynamic_cast<::TextInput*>(window) != nullptr || dynamic_cast<::SpinInput*>(window) != nullptr;
 }
@@ -158,8 +179,9 @@ void collect_parts(wxWindow* window, DialogParts& parts)
     for (wxWindow* child : window->GetChildren()) {
         if (!child->IsShown())
             continue;
+        // wxBitmapComboBox: the Creality send dialog's printer slot for each filament.
         if (dynamic_cast<::RadioGroup*>(child) != nullptr || dynamic_cast<::ComboBox*>(child) != nullptr ||
-            dynamic_cast<wxChoice*>(child) != nullptr) {
+            dynamic_cast<wxChoice*>(child) != nullptr || dynamic_cast<wxBitmapComboBox*>(child) != nullptr) {
             parts.controls.push_back({DialogControl::Kind::Choice, child});
         } else if (dynamic_cast<::CheckBox*>(child) != nullptr || dynamic_cast<wxCheckBox*>(child) != nullptr) {
             parts.controls.push_back({DialogControl::Kind::Check, child});
@@ -172,7 +194,7 @@ void collect_parts(wxWindow* window, DialogParts& parts)
         } else if (auto* html = dynamic_cast<wxHtmlWindow*>(child)) {
             parts.texts.push_back(plain_label(html->ToText()));
         } else if (is_text(child)) {
-            if (std::string label = plain_label(child->GetLabel()); !label.empty())
+            if (std::string label = plain_label(child->GetLabel()); !label.empty() && !is_decoration(child->GetLabel()))
                 parts.texts.push_back(std::move(label));
         } else {
             collect_parts(child, parts);
@@ -198,7 +220,7 @@ std::string control_label(const DialogControl& control)
             wxWindow* window = item->GetWindow();
             if (window == self) {
                 passed = true;
-            } else if (window != nullptr && window->IsShown() && is_text(window)) {
+            } else if (window != nullptr && window->IsShown() && is_text(window) && !is_decoration(window->GetLabel())) {
                 if (!passed)
                     before = plain_label(window->GetLabel());
                 else if (after.empty())
@@ -223,7 +245,7 @@ std::string control_label(const DialogControl& control)
             passed = true;
             continue;
         }
-        const bool text = is_text(sibling);
+        const bool text = is_text(sibling) && !is_decoration(sibling->GetLabel());
         if (!sibling->IsShown() || (!text && dynamic_cast<wxStaticBox*>(sibling) == nullptr))
             continue;
         if (!passed)
@@ -370,6 +392,9 @@ void set_control(const DialogControl& control, const json& value)
             group->SetSelection(index); // Sends its own event
         } else if (auto* combo = dynamic_cast<::ComboBox*>(window)) {
             combo->SetSelection(index);
+            notify_changed(window, wxEVT_COMBOBOX, index);
+        } else if (auto* bitmap_combo = dynamic_cast<wxBitmapComboBox*>(window)) {
+            bitmap_combo->SetSelection(index);
             notify_changed(window, wxEVT_COMBOBOX, index);
         } else {
             static_cast<wxChoice*>(window)->SetSelection(index);
