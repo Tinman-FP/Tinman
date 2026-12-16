@@ -67,6 +67,13 @@ static constexpr int vfa_layers_per_block = 25;
 static constexpr double vfa_base_block_height = 5.0;
 static constexpr double vfa_base_nozzle_diameter = 0.4;
 
+// A calibration's settings as saved with its plate in a project, so a reopened calibration slices
+// the same: without them a reopened temperature tower printed at one temperature. Empty for Calib_None.
+std::string calib_params_to_json(const Calib_Params &params);
+// Reads what calib_params_to_json() wrote. Returns false, leaving params as they were, for text it
+// can't read or a calibration this build doesn't know.
+bool calib_params_from_json(const std::string &json, Calib_Params &params);
+
 int calibration_step_count(double start, double end, double step);
 // The value at a position (0..1) through a calibration whose layers aren't spaced by index, such as a
 // belt printer's tower: the same bands as calibration_step_count(), clamped to the range.
