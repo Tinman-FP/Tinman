@@ -605,6 +605,19 @@ std::vector<std::string> CrealityPrint::start_print_commands(bool               
 // doesn't suggest reslicing for it.
 static const char CFS_MAPPING_UNCONFIRMED[] = "The K2 did not confirm a usable CFS filament mapping.";
 
+// The K2's file index entry for `filename` in a reqGcodeFile reply, for the log: what it confirmed or lacked.
+static std::string file_info_for_log(const std::string& response, const std::string& filename)
+{
+    try {
+        const json payload = json::parse(response);
+        if (payload.contains("retGcodeFileInfo2") && payload["retGcodeFileInfo2"].is_array())
+            for (const auto& item : payload["retGcodeFileInfo2"])
+                if (item.is_object() && item.value("name", std::string()) == filename)
+                    return item.dump().substr(0, 1000);
+    } catch (const json::exception&) {}
+    return response.empty() ? "no reply" : "none";
+}
+
 bool CrealityPrint::validate_cfs_file_info_response(const std::string& response,
                                                     const std::string& filename,
                                                     std::string& error)
@@ -676,19 +689,25 @@ bool CrealityPrint::start_print(wxString &msg, const std::string &filename, cons
             if (validate_cfs && i == 1) {
                 const json  metadata_query = {{"method", "get"}, {"params", {{"reqGcodeFile", 1}, {"reqGcodeList", 1}}}};
                 std::string validation_error;
+                std::string metadata_response;
                 bool        metadata_valid = false;
-                for (int attempt = 0; attempt < 5 && !metadata_valid; ++attempt) {
-                    const std::string metadata_response = ws_request(ioc, ws, metadata_query, "retGcodeFileInfo2", ws_settings.slots_reply);
+                const auto  started        = std::chrono::steady_clock::now();
+                const auto  give_up        = started + ws_settings.mapping_confirm;
+                while (true) {
+                    metadata_response = ws_request(ioc, ws, metadata_query, "retGcodeFileInfo2", ws_settings.slots_reply);
                     if (metadata_response.empty())
                         break; // Timed out: Beast has closed the stream, so a retry cannot be sent
                     metadata_valid = validate_cfs_file_info_response(metadata_response, filename, validation_error);
-                    if (!metadata_valid && attempt < 4)
-                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    if (metadata_valid || std::chrono::steady_clock::now() + ws_settings.mapping_poll > give_up)
+                        break;
+                    std::this_thread::sleep_for(ws_settings.mapping_poll);
                 }
+                const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
                 if (!metadata_valid) {
                     if (validation_error.empty())
                         validation_error = "The K2 did not confirm the uploaded G-code metadata.";
-                    BOOST_LOG_TRIVIAL(error) << "CrealityPrint: Refusing CFS start for " << filename << ": " << validation_error;
+                    BOOST_LOG_TRIVIAL(error) << "CrealityPrint: Refusing CFS start for " << filename << " after " << waited_ms
+                                             << " ms: " << validation_error << " Its file index entry: " << file_info_for_log(metadata_response, filename);
                     msg = wxString::FromUTF8(validation_error) +
                           (validation_error == CFS_MAPPING_UNCONFIRMED ?
                                _L(" Check that each mapped CFS slot is loaded with the material the job uses, then send again. The printer was not started.") :
@@ -696,7 +715,7 @@ bool CrealityPrint::start_print(wxString &msg, const std::string &filename, cons
                     ws_close(ioc, ws, ws_settings.close);
                     return false;
                 }
-                BOOST_LOG_TRIVIAL(info) << "CrealityPrint: K2 validated CFS metadata and mapping for " << filename;
+                BOOST_LOG_TRIVIAL(info) << "CrealityPrint: K2 validated CFS metadata and mapping for " << filename << " after " << waited_ms << " ms";
                 beast::get_lowest_layer(ws).expires_after(ws_settings.reply);
             }
             ws_send(ioc, ws, commands[i]);
