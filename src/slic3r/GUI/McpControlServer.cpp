@@ -55,6 +55,7 @@
 #include <wx/string.h>
 #include <wx/textctrl.h>
 #include <wx/tglbtn.h>
+#include <wx/types.h>
 #include <wx/unichar.h>
 #include <wx/weakref.h>
 
