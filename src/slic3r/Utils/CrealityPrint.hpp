@@ -75,6 +75,10 @@ protected:
         std::chrono::milliseconds reply{std::chrono::seconds(10)};      // Commands and the replies read after them
         std::chrono::milliseconds slots_reply{std::chrono::seconds(5)}; // The CFS slot query, extended to reply once a status reports a CFS connected
         std::chrono::milliseconds close{std::chrono::seconds(3)};       // Closing handshake
+        // How long a K2 may take to confirm a CFS mapping in its file index, and how often it is asked. A K2 Plus
+        // confirmed one only after Tinman's earlier five tries in 1-2 s had ended (2026-12-16 report).
+        std::chrono::milliseconds mapping_confirm{std::chrono::seconds(30)};
+        std::chrono::milliseconds mapping_poll{500};
     } ws_settings;
 
 private:

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -65,6 +66,7 @@ enum class Behavior {
     StreamsCfs,            // Sends a status reporting a CFS connected every 50 ms and never sends the CFS slots
     StreamsCfsThenSlots,   // Sends 25 statuses reporting a CFS connected 50 ms apart, then the CFS slots
     ConfirmsNoMapping,     // As Answers, but the K2 file index confirms no CFS mapping (a mapped slot is empty)
+    ConfirmsMappingLate,   // As Answers, but the K2 file index confirms the CFS mapping only from its 9th reply
     ReadsNoMetadata,       // As Answers, but the K2 file index has no filament metadata
 };
 
@@ -160,6 +162,7 @@ private:
         }
 
         ws.text(true);
+        int file_index_replies = 0;
         // Reading also answers the client's close frame.
         for (bool first = true; !ec; first = false) {
             beast::flat_buffer message;
@@ -203,7 +206,11 @@ private:
                 // Tinman: a K2-platform printer confirms the uploaded file's CFS metadata between
                 // colorMatch and multiColorPrint (CrealityPrint::validate_cfs_file_info_response).
                 const std::string material = m_behavior == Behavior::ReadsNoMetadata ? "" : "PLA";
-                const std::string match    = m_behavior == Behavior::ConfirmsNoMapping ? "" : "T1A=T1A";
+                // A K2 Plus wrote its confirmation with a trailing space (2026-12-16 report).
+                const bool        late     = m_behavior == Behavior::ConfirmsMappingLate && ++file_index_replies <= 8;
+                const std::string match    = m_behavior == Behavior::ConfirmsNoMapping || late ? "" :
+                                             m_behavior == Behavior::ConfirmsMappingLate     ? "T1A=T2B " :
+                                                                                                "T1A=T1A";
                 ws.write(net::buffer(R"({"retGcodeFileInfo2":[{"name":"test.gcode","validation_completed":true,"material":")" + material +
                                      R"(","materialColors":"#FF0000","materialIds":"1","printer_model":"F008","match":")" + match + R"("}]})"),
                          ec);
@@ -280,6 +287,8 @@ std::unique_ptr<TestHost> make_host(const FakeCrealityPrinter& printer, std::chr
     host->ws_settings.reply       = deadline;
     host->ws_settings.slots_reply = deadline;
     host->ws_settings.close       = deadline;
+    host->ws_settings.mapping_confirm = std::min<std::chrono::milliseconds>(deadline, 1s);
+    host->ws_settings.mapping_poll    = 20ms;
     return host;
 }
 
@@ -559,6 +568,38 @@ TEST_CASE("A K2 that refuses the CFS start gets a hint that matches the cause", 
     CHECK(error.Contains("not started"));
     for (const Message& message : printer.messages())
         CHECK(message.payload.find("multiColorPrint") == std::string::npos);
+}
+
+// From a K2 Plus send (2026-12-16): the K2 confirmed the CFS mapping, "T1A=T2B " with a trailing space, only
+// after Tinman had asked five times in about 1.5 s, so Tinman refused a start the printer would have accepted.
+TEST_CASE("A K2 that confirms the CFS mapping late still starts", "[CrealityPrint][Regression]")
+{
+    FakeCrealityPrinter printer(Behavior::ConfirmsMappingLate, "F008");
+    const auto host = make_host(printer, 5s);
+    wxString error;
+
+    CHECK(upload_and_print(*host, error, {{"enableSelfTest", "0"}, {"colorMatch_0", "T2B\tABS\t#000000\t2\t1"}}));
+    CHECK(error.empty());
+    const std::vector<Message> messages = printer.messages();
+    CHECK(std::count_if(messages.begin(), messages.end(), [](const Message& m) { return m.payload.find("reqGcodeFile") != std::string::npos; }) == 9);
+    CHECK(std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.payload.find("multiColorPrint") != std::string::npos; }));
+}
+
+TEST_CASE("A K2 that never confirms the CFS mapping is asked until the time limit", "[CrealityPrint]")
+{
+    FakeCrealityPrinter printer(Behavior::ConfirmsNoMapping, "F008");
+    const auto host = make_host(printer, 5s);
+    host->ws_settings.mapping_confirm = 300ms;
+    host->ws_settings.mapping_poll    = 100ms;
+    wxString error;
+
+    const auto started = std::chrono::steady_clock::now();
+    CHECK_FALSE(upload_and_print(*host, error, {{"enableSelfTest", "0"}, {"colorMatch_0", "T1A\tPLA\t#FF0000\t1\t0"}}));
+    CHECK(std::chrono::steady_clock::now() - started >= 200ms);
+    const std::vector<Message> messages = printer.messages();
+    const auto queries = std::count_if(messages.begin(), messages.end(), [](const Message& m) { return m.payload.find("reqGcodeFile") != std::string::npos; });
+    CHECK(queries >= 3);
+    CHECK(queries <= 4);
 }
 
 namespace {
