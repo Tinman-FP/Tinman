@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "libslic3r/MaterialType.hpp"
 #include "slic3r/Utils/QidiBox.hpp"
 
 using namespace Slic3r;
@@ -181,14 +182,16 @@ TEST_CASE("Box slots are named as on the printer's screen", "[QidiBox]")
     CHECK(qidi_slot_label(-1).empty());
 }
 
-TEST_CASE("Materials are grouped into families, keeping reinforced ones apart", "[QidiBox]")
+TEST_CASE("QIDI's materials are grouped into families, keeping reinforced ones apart", "[QidiBox]")
 {
-    CHECK(qidi_material_family("PAKV") == "PA");
-    CHECK(qidi_material_family("pa12_cf") == "PA-CF");
-    CHECK(qidi_material_family("PLA Matte") == "PLA");
-    CHECK(qidi_material_family("PET-CG") == "PET-CF");
-    CHECK(qidi_material_family("PETG") == "PETG");
-    CHECK(qidi_material_family("PCTG") == "PCTG");
+    // Until 2026-12-17 the Qidi family took any name containing PA as PA, so a Nylon Kevlar slot synced to a
+    // PA preset (filament sync plan).
+    CHECK(MaterialType::family("PAKV") == "PAKV");
+    CHECK(MaterialType::family("pa12_cf") == "PA-CF");
+    CHECK(MaterialType::family("PLA Matte") == "PLA");
+    CHECK(MaterialType::family("PET-CG") == "PET-CF");
+    CHECK(MaterialType::family("PETG") == "PETG");
+    CHECK(MaterialType::family("PCTG") == "PCTG");
 }
 
 TEST_CASE("A job's tools are the EXTRUDER of its PRINT_START and its T commands", "[QidiBox]")
@@ -263,8 +266,11 @@ TEST_CASE("A tool keeps the slot it loads when that slot holds its material", "[
     const QidiBoxState box = read_box(box_reply());
     // Tool 3 loads slot 3, which holds PLA; another PLA slot of a closer colour doesn't move it.
     CHECK(default_qidi_tool_slots(box, {{3, "PLA", "#060606"}}) == std::vector<int>{3});
-    // Tool 0 loads slot 0, which holds PAKV, a nylon: a PA filament keeps it.
-    CHECK(default_qidi_tool_slots(box, {{0, "PA", "#000000"}}) == std::vector<int>{0});
+    // Tool 0 loads slot 0, which holds PAKV: a PAKV filament keeps it.
+    CHECK(default_qidi_tool_slots(box, {{0, "pakv", "#000000"}}) == std::vector<int>{0});
+    // PAKV is Kevlar-filled nylon, kept apart from plain PA as the other reinforced materials are (filament sync plan,
+    // 2026-12-17: PA-family names must not collapse to "PA"), so a PA filament gets no slot here.
+    CHECK(default_qidi_tool_slots(box, {{0, "PA", "#000000"}}) == std::vector<int>{-1});
 }
 
 // The 2026-12-17 Qidi Plus 4 report: the ABS preset loaded tool 3, which loaded slot 4 (3 in the firmware's count),
@@ -287,7 +293,8 @@ TEST_CASE("A slot of the same type comes before one of the same family, and the 
     CHECK(default_qidi_tool_slots(box, {{0, "PETG", "#10E010"}}) == std::vector<int>{1});
     CHECK(default_qidi_tool_slots(box, {{0, "PETG", "#E01010"}}) == std::vector<int>{0});
     CHECK(default_qidi_tool_slots(box, {{0, "PETG-CF", "#FF0000"}}) == std::vector<int>{2});
-    CHECK(default_qidi_tool_slots(box, {{0, "PAKV", "#FF0000"}}) == std::vector<int>{3});
+    // Nylon is PA by another name.
+    CHECK(default_qidi_tool_slots(box, {{0, "Nylon", "#FF0000"}}) == std::vector<int>{3});
     // Two green PETG filaments get a slot each, the second taking the other PETG slot.
     CHECK(default_qidi_tool_slots(box, {{0, "PETG", "#00FF00"}, {1, "PETG", "#00FF00"}}) == std::vector<int>{1, 0});
     // With one slot for two filaments, both load it.

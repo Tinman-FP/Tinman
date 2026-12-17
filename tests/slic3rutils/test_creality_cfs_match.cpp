@@ -10,6 +10,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "slic3r/Utils/CrealityCfs.hpp"
 #include "slic3r/Utils/CrealityPrintAgent.hpp"
+#include "slic3r/Utils/MoonrakerPrinterAgent.hpp"
 
 using namespace Slic3r;
 
@@ -390,4 +391,44 @@ TEST_CASE("Material type names compare in one form", "[CFS][MaterialType]")
     CHECK_FALSE(MaterialType::same("PA", "PA-CF"));
     CHECK_FALSE(MaterialType::same("", ""));
     CHECK_FALSE(MaterialType::same("-", "_"));
+}
+
+namespace {
+// Reaches the agents' shared slot rule.
+struct SlotRule : MoonrakerPrinterAgent
+{
+    using MoonrakerPrinterAgent::slot_material;
+};
+} // namespace
+
+// The owner's rule (2026-12-17): the material set on the printer's screen is what syncs. A K2 slot used to sync as
+// its plain polymer and a Qidi slot as a broad family, so a PETG-CF spool took a PETG preset and a PAKV one a PA preset.
+TEST_CASE("A slot syncs as its own material, then its family, never another", "[CFS][MoonrakerPrinterAgent][MaterialType]")
+{
+    FilamentTestCollection filaments;
+    VendorProfile          vendor("Codex");
+    VendorProfile          library(PresetBundle::ORCA_FILAMENT_LIBRARY);
+    populate(filaments,
+             {{"PETG Codex-Generic", "CODX1", "PETG"}, {"PLA Codex-Generic", "CODX2", "PLA"}, {"PA-CF Codex-Generic", "CODX3", "PA-CF"}},
+             vendor, library);
+
+    CHECK(SlotRule::slot_material(filaments, " petg ") == "PETG");
+    CHECK(SlotRule::slot_material(filaments, "PLA Matte") == "PLA");
+    CHECK(SlotRule::slot_material(filaments, "PA12_CF") == "PA-CF");
+    CHECK(SlotRule::slot_material(filaments, "PETG-CF") == "PETG-CF");
+    CHECK(SlotRule::slot_material(filaments, "PAKV") == "PAKV");
+    CHECK(SlotRule::slot_material(filaments, "PCTG") == "PCTG");
+
+    SECTION("its own material before its family")
+    {
+        populate(filaments, {{"PLA Matte Codex-Generic", "CODX4", "PLA Matte"}}, vendor, library);
+        CHECK(SlotRule::slot_material(filaments, "pla matte") == "PLA-MATTE");
+    }
+    SECTION("only presets for the selected printer count")
+    {
+        for (auto it = filaments.begin(); it != filaments.end(); ++it)
+            if (it->name == "PETG Codex-Generic")
+                it->is_compatible = false;
+        CHECK(SlotRule::slot_material(filaments, "PETG HF") == "PETG-HF");
+    }
 }

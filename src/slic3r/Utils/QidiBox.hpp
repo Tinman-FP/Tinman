@@ -64,10 +64,6 @@ bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& lis
 std::string qidi_slot_label(int slot);
 // A slot colour as "#RRGGBB", or empty when it isn't one.
 std::string qidi_display_color(const std::string& color);
-// Upper case, with spaces, '_' and '/' as '-': "pla matte" -> "PLA-MATTE".
-std::string qidi_canonical_type(const std::string& type);
-// The material family a type belongs to, keeping reinforced variants apart: "PAKV" -> "PA", "PA12-CF" -> "PA-CF".
-std::string qidi_material_family(const std::string& type);
 
 // The slot a printer that matches by material loads for MATERIAL=`material`, as its PRINT_START picks it: of the first
 // Box's loaded slots whose type in its table is `material` (case aside), the one it loaded last, else the first.

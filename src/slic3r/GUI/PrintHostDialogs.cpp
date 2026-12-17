@@ -2723,7 +2723,7 @@ void QidiPrintHostSendDialog::update_state()
                     can_print = can_print && m_row_fixed[row];
                     // TRN QIDI send dialog: a Box slot, such as 1C
                     notice += line + wxString::Format(_L("Slot %s is empty."), wxString::FromUTF8(qidi_slot_label(slot.index)));
-                } else if (!type.empty() && qidi_material_family(slot.type) != qidi_material_family(type)) {
+                } else if (!type.empty() && MaterialType::family(slot.type) != MaterialType::family(type)) {
                     // TRN QIDI send dialog: a Box slot, the material in it, and the filament's material
                     notice += line + wxString::Format(_L("Slot %s holds %s, not %s."), wxString::FromUTF8(qidi_slot_label(slot.index)),
                                                       wxString::FromUTF8(slot.type), wxString::FromUTF8(type));

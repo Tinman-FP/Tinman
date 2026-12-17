@@ -13,6 +13,7 @@
 #include "slic3r/GUI/TaskManager.hpp"
 #include "slic3r/Utils/BBLNetworkPlugin.hpp"
 #include "slic3r/Utils/CrealityPrint.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "slic3r/Utils/CrealityPrintAgent.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "slic3r/Utils/IPrinterAgent.hpp"
@@ -493,17 +494,27 @@ TEST_CASE("Snapmaker saved nozzle metadata is a validated firmware fallback", "[
     CHECK(nozzles[1].type == "undefine");
 }
 
-TEST_CASE("Creality CFS material normalization respects complete material tokens", "[CrealityPrintAgent]")
+// A K2 slot used to sync as its plain polymer (PETG-CF as PETG), another material; it now keeps its family.
+TEST_CASE("Material families respect complete material names", "[CrealityPrintAgent][MaterialType]")
 {
-    using Slic3r::CrealityPrintAgent;
+    using Slic3r::MaterialType;
 
-    CHECK(CrealityPrintAgent::normalize_filament_type("PCTG") == "PCTG");
-    CHECK(CrealityPrintAgent::normalize_filament_type("PCTG-CF") == "PCTG");
-    CHECK(CrealityPrintAgent::normalize_filament_type(" PC ") == "PC");
-    CHECK(CrealityPrintAgent::normalize_filament_type("PC-ABS") == "PC");
-    CHECK(CrealityPrintAgent::normalize_filament_type("PETG-CF") == "PETG");
-    CHECK(CrealityPrintAgent::normalize_filament_type("PPA-CF") == "PPA");
-    CHECK(CrealityPrintAgent::normalize_filament_type("PCGF") == "PCGF");
+    CHECK(MaterialType::family("PCTG") == "PCTG");
+    CHECK(MaterialType::family("PCTG-CF") == "PCTG-CF");
+    CHECK(MaterialType::family(" PC ") == "PC");
+    CHECK(MaterialType::family("PC-ABS") == "PC-ABS");
+    CHECK(MaterialType::family("PETG-CF") == "PETG-CF");
+    CHECK(MaterialType::family("PPA-CF") == "PPA-CF");
+    CHECK(MaterialType::family("PCGF") == "PCGF");
+    CHECK(MaterialType::family("PPA") == "PPA");
+    CHECK(MaterialType::family("PA6-GF") == "PA-GF");
+    CHECK(MaterialType::family("PAHT-CF") == "PA-CF");
+    CHECK(MaterialType::family("PA6") == "PA6");
+    CHECK(MaterialType::family("Nylon") == "PA");
+    CHECK(MaterialType::family("PLA+") == "PLA");
+    CHECK(MaterialType::family("HT-PLA-GF") == "HT-PLA-GF");
+    CHECK(MaterialType::family("PETG HF") == "PETG");
+    CHECK(MaterialType::family("").empty());
 }
 
 TEST_CASE("Creality CFS uses the direct printer host beside Moonraker", "[CrealityPrintAgent]")

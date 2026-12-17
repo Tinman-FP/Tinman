@@ -7,6 +7,7 @@
 #include "bambu_networking.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Utils.hpp"
@@ -966,19 +967,18 @@ std::string MoonrakerPrinterAgent::trim_and_upper(const std::string& input)
     return result;
 }
 
-std::string MoonrakerPrinterAgent::canonical_filament_type(const std::string& input)
+std::string MoonrakerPrinterAgent::slot_material(const PresetCollection& filaments, const std::string& reported)
 {
-    std::string result = trim_and_upper(input);
-    for (char& c : result) {
-        if (c == '_' || c == '/' || std::isspace(static_cast<unsigned char>(c))) {
-            c = '-';
-        }
+    const std::string type = MaterialType::key(reported);
+    for (const std::string& wanted : {type, MaterialType::family(reported)}) {
+        const bool found = !wanted.empty() && std::any_of(filaments.begin(), filaments.end(), [&wanted](const Preset& p) {
+            return !p.is_default && !p.is_external && p.is_compatible &&
+                   MaterialType::key(p.config.opt_string("filament_type", 0u)) == wanted;
+        });
+        if (found)
+            return wanted;
     }
-    while (result.find("--") != std::string::npos) {
-        boost::replace_all(result, "--", "-");
-    }
-    boost::trim_if(result, boost::is_any_of("-"));
-    return result;
+    return type;
 }
 
 std::string MoonrakerPrinterAgent::resolve_filament_id_for_tray(const PresetCollection& filaments,
@@ -988,7 +988,7 @@ std::string MoonrakerPrinterAgent::resolve_filament_id_for_tray(const PresetColl
 {
     (void) color_rgba;
 
-    const std::string target_type = canonical_filament_type(filament_type);
+    const std::string target_type = MaterialType::key(filament_type);
     if (target_type.empty()) {
         return UNKNOWN_FILAMENT_ID;
     }
@@ -1002,7 +1002,7 @@ std::string MoonrakerPrinterAgent::resolve_filament_id_for_tray(const PresetColl
             continue;
         }
 
-        const std::string preset_type = canonical_filament_type(p.config.opt_string("filament_type", 0u));
+        const std::string preset_type = MaterialType::key(p.config.opt_string("filament_type", 0u));
         if (preset_type != target_type) {
             continue;
         }
@@ -1134,7 +1134,7 @@ std::string MoonrakerPrinterAgent::map_filament_type_to_generic_id(const std::st
     auto it = type_to_ofl_family.find(upper);
     // Tinman: also accept '_', '/' or extra separators, as Snapmaker reports them ("PLA_SILK" -> "PLA-SILK")
     if (it == type_to_ofl_family.end())
-        it = type_to_ofl_family.find(canonical_filament_type(filament_type));
+        it = type_to_ofl_family.find(MaterialType::key(filament_type));
     if (it == type_to_ofl_family.end())
         return UNKNOWN_FILAMENT_ID;
 
@@ -1341,7 +1341,7 @@ bool MoonrakerPrinterAgent::fetch_snapmaker_print_task_config(std::vector<AmsTra
     };
 
     auto material_type_from_label = [](const std::string& label) {
-        const std::string value = canonical_filament_type(label);
+        const std::string value = MaterialType::key(label);
         if (value.empty())
             return std::string();
 

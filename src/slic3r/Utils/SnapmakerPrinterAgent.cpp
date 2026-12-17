@@ -3,6 +3,7 @@
 #include "MoonrakerPrinterAgent.hpp"
 #include "IPrinterAgent.hpp"
 #include "NetworkAgentFactory.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 
@@ -31,39 +32,10 @@ T safe_at(const std::vector<T>& vec, int index, const T& fallback)
     return (index >= 0 && index < static_cast<int>(vec.size())) ? vec[index] : fallback;
 }
 
-std::string canonical_material_label(std::string value)
-{
-    auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
-
-    value.erase(value.begin(), std::find_if(value.begin(), value.end(), [&](unsigned char c) { return !is_space(c); }));
-    value.erase(std::find_if(value.rbegin(), value.rend(), [&](unsigned char c) { return !is_space(c); }).base(), value.end());
-
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
-        if (c == ' ' || c == '_' || c == '/')
-            return '-';
-        return static_cast<char>(std::toupper(c));
-    });
-
-    std::string normalized;
-    normalized.reserve(value.size());
-    bool previous_dash = false;
-    for (char c : value) {
-        if (c == '-') {
-            if (!previous_dash)
-                normalized.push_back(c);
-            previous_dash = true;
-        } else {
-            normalized.push_back(c);
-            previous_dash = false;
-        }
-    }
-
-    return normalized;
-}
 
 std::string material_type_from_label(const std::string& label)
 {
-    const std::string value = canonical_material_label(label);
+    const std::string value = MaterialType::key(label);
     if (value.empty())
         return {};
 

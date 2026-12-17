@@ -51,10 +51,6 @@ public:
                                    int&                  box_count,
                                    std::string&          error);
 
-    // Strip subtype suffixes ("PLA Silk", "PLA+", "ABS Pro") at material-token
-    // boundaries so short names such as PC cannot consume PCTG or similar types.
-    static std::string normalize_filament_type(const std::string& filament_type);
-
     // Return the bare printer host used by Creality's direct /info and CFS
     // endpoints, stripping the Moonraker status port when one is configured.
     static std::string direct_api_host(const std::string& device_address);
