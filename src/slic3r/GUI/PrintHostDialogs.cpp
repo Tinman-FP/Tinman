@@ -15,6 +15,7 @@
 #include "libslic3r/ProjectTask.hpp"
 #include <ios>
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/Config.hpp"
 #include <limits>
 
@@ -2015,6 +2016,7 @@ void CrealityPrintHostSendDialog::init()
     PrintHostSendDialog::init();
 
     m_printer_slots.clear();
+    m_row_filaments.clear();
     m_gcode_filament_types.clear();
     m_slot_combos.clear();
 
@@ -2077,8 +2079,67 @@ void CrealityPrintHostSendDialog::show_read_failure(const wxString& message)
 
 void CrealityPrintHostSendDialog::end_read()
 {
+    if (!m_slot_combos.empty()) {
+        update_state();
+        return;
+    }
     if (Button* btn_print = get_button(wxID_YES))
         btn_print->Enable(true);
+    fit_content();
+}
+
+void CrealityPrintHostSendDialog::update_state()
+{
+    auto slot_of = [this](size_t row) -> const SlotInfo* {
+        const int selection = m_slot_combos[row]->GetSelection();
+        return selection >= 0 && selection < int(m_printer_slots.size()) ? &m_printer_slots[selection] : nullptr;
+    };
+    // The spool holder starts the whole job from it, so the other rows don't count.
+    bool holder = false;
+    for (size_t row = 0; row < m_slot_combos.size(); ++row)
+        holder = holder || (slot_of(row) != nullptr && slot_of(row)->box_id == 0);
+    bool     can_print = true;
+    wxString notice;
+    for (size_t row = 0; row < m_slot_combos.size(); ++row) {
+        const SlotInfo*    slot = slot_of(row);
+        const std::string& type = m_gcode_filament_types[row];
+        if (holder && (slot == nullptr || slot->box_id != 0))
+            continue;
+        const wxString line = notice.empty() ? wxString() : wxString("\n");
+        if (slot == nullptr) {
+            can_print = false;
+            // TRN Creality send dialog: a project filament's number and its material, such as PETG
+            notice += line + wxString::Format(_L("No loaded CFS slot holds filament %d's %s. Load it and set it on the "
+                                                 "printer's screen, or pick a slot."),
+                                              m_row_filaments[row] + 1, wxString::FromUTF8(type));
+        } else if (!MaterialType::same(slot->type, type)) {
+            const wxString name = slot->box_id == 0 ? _L("The spool holder") :
+                                  // TRN Creality send dialog: a CFS slot, such as 2A
+                                  wxString::Format(_L("Slot %s"), wxString::FromUTF8(slot->tool_id.substr(1)));
+            // TRN Creality send dialog: a slot ("Slot 2A" or "The spool holder"), the material in it, and the filament's
+            notice += line + wxString::Format(_L("%s holds %s, not %s."), name, wxString::FromUTF8(slot->type), wxString::FromUTF8(type));
+        }
+    }
+    if (Button* btn_print = get_button(wxID_YES))
+        btn_print->Enable(can_print);
+    set_notice(notice);
+}
+
+void CrealityPrintHostSendDialog::set_notice(const wxString& text)
+{
+    if (text.empty()) {
+        if (m_notice) {
+            m_notice->Destroy();
+            m_notice = nullptr;
+        }
+    } else if (m_notice) {
+        m_notice->SetLabel(text);
+    } else {
+        m_notice = new wxStaticText(this, wxID_ANY, text);
+        m_notice->SetFont(::Label::Body_13);
+        m_notice->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+        m_group_sizer->Add(m_notice);
+    }
     fit_content();
 }
 
@@ -2124,6 +2185,7 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
     m_printer_box = new wxStaticBox(this, wxID_ANY,
         wxString::Format(_L("Printer: %s"), info.model_name));
     auto* group_sizer = new wxStaticBoxSizer(m_printer_box, wxVERTICAL);
+    m_group_sizer     = group_sizer;
     content_sizer->Add(group_sizer, 0, wxEXPAND);
 
     const AppConfig* app_config = wxGetApp().app_config;
@@ -2174,6 +2236,11 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
                         if (box_type == 0 && box.value("state", 0) != 1)
                             continue;
                         for (auto& mat : box["materials"]) {
+                            // An empty CFS slot can't take a filament (state 0; a blank entry on other firmwares),
+                            // as CrealityPrintAgent::parse_cfs_response reads it.
+                            if (box_type == 0 && (mat.value("state", 0) == 0 ||
+                                                  (mat.value("vendor", std::string()).empty() && mat.value("type", std::string()).empty())))
+                                continue;
                             int slot_id = mat["id"].get<int>();
                             std::string tool_id = "T" + std::to_string(box_id) + std::string(1, 'A' + slot_id);
                             // Creality uses "#0RRGGBB" (7 hex digits), normalize to "#RRGGBB"
@@ -2207,7 +2274,10 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
         for (const auto& slot : m_printer_slots)
             mapping_slots.push_back({slot.type, slot.color, slot.box_id == 0});
 
+        // A row for each filament the plate prints with, or for all of them if that isn't known.
         for (int i = 0; i < gcode_filament_count; i++) {
+            if (!m_used_filaments.empty() && std::find(m_used_filaments.begin(), m_used_filaments.end(), i) == m_used_filaments.end())
+                continue;
             auto* row_sizer = new wxBoxSizer(wxHORIZONTAL);
 
             // Left side: gcode filament color swatch + type
@@ -2215,9 +2285,8 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
                                    ? filament_colors->values[i] : "#FFFFFF";
             std::string gc_type  = (filament_types && i < (int)filament_types->values.size())
                                    ? filament_types->values[i] : "?";
+            m_row_filaments.push_back(i);
             m_gcode_filament_types.push_back(gc_type);
-            const bool used = m_used_filaments.empty() ||
-                              std::find(m_used_filaments.begin(), m_used_filaments.end(), i) != m_used_filaments.end();
 
             // Color indicator panel
             auto* color_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(16), FromDIP(16)));
@@ -2250,9 +2319,8 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
                     label_str = wxString::Format("%s - %s", slot.tool_id.substr(1).c_str(), slot.type.c_str());
                 combo->Append(label_str, bmp ? *bmp : wxNullBitmap);
             }
-            // Default: the CFS slot of this type with the closest colour, then the external spool's for
-            // a filament the plate prints with, else the CFS slot in the filament's own position. Defaulting
-            // filament 1 to the spool holder sent a K2 job to it and locked the other rows (2026-11-20 report).
+            // Default: the CFS slot of this type with the closest colour, then the spool holder's, else none, so
+            // the owner picks one (see default_creality_mapping_slot).
             // A start G-code that loads its own slot (START_PRINT ... CFS_SLOT=) names it for the job's
             // first filament; it is only known to be this row's when the plate prints with this one alone.
             int named = -1;
@@ -2262,7 +2330,7 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
                 if (slot != m_printer_slots.end())
                     named = int(slot - m_printer_slots.begin());
             }
-            combo->SetSelection(default_creality_mapping_slot(mapping_slots, gc_type, gc_color, i, used, named));
+            combo->SetSelection(default_creality_mapping_slot(mapping_slots, gc_type, gc_color, i, true, named));
             // A focused read-only combo picks the slot whose name starts with a typed letter, so a file name
             // typed while a slot list held the focus remapped filaments unseen (2026-11-20 report). Letters
             // and digits do nothing here; the mouse and the arrow keys still choose a slot.
@@ -2270,14 +2338,11 @@ void CrealityPrintHostSendDialog::add_printer_box(const CrealityPrinterInfo& inf
                 if (e.GetUnicodeKey() == WXK_NONE || e.GetUnicodeKey() < WXK_SPACE)
                     e.Skip();
             });
+            combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+                update_state();
+                e.Skip();
+            });
             row_sizer->Add(combo, 0, wxALIGN_CENTER_VERTICAL);
-            if (!used) {
-                // TRN Creality send dialog, after the slot of a project filament the sliced plate does not print with
-                auto* unused_label = new wxStaticText(this, wxID_ANY, _L("not used"));
-                unused_label->SetFont(::Label::Body_13);
-                unused_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#6B6B6B")));
-                row_sizer->Add(unused_label, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(8));
-            }
 
             group_sizer->Add(row_sizer);
             group_sizer->AddSpacer(4);
@@ -2341,19 +2406,18 @@ std::map<std::string, std::string> CrealityPrintHostSendDialog::extendedInfo() c
     std::map<std::string, std::string> info;
     info["enableSelfTest"] = m_enableSelfTest ? "1" : "0";
 
-    // Color mapping: colorMatch_0, colorMatch_1, ... tab-delimited
-    for (int i = 0; i < (int)m_slot_combos.size(); i++) {
-        int sel = m_slot_combos[i]->GetSelection();
+    // Color mapping: colorMatch_0, colorMatch_1, ... tab-delimited. The keys run on without a gap, since the upload
+    // reads them until one is missing.
+    int key = 0;
+    for (size_t row = 0; row < m_slot_combos.size(); ++row) {
+        int sel = m_slot_combos[row]->GetSelection();
         if (sel >= 0 && sel < (int)m_printer_slots.size()) {
             auto& slot = m_printer_slots[sel];
             // id = gcode tool index (T1A for first filament, T1B for second, ...),
             // not the destination CFS slot — firmware matches by gcode tool.
-            std::string gcode_tool = "T1" + std::string(1, 'A' + i);
-            const std::string& gcode_type = i < (int)m_gcode_filament_types.size()
-                ? m_gcode_filament_types[i]
-                : slot.type;
-            info["colorMatch_" + std::to_string(i)] =
-                gcode_tool + "\t" + gcode_type + "\t" + slot.color + "\t" +
+            std::string gcode_tool = "T1" + std::string(1, 'A' + m_row_filaments[row]);
+            info["colorMatch_" + std::to_string(key++)] =
+                gcode_tool + "\t" + m_gcode_filament_types[row] + "\t" + slot.color + "\t" +
                 std::to_string(slot.box_id) + "\t" + std::to_string(slot.material_id);
         }
     }

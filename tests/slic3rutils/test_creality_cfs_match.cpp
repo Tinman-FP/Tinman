@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -264,9 +265,14 @@ TEST_CASE("A filament maps to the CFS slot of its type with the closest colour",
         const std::vector<CrealityMappingSlot> ext = {{"PLA", "#000000"}, {"ABS", "#202020", true}};
         CHECK(default_creality_mapping_slot(ext, "ABS", "#FFFFFF", 0, true) == 1);
     }
-    SECTION("no slot of the type takes the CFS slot in the filament's position")
+    SECTION("no slot of the type gives no default, so the owner picks one")
     {
-        CHECK(default_creality_mapping_slot(slots, "ASA", "#FFD700", 2, true) == 2);
+        CHECK(default_creality_mapping_slot(slots, "ASA", "#FFD700", 2, true) == -1);
+    }
+    SECTION("types compare whatever their case")
+    {
+        CHECK(default_creality_mapping_slot(slots, "pctg", "#FFD700", 0, true) == 3);
+        CHECK(default_creality_mapping_slot({{"Petg", "#FFFFFF"}}, "PETG", "#FFFFFF", 0, true) == 0);
     }
     SECTION("an unreadable colour falls back to the first slot of the type")
     {
@@ -290,23 +296,21 @@ TEST_CASE("A filament defaults to the external spool only when the plate prints 
         {"PCTG", "#F4D01E"},                    // 1D
     };
 
-    SECTION("a type no spool holds takes the CFS slot in the filament's position, never the spool holder")
+    // Until 2026-12-17 a type no spool held took the CFS slot in the filament's position, a spool of another
+    // material (filament sync plan).
+    SECTION("a type no spool holds gets no default, neither a CFS slot of another material nor the spool holder")
     {
-        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, false) == 1);
-        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 1, false) == 2);
-        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 2, true) == 3);
+        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 0, false) == -1);
+        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 2, true) == -1);
+        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 7, true) == -1);
         CHECK(default_creality_mapping_slot(slots, "PCTG", "#FFD700", 3, true) == 4);
     }
-    SECTION("a position past the CFS slots takes the first CFS slot")
+    SECTION("only a filament the plate prints with defaults to the spool holder of its type")
     {
-        CHECK(default_creality_mapping_slot(slots, "ABS", "#000000", 7, true) == 1);
-    }
-    SECTION("an unused filament of the spool holder's type stays on the CFS")
-    {
-        CHECK(default_creality_mapping_slot(slots, "TPU", "#FFFFFF", 0, false) == 1);
+        CHECK(default_creality_mapping_slot(slots, "TPU", "#FFFFFF", 0, false) == -1);
         CHECK(default_creality_mapping_slot(slots, "TPU", "#FFFFFF", 0, true) == 0);
     }
-    SECTION("a printer that lists only its spool holder maps every filament to it")
+    SECTION("a printer that lists only its spool holder maps every filament to it, since every job starts from it")
     {
         CHECK(default_creality_mapping_slot({{"TPU", "#FFFFFF", true}}, "ABS", "#000000", 2, false) == 0);
     }
@@ -371,4 +375,19 @@ TEST_CASE("A job's start G-code names the CFS slot it loads", "[CFS][Creality]")
     {
         CHECK(read_creality_start_cfs_slot_file("/no/such/folder/job.gcode").empty());
     }
+}
+
+TEST_CASE("Material type names compare in one form", "[CFS][MaterialType]")
+{
+    CHECK(MaterialType::key(" pla matte ") == "PLA-MATTE");
+    CHECK(MaterialType::key("PA12_CF") == "PA12-CF");
+    CHECK(MaterialType::key("PETG / CF") == "PETG-CF");
+    CHECK(MaterialType::key("").empty());
+
+    CHECK(MaterialType::same("petg", "PETG"));
+    CHECK(MaterialType::same("PA-CF", "pa cf"));
+    CHECK_FALSE(MaterialType::same("PCTG", "PETG"));
+    CHECK_FALSE(MaterialType::same("PA", "PA-CF"));
+    CHECK_FALSE(MaterialType::same("", ""));
+    CHECK_FALSE(MaterialType::same("-", "_"));
 }
