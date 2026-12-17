@@ -5,6 +5,7 @@
 #include "IPrinterAgent.hpp"
 #include "NetworkAgentFactory.hpp"
 #include "bambu_networking.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 
@@ -27,19 +28,6 @@ namespace Slic3r {
 
 namespace {
 
-std::string canonical_material_key(std::string value)
-{
-    boost::trim(value);
-    boost::algorithm::to_upper(value);
-    for (char& c : value) {
-        if (c == '_' || c == '/' || std::isspace(static_cast<unsigned char>(c)))
-            c = '-';
-    }
-    while (value.find("--") != std::string::npos)
-        boost::replace_all(value, "--", "-");
-    boost::trim_if(value, boost::is_any_of("-"));
-    return value;
-}
 
 // Qidi's firmware reports stable-looking per-series filament IDs such as
 // QD_0_1_37, but those raw numeric IDs may collide with preset-library IDs for
@@ -52,13 +40,13 @@ bool has_usable_preset_id_for_type(const PresetCollection& filaments,
     if (filament_id.empty())
         return false;
 
-    const std::string expected_type = canonical_material_key(tray_type);
+    const std::string expected_type = MaterialType::key(tray_type);
     for (const auto& p : filaments.get_presets()) {
         if (p.is_default || p.is_external || p.filament_id != filament_id)
             continue;
 
         const std::string preset_type = p.config.opt_string("filament_type", 0u);
-        if (expected_type.empty() || canonical_material_key(preset_type) == expected_type)
+        if (expected_type.empty() || MaterialType::key(preset_type) == expected_type)
             return true;
 
         BOOST_LOG_TRIVIAL(warning) << "QidiPrinterAgent::fetch_slot_info: ignoring raw filament id "
@@ -68,15 +56,6 @@ bool has_usable_preset_id_for_type(const PresetCollection& filaments,
         return false;
     }
     return false;
-}
-
-// Whether a filament preset for the selected printer has this material type.
-bool has_compatible_preset_of_type(const PresetCollection& filaments, const std::string& type)
-{
-    const std::string key = canonical_material_key(type);
-    return !key.empty() && std::any_of(filaments.begin(), filaments.end(), [&key](const Preset& p) {
-        return !p.is_default && !p.is_external && p.is_compatible && canonical_material_key(p.config.opt_string("filament_type", 0u)) == key;
-    });
 }
 
 } // anonymous namespace
@@ -256,9 +235,7 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
             // The type set on the printer's screen, as QIDI's filament list gives it ("PAKV" for a Nylon Kevlar the owner
             // added), so the slot syncs to a preset of that type; its family only when the printer has none.
             auto* bundle   = GUI::wxGetApp().preset_bundle;
-            tray.tray_type = qidi_canonical_type(slot.type);
-            if (bundle == nullptr || !has_compatible_preset_of_type(bundle->filaments, tray.tray_type))
-                tray.tray_type = qidi_material_family(slot.type);
+            tray.tray_type = bundle != nullptr ? slot_material(bundle->filaments, slot.type) : MaterialType::family(slot.type);
 
             // Try Qidi-specific setting ID first; fall back to visible preset by type
             std::string setting_id = build_setting_id(slot.filament_number, slot.vendor, tray.tray_type);

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -119,6 +121,39 @@ bool MaterialType::same(const std::string& a, const std::string& b)
 {
     const std::string key_a = key(a);
     return !key_a.empty() && key_a == key(b);
+}
+
+std::string MaterialType::family(const std::string& type)
+{
+    const std::string k = key(type);
+    // Whether `name` stands in the key on its own, not as part of a longer word.
+    auto has = [&k](const std::string& name) {
+        auto word_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+        for (size_t at = k.find(name); at != std::string::npos; at = k.find(name, at + 1)) {
+            const size_t end = at + name.size();
+            if ((at == 0 || !word_char(k[at - 1])) && (end == k.size() || !word_char(k[end])))
+                return true;
+        }
+        return false;
+    };
+    // Reinforced and blended types before their base material. QIDI's list calls PET-CF "PET-CG".
+    static const std::pair<const char*, const char*> families[] = {
+        {"HT-PLA-GF", "HT-PLA-GF"}, {"HT-PLA-CF", "HT-PLA-CF"}, {"PLA-GF", "PLA-GF"},   {"PLA-CF", "PLA-CF"},
+        {"ABS-GF", "ABS-GF"},       {"ABS-CF", "ABS-CF"},       {"ASA-GF", "ASA-GF"},   {"ASA-CF", "ASA-CF"},
+        {"PCTG-CF", "PCTG-CF"},     {"PCTG-GF", "PCTG-GF"},     {"PETG-CF", "PETG-CF"}, {"PETG-GF", "PETG-GF"},
+        {"PET-CF", "PET-CF"},       {"PET-CG", "PET-CF"},       {"PET-GF", "PET-GF"},   {"PPS-CF", "PPS-CF"},
+        {"PPS-GF", "PPS-GF"},       {"PPA-CF", "PPA-CF"},       {"PPA-GF", "PPA-GF"},   {"PA6-CF", "PA-CF"},
+        {"PA11-CF", "PA-CF"},       {"PA12-CF", "PA-CF"},       {"PAHT-CF", "PA-CF"},   {"PA-CF", "PA-CF"},
+        {"PA6-GF", "PA-GF"},        {"PA12-GF", "PA-GF"},       {"PAHT-GF", "PA-GF"},   {"PA-GF", "PA-GF"},
+        {"PC-CF", "PC-CF"},         {"PC-GF", "PC-GF"},         {"PC-ABS", "PC-ABS"},   {"PCTG", "PCTG"},
+        {"PETG", "PETG"},           {"PLA", "PLA"},             {"ABS", "ABS"},         {"ASA", "ASA"},
+        {"TPU", "TPU"},             {"PA", "PA"},               {"NYLON", "PA"},        {"PC", "PC"},
+        {"PVA", "PVA"},
+    };
+    for (const auto& [name, family] : families)
+        if (has(name))
+            return family;
+    return k;
 }
 
 const MaterialTypeInfo* MaterialType::find(const std::string& name)

@@ -4,6 +4,7 @@
 #include "MoonrakerPrinterAgent.hpp"
 #include "IPrinterAgent.hpp"
 #include "NetworkAgentFactory.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -116,7 +117,7 @@ std::string CrealityPrintAgent::match_filament_preset(const PresetCollection& fi
         std::string preset_type;
         if (const auto* ft = p.config.option<ConfigOptionStrings>("filament_type"))
             if (!ft->values.empty()) preset_type = ft->values.front();
-        if (to_lower(preset_type) != type_lower) continue;
+        if (!MaterialType::same(preset_type, base_type)) continue;
 
         const std::string name_lower = to_lower(p.name);
         int score = 0;
@@ -139,17 +140,19 @@ std::string CrealityPrintAgent::match_filament_preset(const PresetCollection& fi
     }
 
     if (matches.empty()) {
-        // Only a visible base of exactly this type; never sync another material to the CFS.
-        const size_t      fallback_idx    = filaments.first_visible_idx_by_type(base_type);
-        const Preset*     fallback_preset = fallback_idx == size_t(-1) ? nullptr : &filaments.preset(fallback_idx);
-        const std::string fallback        = fallback_preset ? fallback_preset->filament_id : std::string();
-        const bool        fallback_ok     = fallback_preset && fallback_preset->config.opt_string("filament_type", 0u) == base_type;
+        // Only a visible system base of this material; never sync another material to the CFS.
+        const auto&       bases           = filaments.get_presets();
+        const auto        base            = std::find_if(bases.begin(), bases.end(), [&](const Preset& p) {
+            return p.is_visible && p.is_compatible && p.is_system && filaments.get_preset_base(p) == &p &&
+                   MaterialType::same(p.config.opt_string("filament_type", 0u), base_type);
+        });
+        const std::string fallback = base != bases.end() ? base->filament_id : std::string();
         BOOST_LOG_TRIVIAL(info)
             << "CrealityPrintAgent: no preset scored for spool {" << vendor << " "
             << brand_name << " (" << base_type << ")} after considering " << considered
             << " presets; falling back to generic preset id \"" << fallback << "\""
-            << (fallback_ok ? "" : " (no visible base of this type; returning empty)");
-        return fallback_ok ? fallback : std::string();
+            << (base != bases.end() ? "" : " (no visible base of this type; returning empty)");
+        return fallback;
     }
 
     std::sort(matches.begin(), matches.end(),
@@ -198,38 +201,6 @@ bool CrealityPrintAgent::init_device_info(const std::string& dev_id,
     // used unless the connection names its own port.
     device_info.base_url = CrealityPrint::get_device_webui_url(port.empty() ? dev_ip : dev_ip + ":" + port);
     return !device_info.base_url.empty();
-}
-
-std::string CrealityPrintAgent::normalize_filament_type(const std::string& filament_type)
-{
-    auto first = std::find_if_not(filament_type.begin(), filament_type.end(),
-                                  [](unsigned char c) { return std::isspace(c) != 0; });
-    auto last = std::find_if_not(filament_type.rbegin(), filament_type.rend(),
-                                 [](unsigned char c) { return std::isspace(c) != 0; }).base();
-    if (first >= last)
-        return {};
-
-    const std::string trimmed(first, last);
-    std::string       upper = trimmed;
-    std::transform(upper.begin(), upper.end(), upper.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-
-    // Keep longer names before their prefixes and require a real token boundary.
-    // In particular, PCTG must never be reduced to PC merely because it starts
-    // with the same two letters.
-    static const std::vector<std::string> bases = {
-        "PCTG", "PETG", "HIPS", "PEBA", "PVA", "PPS", "PPA",
-        "PET", "PLA", "ABS", "ASA", "TPU", "PC", "PA", "PP"
-    };
-    for (const auto& base : bases) {
-        if (upper.rfind(base, 0) != 0)
-            continue;
-
-        if (upper.size() == base.size()
-            || !std::isalnum(static_cast<unsigned char>(upper[base.size()])))
-            return base;
-    }
-    return trimmed;
 }
 
 std::string CrealityPrintAgent::direct_api_host(const std::string& device_address)
@@ -420,7 +391,7 @@ bool CrealityPrintAgent::fetch_filament_info(std::string dev_id, FilamentSyncMod
 
             const CFSSlot& s = *it->second;
             tray.has_filament = true;
-            tray.tray_type    = normalize_filament_type(s.filament_type);
+            tray.tray_type    = bundle ? slot_material(bundle->filaments, s.filament_type) : MaterialType::family(s.filament_type);
             tray.tray_color   = s.color_hex;
 
             if (bundle) {

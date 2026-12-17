@@ -1,6 +1,7 @@
 #include "QidiBox.hpp"
 
 #include "libslic3r/Color.hpp"
+#include "libslic3r/MaterialType.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -232,39 +233,7 @@ std::string qidi_display_color(const std::string& color)
     return "#" + boost::to_upper_copy(hex.substr(0, 6));
 }
 
-std::string qidi_canonical_type(const std::string& type)
-{
-    std::string result = boost::to_upper_copy(boost::trim_copy(type));
-    for (char& c : result)
-        if (c == '_' || c == '/' || std::isspace(static_cast<unsigned char>(c)))
-            c = '-';
-    while (result.find("--") != std::string::npos)
-        boost::replace_all(result, "--", "-");
-    boost::trim_if(result, boost::is_any_of("-"));
-    return result;
-}
 
-std::string qidi_material_family(const std::string& type)
-{
-    const std::string upper = qidi_canonical_type(type);
-    auto has = [&upper](const char* token) { return upper.find(token) != std::string::npos; };
-
-    // Reinforced and specialty families come before their base material.
-    static const std::vector<std::pair<const char*, const char*>> families = {
-        {"HT-PLA-GF", "HT-PLA-GF"}, {"HT-PLA-CF", "HT-PLA-CF"}, {"PLA-GF", "PLA-GF"},   {"PLA-CF", "PLA-CF"},
-        {"ABS-GF", "ABS-GF"},       {"ABS-CF", "ABS-CF"},       {"ASA-GF", "ASA-GF"},   {"ASA-CF", "ASA-CF"},
-        {"PCTG-CF", "PCTG-CF"},     {"PETG-CF", "PETG-CF"},     {"PET-CF", "PET-CF"},   {"PET-CG", "PET-CF"},
-        {"PCTG", "PCTG"},           {"PPS-CF", "PPS-CF"},       {"PPS-GF", "PPS-GF"},   {"PPA-CF", "PPA-CF"},
-        {"PPA-GF", "PPA-GF"},       {"PA12-CF", "PA-CF"},       {"PA6-CF", "PA-CF"},    {"PA-CF", "PA-CF"},
-        {"PA-GF", "PA-GF"},         {"PC-CF", "PC-CF"},         {"PC-GF", "PC-GF"},     {"PLA", "PLA"},
-        {"ABS", "ABS"},             {"PETG", "PETG"},           {"TPU", "TPU"},         {"ASA", "ASA"},
-        {"PA", "PA"},               {"NYLON", "PA"},            {"PC", "PC"},           {"PVA", "PVA"},
-    };
-    for (const auto& [token, family] : families)
-        if (has(token))
-            return family;
-    return upper;
-}
 
 int qidi_printer_material_slot(const QidiBoxState& box, const std::string& material)
 {
@@ -349,11 +318,11 @@ std::vector<int> default_qidi_tool_slots(const QidiBoxState& box, const std::vec
     std::vector<int> result;
     std::set<int>    taken;
     for (const QidiToolFilament& tool : tools) {
-        const std::string type   = qidi_canonical_type(tool.type);
-        const std::string family = qidi_material_family(tool.type);
+        const std::string type   = MaterialType::key(tool.type);
+        const std::string family = MaterialType::family(tool.type);
         auto loaded = [&box](int slot) { return slot >= 0 && slot < int(box.slots.size()) && box.slots[slot].has_filament; };
-        auto same_type = [&](const QidiBoxSlot& slot) { return qidi_canonical_type(slot.type) == type; };
-        auto same_family = [&](const QidiBoxSlot& slot) { return qidi_material_family(slot.type) == family; };
+        auto same_type = [&](const QidiBoxSlot& slot) { return MaterialType::key(slot.type) == type; };
+        auto same_family = [&](const QidiBoxSlot& slot) { return MaterialType::family(slot.type) == family; };
 
         int        pick    = -1;
         const auto current = box.tool_slots.find(tool.tool);

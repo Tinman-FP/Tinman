@@ -158,8 +158,10 @@ protected:
     // Trim whitespace and convert to uppercase
     static std::string trim_and_upper(const std::string& input);
 
-    // Normalize material names for exact profile lookup without losing reinforced/specialty suffixes.
-    static std::string canonical_filament_type(const std::string& input);
+    // The material a printer's slot syncs as: the type set on the printer when a filament preset for the selected
+    // printer has it, else its family (MaterialType::family) when one has that, else the type as reported, all in
+    // MaterialType::key's form. Never another material: a slot of PETG-CF doesn't sync as PETG.
+    static std::string slot_material(const PresetCollection& filaments, const std::string& reported);
 
     // Resolve a material to a compatible TinmanX1 filament profile without falling back to an unrelated first-visible profile.
     static std::string resolve_filament_id_for_tray(const PresetCollection& filaments,
