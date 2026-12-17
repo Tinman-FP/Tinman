@@ -1501,24 +1501,26 @@ void PrintObject::slice_volumes()
                         const float min_growth = std::min(0.f, xy_contour_scaled);
                         if (xy_contour_scaled > 0.f || xy_hole_scaled != 0.f) {
                             //BBS: merge polygons because region can cut "holes".
-                            const ExPolygons merged      = union_ex(layer->merged(float(SCALED_EPSILON)));
-                            const ExPolygons compensated = _shrink_contour_holes(std::max(0.f, xy_contour_scaled), xy_hole_scaled, merged);
-                            // Hand out only the area outside the uncompensated outline (around the object, or
-                            // inside a shrinking hole) to the regions next to it, so the borders between regions
-                            // (painted colours, parts) stay where they are.
-                            const Polygons   compensated_polygons = to_polygons(compensated);
-                            const Polygons   added = to_polygons(diff_ex(compensated, merged));
-                            const float      reach = std::max(std::max(0.f, xy_contour_scaled), std::abs(xy_hole_scaled));
+                            //Then, cut them to give them again later to their region
+                            const Polygons compensated = to_polygons(_shrink_contour_holes(std::max(0.f, xy_contour_scaled), xy_hole_scaled,
+                                                                                           union_ex(layer->merged(float(SCALED_EPSILON)))));
+                            const float    reach       = std::max(std::max(0.f, xy_contour_scaled), std::abs(xy_hole_scaled));
+                            std::vector<ExPolygons> original(layer->regions().size());
+                            for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id)
+                                original[region_id] = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
 
                             // BBS: clipping regions, priority is given to the first regions.
                             Polygons processed;
                             for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
-                                ExPolygons own    = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
-                                ExPolygons slices = intersection_ex(own, compensated_polygons);
-                                if (! added.empty()) {
-                                    expolygons_append(slices, intersection_ex(offset_ex(own, reach), added));
-                                    slices = union_ex(slices);
-                                }
+                                ExPolygons slices = intersection_ex(offset_ex(original[region_id], reach), compensated);
+                                // A region grows only into the new area (around the object, or inside a shrinking
+                                // hole), never into another region, so painted colour and part borders stay put.
+                                Polygons others;
+                                for (size_t other_id = 0; other_id < original.size(); ++other_id)
+                                    if (other_id != region_id)
+                                        polygons_append(others, to_polygons(original[other_id]));
+                                if (! others.empty())
+                                    slices = diff_ex(slices, others);
 
                                 //BBS: Trim by the slices of already processed regions.
                                 if (region_id > 0)
