@@ -15,6 +15,7 @@
 #include <wx/event.h>
 #include <wx/dialog.h>
 #include <wx/gdicmn.h>
+#include <wx/sizer.h>
 
 #include "GUI_Utils.hpp"
 #include "MsgDialog.hpp"
@@ -247,11 +248,15 @@ private:
     void end_read();
     void fit_content();
     void add_printer_box(const CrealityPrinterInfo& info);
+    // Turns Upload and Print off while a row has no slot, and says why.
+    void update_state();
+    void set_notice(const wxString& text);
 
     bool        m_enableSelfTest;
     PrintHost*  m_printhost;
     wxStaticText* m_status_label{nullptr};
     wxStaticBox*  m_printer_box{nullptr};
+    wxStaticBoxSizer* m_group_sizer{nullptr};
     wxStaticText* m_notice{nullptr};
     std::shared_ptr<std::atomic<bool>> m_alive{std::make_shared<std::atomic<bool>>(true)};
 
@@ -262,9 +267,10 @@ private:
         int         box_id;
         int         material_id;
     };
-    std::vector<SlotInfo>   m_printer_slots;
-    std::vector<std::string> m_gcode_filament_types;
-    std::vector<BitmapComboBox*> m_slot_combos; // one per gcode filament
+    std::vector<SlotInfo>   m_printer_slots;           // The loaded CFS slots, and the spool holder
+    std::vector<int>        m_row_filaments;           // One per row: the 0-based project filament it maps
+    std::vector<std::string> m_gcode_filament_types;   // One per row: that filament's material
+    std::vector<BitmapComboBox*> m_slot_combos;        // One per row
     std::vector<int>        m_used_filaments; // 0-based filaments the sliced plate prints with; empty if unknown
     std::string             m_start_cfs_slot; // The slot the job's start G-code loads itself, e.g. "T1A"; empty if none
 };

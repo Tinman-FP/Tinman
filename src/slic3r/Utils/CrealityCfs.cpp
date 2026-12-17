@@ -2,6 +2,7 @@
 #include "MoonrakerPrinterAgent.hpp"
 
 #include "libslic3r/Color.hpp"
+#include "libslic3r/MaterialType.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -97,7 +98,7 @@ bool parse_creality_cfs_response(const std::string& response, std::vector<Creali
 int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots, const std::string& type,
                                   const std::string& color, int position, bool used, int named)
 {
-    if (named >= 0 && named < int(slots.size()) && !slots[named].external && slots[named].type == type)
+    if (named >= 0 && named < int(slots.size()) && !slots[named].external && MaterialType::same(slots[named].type, type))
         return named;
     ColorRGB wanted;
     const bool has_color = decode_color(color, wanted);
@@ -114,7 +115,7 @@ int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots,
         int   best          = -1;
         float best_distance = std::numeric_limits<float>::max();
         for (int i = 0; i < int(slots.size()); ++i) {
-            if (slots[i].external != external || slots[i].type != type)
+            if (slots[i].external != external || !MaterialType::same(slots[i].type, type))
                 continue;
             const float d = distance(slots[i]);
             if (best < 0 || d < best_distance) {
@@ -125,20 +126,14 @@ int default_creality_mapping_slot(const std::vector<CrealityMappingSlot>& slots,
         if (best >= 0)
             return best;
     }
-    // Position counts CFS slots only, since the printer may list its spool holder first.
-    int first_cfs = -1;
-    int cfs_index = 0;
-    for (int i = 0; i < int(slots.size()); ++i) {
-        if (slots[i].external)
-            continue;
-        if (cfs_index++ == position)
-            return i;
-        if (first_cfs < 0)
-            first_cfs = i;
+    // A printer listing no CFS slot starts every job from its spool holder, whatever the mapping.
+    const bool has_cfs = std::any_of(slots.begin(), slots.end(), [](const CrealityMappingSlot& slot) { return !slot.external; });
+    if (!has_cfs) {
+        const auto holder = std::find_if(slots.begin(), slots.end(), [](const CrealityMappingSlot& slot) { return slot.external; });
+        if (holder != slots.end())
+            return int(holder - slots.begin());
     }
-    if (first_cfs >= 0)
-        return first_cfs;
-    return slots.empty() ? -1 : 0;
+    return -1;
 }
 
 std::string read_creality_start_cfs_slot(std::istream& gcode)

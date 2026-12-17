@@ -1,6 +1,7 @@
 #include "MaterialType.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <vector>
 #include <string>
 
@@ -96,6 +97,28 @@ const std::vector<MaterialTypeInfo>& MaterialType::all()
     };
 
     return material_types;
+}
+
+std::string MaterialType::key(const std::string& type)
+{
+    std::string key;
+    key.reserve(type.size());
+    for (const char c : type) {
+        const bool separator = c == '-' || c == '_' || c == '/' || std::isspace(static_cast<unsigned char>(c)) != 0;
+        if (!separator)
+            key += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        else if (!key.empty() && key.back() != '-')
+            key += '-';
+    }
+    if (!key.empty() && key.back() == '-')
+        key.pop_back();
+    return key;
+}
+
+bool MaterialType::same(const std::string& a, const std::string& b)
+{
+    const std::string key_a = key(a);
+    return !key_a.empty() && key_a == key(b);
 }
 
 const MaterialTypeInfo* MaterialType::find(const std::string& name)
