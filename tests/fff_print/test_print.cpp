@@ -1088,6 +1088,31 @@ TEST_CASE("The estimated printing time comment stays near the end of the file", 
     CHECK(trailing_lines <= 5);
 }
 
+// Tinman: a filament's "Name on printer" goes on a filament_type line after the config block, where Prusa firmware
+// reads it last. The block keeps the material type, and without a name on the printer no line is added.
+TEST_CASE("A filament's name on the printer follows the config block", "[Print]")
+{
+    auto count = [](const std::string &text, const std::string &what) {
+        size_t n = 0;
+        for (size_t pos = text.find(what); pos != std::string::npos; pos = text.find(what, pos + what.size()))
+            ++ n;
+        return n;
+    };
+
+    const std::string named = slice({ cube(20) }, { { "filament_type", "TPU" }, { "filament_printer_type", "FLEX" } });
+    const size_t      end   = named.find("; CONFIG_BLOCK_END");
+    const size_t      type  = named.find("; filament_type = TPU\n");
+    const size_t      name  = named.find("; filament_type = FLEX\n");
+    REQUIRE(end != std::string::npos);
+    REQUIRE(type != std::string::npos);
+    REQUIRE(name != std::string::npos);
+    CHECK(type < end);
+    CHECK(name > end);
+
+    const std::string unnamed = slice({ cube(20) }, { { "filament_type", "TPU" }, { "filament_printer_type", " " } });
+    CHECK(count(unnamed, "; filament_type = ") == 1);
+}
+
 // Custom G-code templates substitute placeholders during export.
 TEST_CASE("Custom G-code placeholders are substituted", "[Print]")
 {

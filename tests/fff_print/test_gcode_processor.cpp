@@ -166,3 +166,22 @@ TEST_CASE("Non-belt start G-code moves keep the first-layer Z in the processor",
     CHECK_THAT(result.moves[first_extrude].position.z(),     WithinAbs(50., 1e-3));
     CHECK_THAT(result.moves[first_extrude - 1].position.z(), WithinAbs(0.3, 1e-3));
 }
+
+// Tinman: the strength lens reads the material types from the config block, not the names on the printer after it.
+TEST_CASE("The strength lens keeps the config block's material types", "[GCodeProcessor]")
+{
+    const std::string gcode =
+        "G21\n"
+        "M83\n"
+        ";TYPE:Outer wall\n"
+        "G1 X10 Y10 Z0.2 E0.5 F1800\n"
+        "; CONFIG_BLOCK_START\n; filament_type = TPU;PLA\n; CONFIG_BLOCK_END\n\n"
+        "; filament_type = FLEX;PLA\n";
+
+    GCodeProcessor processor;
+    processor.apply_config(FullPrintConfig());
+    processor.process_buffer(gcode);
+    const auto &metadata = processor.get_result().strength_lens_preview_metadata;
+    REQUIRE(metadata.count("filament_type") == 1);
+    CHECK(metadata.at("filament_type") == "TPU;PLA");
+}

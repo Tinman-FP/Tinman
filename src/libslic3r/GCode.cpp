@@ -3924,6 +3924,20 @@ std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &laye
     return warning;
 }
 
+// Tinman: the material names a printer that checks the loaded material should see: each filament's "Name on
+// printer", or its Type where that is empty. Empty when no filament has a Name on printer.
+static std::string printer_filament_types(const PrintConfig &config)
+{
+    std::vector<std::string> names = config.filament_type.values;
+    bool                     any   = false;
+    for (size_t i = 0; i < names.size() && i < config.filament_printer_type.values.size(); ++ i)
+        if (const std::string name = boost::algorithm::trim_copy(config.filament_printer_type.values[i]); ! name.empty()) {
+            names[i] = name;
+            any      = true;
+        }
+    return any ? ConfigOptionStrings(names).serialize() : std::string();
+}
+
 void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
 {
     PROFILE_FUNC();
@@ -5574,6 +5588,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 //        file.write_format("; variable_layer_height = %d\n", print.ad.adaptive_layer_height ? 1 : 0);
 
         file.write("; CONFIG_BLOCK_END\n\n");
+
+        // Tinman: the names on the printer go on a filament_type line of their own after the block. Prusa firmware
+        // keeps the last one it reads and checks it against the loaded material; Tinman reads its config back from
+        // the block, where the material types stay.
+        if (const std::string names = printer_filament_types(print.config()); ! names.empty())
+            file.write("; filament_type = " + names + "\n\n");
     }
 
     // Get filament stats.

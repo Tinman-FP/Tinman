@@ -72,10 +72,14 @@ constexpr std::string_view print_keys[] = {
     "estimated printing time (normal mode)"sv, "estimated printing time (silent mode)"sv,
     "estimated first layer printing time (normal mode)"sv, "estimated first layer printing time (silent mode)"sv};
 
+// A filament_type line after the config block holds the names on the printer (each filament's "Name on printer"),
+// and goes into the printer metadata in place of the block's material types.
+constexpr std::string_view printer_names_key = "filament_type"sv;
+
 // Whether Tinman writes the key as a "; key = value" comment outside the config block, as PrusaSlicer does.
 bool is_stat_key(std::string_view key)
 {
-    return std::find(std::begin(print_keys), std::end(print_keys), key) != std::end(print_keys) ||
+    return key == printer_names_key || std::find(std::begin(print_keys), std::end(print_keys), key) != std::end(print_keys) ||
            std::any_of(std::begin(printer_keys), std::end(printer_keys),
                        [key](const PrinterKey &k) { return ! k.from_config && k.tinman_key == key; });
 }
@@ -245,9 +249,13 @@ void fill_metadata(Parsed &parsed)
         auto it = from.find(std::string(key));
         return it == from.end() || it->second.empty() ? nullptr : &it->second;
     };
-    for (const PrinterKey &k : printer_keys)
-        if (const std::string *value = value_of(k.tinman_key, k.from_config))
+    for (const PrinterKey &k : printer_keys) {
+        const std::string *value = k.tinman_key == printer_names_key ? value_of(k.tinman_key, false) : nullptr;
+        if (value == nullptr)
+            value = value_of(k.tinman_key, k.from_config);
+        if (value != nullptr)
             data.printer_metadata.raw_data.emplace_back(std::string(k.key), *value);
+    }
     for (std::string_view key : print_keys)
         if (const std::string *value = value_of(key, false))
             data.print_metadata.raw_data.emplace_back(std::string(key), *value);

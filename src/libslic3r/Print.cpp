@@ -849,6 +849,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "grab_length",
         "bed_temperature_formula",
         "filament_notes",
+        "filament_printer_type",
         "process_notes",
         "printer_notes",
         "use_3mf"
