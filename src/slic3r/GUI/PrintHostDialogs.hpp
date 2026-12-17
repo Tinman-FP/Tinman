@@ -20,6 +20,7 @@
 #include "MsgDialog.hpp"
 #include "../Utils/PrintHost.hpp"
 #include "../Utils/Flashforge.hpp"
+#include "../Utils/QidiBox.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ProjectTask.hpp"
 class wxButton;
@@ -266,6 +267,59 @@ private:
     std::vector<BitmapComboBox*> m_slot_combos; // one per gcode filament
     std::vector<int>        m_used_filaments; // 0-based filaments the sliced plate prints with; empty if unknown
     std::string             m_start_cfs_slot; // The slot the job's start G-code loads itself, e.g. "T1A"; empty if none
+};
+
+// Upload and Print for a QIDI printer with a Box. A job names tools, and the printer loads the slot each tool's saved
+// variable names, so the dialog shows a slot for each tool the job loads, and the upload saves those slots on the
+// printer before it starts the print (QIDI_BOX_SCRIPT_KEY), as QIDI Studio does.
+class QidiPrintHostSendDialog : public PrintHostSendDialog
+{
+public:
+    QidiPrintHostSendDialog(const boost::filesystem::path& path,
+                            PrintHostPostUploadActions     post_actions,
+                            const wxArrayString&           groups,
+                            const wxArrayString&           storage_paths,
+                            const wxArrayString&           storage_names,
+                            bool                           switch_to_device_tab,
+                            PrintHost*                     printhost,
+                            std::vector<int>               used_filaments,
+                            std::string                    gcode_path);
+    ~QidiPrintHostSendDialog() override;
+
+    void                               init() override;
+    std::map<std::string, std::string> extendedInfo() const override;
+
+protected:
+    void on_dpi_changed(const wxRect& suggested_rect) override;
+
+private:
+    struct ReadResult
+    {
+        bool             ok = false;
+        std::string      error;
+        QidiBoxState     box;
+        std::vector<int> tools; // The tools the sliced G-code loads
+    };
+
+    void show_box(const ReadResult& result);
+    void add_box_rows(const std::vector<int>& tools);
+    bool external_selected() const;
+    void update_state();
+    void set_notice(const wxString& text);
+    void fit_content();
+
+    PrintHost*                   m_printhost;
+    std::vector<int>             m_used_filaments; // 0-based filaments the sliced plate prints with; empty if unknown
+    std::string                  m_gcode_path;     // The sliced G-code, to read the tools it loads; empty if none
+    QidiBoxState                 m_box;
+    std::vector<int>             m_row_tools;      // The tool of each row
+    std::vector<std::string>     m_row_types;      // The material of each row's filament; empty if not known
+    std::vector<BitmapComboBox*> m_slot_combos;    // One per row: an item per Box slot, then the external spool
+    bool                         m_mapping_shown{false};
+    wxStaticText*                m_status_label{nullptr};
+    wxStaticText*                m_notice{nullptr};
+    wxStaticBox*                 m_box_frame{nullptr};
+    std::shared_ptr<std::atomic<bool>> m_alive{std::make_shared<std::atomic<bool>>(true)};
 };
 
 class FlashforgePrintHostSendDialog : public PrintHostSendDialog

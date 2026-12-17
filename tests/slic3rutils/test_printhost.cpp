@@ -47,6 +47,7 @@
 #include "libslic3r/Utils.hpp"
 #include "slic3r/Utils/PrintHost.hpp"
 #include "slic3r/Utils/Flashforge.hpp"
+#include "slic3r/Utils/QidiBox.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "test_utils.hpp"
 
@@ -695,6 +696,7 @@ public:
         std::string path;
         size_t      body_size = 0; // Content-Length
         size_t      body_read = 0; // body bytes that came with the head
+        std::string body_start;    // those bytes
     };
     using Serve = std::function<void(tcp::socket &, const Request &, const std::atomic_bool &stop)>;
 
@@ -719,6 +721,7 @@ public:
                 if (const size_t at = text.find("\r\ncontent-length:"); at != std::string::npos)
                     request.body_size = std::stoul(text.substr(at + 17));
                 request.body_read = head.size() - head_size;
+                request.body_start.assign(asio::buffers_begin(head.data()) + head_size, asio::buffers_end(head.data()));
                 serve(socket, request, m_stop);
             }
         });
@@ -755,6 +758,19 @@ void read_body(tcp::socket &socket, const LocalHost::Request &request, size_t ch
         left -= asio::read(socket, asio::buffer(buffer.data(), std::min(left, chunk)), ec);
         std::this_thread::sleep_for(pause);
     }
+}
+
+// The whole request body.
+std::string read_body_text(tcp::socket &socket, const LocalHost::Request &request)
+{
+    std::string               body = request.body_start;
+    boost::system::error_code ec;
+    if (request.body_size > body.size()) {
+        std::string rest(request.body_size - body.size(), '\0');
+        asio::read(socket, asio::buffer(rest), ec);
+        body += rest;
+    }
+    return body;
 }
 
 void reply(tcp::socket &socket, int status, const std::string &body)
@@ -976,4 +992,131 @@ TEST_CASE("A print host upload logs its size, time and speed without the printer
     CHECK_THAT(line, Catch::Matchers::ContainsSubstring(" KB/s), HTTP 201 after "));
     CHECK_THAT(line, !Catch::Matchers::ContainsSubstring("127.0.0.1"));
     CHECK_THAT(line, !Catch::Matchers::ContainsSubstring(host.address()));
+}
+
+namespace {
+
+// A Moonraker on 127.0.0.1 that records each request's path and body, in order. gcode/script answers `script_status`.
+struct RecordingMoonraker
+{
+    explicit RecordingMoonraker(int script_status = 200, bool print_started = false)
+        : host([this, script_status, print_started](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &) {
+            const std::string body = read_body_text(socket, request);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                requests.emplace_back(request.path, body);
+            }
+            if (request.path == "/server/info")
+                return reply(socket, 200, R"({"result":{"klippy_state":"ready"}})");
+            if (request.path == "/server/files/upload")
+                return reply(socket, 201, std::string(R"({"item":{"path":"plate.gcode","root":"gcodes"},"print_started":)") +
+                                              (print_started ? "true" : "false") + R"(,"print_queued":false})");
+            if (request.path == "/printer/gcode/script")
+                return script_status == 200 ? reply(socket, 200, R"({"result":"ok"})") :
+                                              reply(socket, script_status, R"({"error":{"code":400,"message":"Unknown command"}})");
+            reply(socket, 200, R"({"result":"ok"})");
+        })
+    {}
+
+    std::vector<std::string> paths()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::vector<std::string>    result;
+        for (const auto &request : requests)
+            if (request.first != "/server/info")
+                result.push_back(request.first);
+        return result;
+    }
+    std::string body(const std::string &path)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto &request : requests)
+            if (request.first == path)
+                return request.second;
+        return {};
+    }
+
+    std::mutex                                       mutex;
+    std::vector<std::pair<std::string, std::string>> requests;
+    LocalHost                                        host;
+};
+
+struct MoonrakerUpload
+{
+    bool                     ok = false;
+    std::vector<std::string> errors;
+};
+
+MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadAction action, const std::string &box_script)
+{
+    DynamicPrintConfig config;
+    config.set_deserialize_strict({{"host_type", "moonraker"}, {"print_host", moonraker.host.address()}, {"printhost_apikey", ""},
+                                   {"printhost_cafile", ""}, {"printhost_ssl_ignore_revoke", "0"}, {"printhost_authorization_type", "key"},
+                                   {"printhost_user", ""}, {"printhost_password", ""}});
+    std::unique_ptr<PrintHost> print_host(PrintHost::get_print_host(&config));
+    REQUIRE(print_host);
+
+    GcodeFile       file(4 << 10);
+    PrintHostUpload upload;
+    upload.source_path = file.path();
+    upload.upload_path = "plate.gcode";
+    upload.post_action = action;
+    if (!box_script.empty())
+        upload.extended_info[QIDI_BOX_SCRIPT_KEY] = box_script;
+    MoonrakerUpload result;
+    result.ok = print_host->upload(
+        upload, [](Http::Progress, bool &) {}, [&](wxString error) { result.errors.push_back(error.ToStdString()); },
+        [](wxString, wxString) {});
+    return result;
+}
+
+const std::string box_script = "SAVE_VARIABLE VARIABLE=enable_box VALUE=1\nSAVE_VARIABLE VARIABLE=value_t3 VALUE=\"'slot2'\"";
+
+} // namespace
+
+// The 2026-12-17 Qidi Plus 4 report: a job loads the slot its tool's saved variable names, so the slots are saved
+// before the print starts, and Moonraker must not start it on upload.
+TEST_CASE("A QIDI upload saves its Box slots before Moonraker starts the print", "[PrintHost][Upload][QidiBox]")
+{
+    RecordingMoonraker    moonraker;
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, box_script);
+
+    CHECK(upload.ok);
+    CHECK(upload.errors.empty());
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script", "/printer/print/start"});
+    CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
+    CHECK(nlohmann::json::parse(moonraker.body("/printer/gcode/script")).value("script", "") == box_script);
+    CHECK(nlohmann::json::parse(moonraker.body("/printer/print/start")).value("filename", "") == "plate.gcode");
+}
+
+TEST_CASE("A QIDI upload whose Box slots can't be saved is not started", "[PrintHost][Upload][QidiBox]")
+{
+    RecordingMoonraker    moonraker(400);
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, box_script);
+
+    CHECK_FALSE(upload.ok);
+    REQUIRE(upload.errors.size() == 1);
+    CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("QIDI Box slots could not be set"));
+    CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("Unknown command"));
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script"});
+}
+
+TEST_CASE("Box slots are only saved for a print that starts", "[PrintHost][Upload][QidiBox]")
+{
+    SECTION("Upload alone")
+    {
+        RecordingMoonraker    moonraker;
+        const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::None, box_script);
+        CHECK(upload.ok);
+        CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
+        CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
+    }
+    SECTION("A print without Box slots is started by Moonraker, as before")
+    {
+        RecordingMoonraker    moonraker(200, true);
+        const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, "");
+        CHECK(upload.ok);
+        CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
+        CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\ntrue"));
+    }
 }

@@ -98,10 +98,10 @@ bool QidiPrinterAgent::fetch_filament_info(std::string dev_id, FilamentSyncMode 
         series_id = infer_series_id(device_info.model_id, device_info.model_name);
     }
 
-    // 2. Fetch filament dictionary
-    QidiFilamentDict dict;
-    if (!fetch_filament_dict(device_info.base_url, device_info.api_key, dict, error)) {
-        BOOST_LOG_TRIVIAL(warning) << "QidiPrinterAgent::fetch_filament_info: Failed to fetch filament dict: " << error;
+    // 2. Fetch the printer's filament list
+    QidiFilamentList list;
+    if (!fetch_filament_list(device_info.base_url, device_info.api_key, list, error)) {
+        BOOST_LOG_TRIVIAL(warning) << "QidiPrinterAgent::fetch_filament_info: Failed to fetch filament list: " << error;
     }
 
     // 3. Fetch slot info and build AmsTrayData directly
@@ -109,7 +109,7 @@ bool QidiPrinterAgent::fetch_filament_info(std::string dev_id, FilamentSyncMode 
     int                      box_count = 0;
     bool                     slots_ok  = false;
     try {
-        slots_ok = fetch_slot_info(device_info.base_url, device_info.api_key, dict, series_id, trays, box_count, error);
+        slots_ok = fetch_slot_info(device_info.base_url, device_info.api_key, list, series_id, trays, box_count, error);
     } catch (const nlohmann::json::exception& e) {
         // A slot value of an unexpected type fails the sync instead of escaping to the UI
         error = e.what();
@@ -146,8 +146,7 @@ std::string QidiPrinterAgent::build_tool_slot_script(const std::string& ams_mapp
         if (!script.empty()) {
             script += '\n';
         }
-        // SAVE_VARIABLE reads VALUE as a Python literal, so the slot name keeps its own quotes
-        script += "SAVE_VARIABLE VARIABLE=value_t" + std::to_string(filament) + " VALUE=\"'slot" + std::to_string(slot) + "'\"";
+        script += qidi_tool_slot_command(filament, slot);
     }
     return script;
 }
@@ -175,16 +174,13 @@ nlohmann::json QidiPrinterAgent::print_start_request(const PrintParams& params, 
 
 bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
                                        const std::string&        api_key,
-                                       const QidiFilamentDict&   dict,
+                                       const QidiFilamentList&   list,
                                        const std::string&        series_id,
                                        std::vector<AmsTrayData>& trays,
                                        int&                      box_count,
                                        std::string&              error)
 {
-    std::string url = join_url(base_url, "/printer/objects/query?save_variables=variables&multi_color_controller=box");
-    for (int i = 0; i < 16; ++i) {
-        url += "&box_stepper%20slot" + std::to_string(i) + "=runout_button";
-    }
+    const std::string url = join_url(base_url, "/" + qidi_box_query_path());
 
     std::string response_body;
     bool        success = false;
@@ -217,33 +213,18 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         return false;
     }
 
-    auto json = nlohmann::json::parse(response_body, nullptr, false, true);
-    if (json.is_discarded()) {
-        error = "Invalid JSON response";
+    QidiBoxState box;
+    if (!parse_qidi_box_status(response_body, list, box, error)) {
         return false;
     }
-
-    if (!json.contains("result") || !json["result"].contains("status") || !json["result"]["status"].contains("save_variables") ||
-        !json["result"]["status"]["save_variables"].contains("variables")) {
-        error = "Unexpected JSON structure";
-        return false;
-    }
-
-    auto& variables = json["result"]["status"]["save_variables"]["variables"];
-    auto& status    = json["result"]["status"];
-
-    box_count = variables.value("box_count", 1);
-    if (box_count < 0) {
-        box_count = 0;
-    }
-    if (box_count == 0 || (variables.contains("enable_box") && variables.value("enable_box", 0) == 0)) {
+    box_count = box.box_count;
+    if (box_count == 0 || !box.enable_box) {
         error = "Qidi box/MMU is disabled or not present";
         return false;
     }
 
-    const int max_slots = box_count * 4;
     trays.clear();
-    trays.reserve(max_slots);
+    trays.reserve(box.slots.size());
 
     // Lambda to build setting_id from slot data
     auto build_setting_id = [&](int filament_type_idx, int vendor_type, const std::string& tray_type) {
@@ -254,60 +235,17 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         return map_filament_type_to_setting_id(tray_type);
     };
 
-    for (int i = 0; i < max_slots; ++i) {
+    for (const QidiBoxSlot& slot : box.slots) {
         AmsTrayData tray;
-        tray.slot_index = i;
-
-        // Read slot variables. Newer firmware stores a hex color list and a material id instead of dictionary
-        // indexes, and only in the slots it has rewritten, so each slot is checked for both forms.
-        const auto color_value    = variables.value("color_slot" + std::to_string(i), nlohmann::json(1));
-        const auto filament_value = variables.value("filament_slot" + std::to_string(i), nlohmann::json(1));
-        const int color_index     = color_value.is_number() ? color_value.get<int>() : 0;
-        const int filament_type   = filament_value.is_number() ? filament_value.get<int>() : 0;
-        const int vendor_type     = variables.value("vendor_slot" + std::to_string(i), 0);
-
-        // Look up color before resolving, so the payload and fallback matching
-        // keep the machine-side lane color together with the material.
-        auto color_it = dict.colors.find(color_index);
-        if (color_value.is_array() && !color_value.empty() && color_value[0].is_string()) {
-            tray.tray_color = color_value[0].get<std::string>();
-        } else if (color_it != dict.colors.end()) {
-            tray.tray_color = color_it->second;
-        } else {
-            tray.tray_color = "FFFFFFFF";
-        }
-
-        // Check filament presence via runout sensor
-        std::string box_stepper_key = "box_stepper slot" + std::to_string(i);
-        tray.has_filament = false;
-        if (status.contains(box_stepper_key)) {
-            auto& box_stepper = status[box_stepper_key];
-            if (box_stepper.contains("runout_button") && !box_stepper["runout_button"].is_null()) {
-                int runout_button = box_stepper["runout_button"].template get<int>();
-                tray.has_filament = (runout_button == 0);
-            }
-        } else {
-            tray.has_filament = variables.value("slot" + std::to_string(i), 0) != 0;
-        }
+        tray.slot_index   = slot.index;
+        tray.tray_color   = slot.color;
+        tray.has_filament = slot.has_filament;
 
         if (tray.has_filament) {
-            // Look up filament type name from dictionary
-            std::string filament_name = "PLA";
-            auto filament_it = dict.filaments.find(filament_type);
-            if (filament_it != dict.filaments.end()) {
-                filament_name = filament_it->second;
-            }
-            if (filament_value.is_string()) {
-                const nlohmann::json::json_pointer decoded_type("/multi_color_controller/box/box" + std::to_string(i / 4) +
-                                                                "_filament_info_" + std::to_string(i % 4) + "_filament_type");
-                if (status.contains(decoded_type) && status[decoded_type].is_string()) {
-                    filament_name = status[decoded_type].get<std::string>();
-                }
-            }
-            tray.tray_type = normalize_filament_type(filament_name);
+            tray.tray_type = qidi_material_family(slot.name);
 
             // Try Qidi-specific setting ID first; fall back to visible preset by type
-            std::string setting_id = build_setting_id(filament_type, vendor_type, tray.tray_type);
+            std::string setting_id = build_setting_id(slot.filament_number, slot.vendor, tray.tray_type);
             auto* bundle = GUI::wxGetApp().preset_bundle;
             if (!bundle) {
                 tray.tray_info_idx = setting_id;
@@ -316,14 +254,14 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
             } else {
                 tray.tray_info_idx = resolve_filament_id_for_tray(bundle->filaments,
                                                                   tray.tray_type,
-                                                                  vendor_type == 1 ? "QIDI" : "",
+                                                                  slot.vendor == 1 ? "QIDI" : "",
                                                                   tray.tray_color);
             }
 
-            BOOST_LOG_TRIVIAL(info) << "QidiPrinterAgent::fetch_slot_info: slot " << i
-                                    << " raw_filament " << filament_type
-                                    << " raw_vendor " << vendor_type
-                                    << " filament_name '" << filament_name << "'"
+            BOOST_LOG_TRIVIAL(info) << "QidiPrinterAgent::fetch_slot_info: slot " << slot.index
+                                    << " raw_filament " << slot.filament_number
+                                    << " raw_vendor " << slot.vendor
+                                    << " filament_name '" << slot.name << "'"
                                     << " resolved_type " << tray.tray_type
                                     << " color " << tray.tray_color
                                     << " setting_id " << setting_id
@@ -336,10 +274,10 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
     return true;
 }
 
-bool QidiPrinterAgent::fetch_filament_dict(const std::string& base_url,
+bool QidiPrinterAgent::fetch_filament_list(const std::string& base_url,
                                            const std::string& api_key,
-                                           QidiFilamentDict& dict,
-                                           std::string& error) const
+                                           QidiFilamentList&  list,
+                                           std::string&       error) const
 {
     std::string url = join_url(base_url, "/server/files/config/officiall_filas_list.cfg");
 
@@ -374,82 +312,8 @@ bool QidiPrinterAgent::fetch_filament_dict(const std::string& base_url,
         return false;
     }
 
-    dict.colors.clear();
-    dict.filaments.clear();
-    parse_ini_section(response_body, "colordict", dict.colors);
-    parse_filament_sections(response_body, dict.filaments);
-
-    return !dict.colors.empty();
-}
-
-void QidiPrinterAgent::parse_ini_section(const std::string& content, const std::string& section_name, std::map<int, std::string>& result)
-{
-    std::istringstream stream(content);
-    std::string        line;
-    bool               in_section     = false;
-    std::string        section_header = "[" + section_name + "]";
-
-    while (std::getline(stream, line)) {
-        boost::trim(line);
-        if (!line.empty() && line[0] == '[') {
-            in_section = (line == section_header);
-            continue;
-        }
-        if (line.empty() || line[0] == '#' || line[0] == ';') {
-            continue;
-        }
-        if (in_section) {
-            auto pos = line.find('=');
-            if (pos != std::string::npos) {
-                std::string key   = line.substr(0, pos);
-                std::string value = line.substr(pos + 1);
-                boost::trim(key);
-                boost::trim(value);
-                try {
-                    int index     = std::stoi(key);
-                    result[index] = value;
-                } catch (...) {}
-            }
-        }
-    }
-}
-
-void QidiPrinterAgent::parse_filament_sections(const std::string& content, std::map<int, std::string>& result)
-{
-    std::istringstream stream(content);
-    std::string        line;
-    int                current_fila_index = -1;
-
-    while (std::getline(stream, line)) {
-        boost::trim(line);
-        if (!line.empty() && line[0] == '[') {
-            current_fila_index = -1;
-            if (line.size() > 5 && line.substr(0, 5) == "[fila" && line.back() == ']') {
-                std::string num_str = line.substr(5, line.size() - 6);
-                try {
-                    current_fila_index = std::stoi(num_str);
-                } catch (...) {
-                    current_fila_index = -1;
-                }
-            }
-            continue;
-        }
-        if (line.empty() || line[0] == '#' || line[0] == ';') {
-            continue;
-        }
-        if (current_fila_index > 0) {
-            auto pos = line.find('=');
-            if (pos != std::string::npos) {
-                std::string key   = line.substr(0, pos);
-                std::string value = line.substr(pos + 1);
-                boost::trim(key);
-                boost::trim(value);
-                if (key == "filament") {
-                    result[current_fila_index] = value;
-                }
-            }
-        }
-    }
+    list = parse_qidi_filament_list(response_body);
+    return !list.colors.empty();
 }
 
 std::string QidiPrinterAgent::map_filament_type_to_setting_id(const std::string& filament_type)
@@ -506,63 +370,6 @@ std::string QidiPrinterAgent::infer_series_id(const std::string& model_id, const
         return "0";
     }
     return "";
-}
-
-std::string QidiPrinterAgent::normalize_filament_type(const std::string& filament_type)
-{
-    const std::string upper = canonical_filament_type(filament_type);
-
-    auto has = [&](const std::string& token) {
-        return upper.find(token) != std::string::npos;
-    };
-
-    // Preserve reinforced and specialty material families before checking their base material.
-    if (has("HT-PLA-GF")) return "HT-PLA-GF";
-    if (has("HT-PLA-CF")) return "HT-PLA-CF";
-    if (has("PLA-GF"))    return "PLA-GF";
-    if (has("PLA-CF"))    return "PLA-CF";
-
-    if (has("ABS-GF")) return "ABS-GF";
-    if (has("ABS-CF")) return "ABS-CF";
-    if (has("ASA-GF")) return "ASA-GF";
-    if (has("ASA-CF")) return "ASA-CF";
-
-    if (has("PCTG-CF")) return "PCTG-CF";
-    if (has("PETG-CF")) return "PETG-CF";
-    if (has("PET-CF"))  return "PET-CF";
-    if (has("PET-CG"))  return "PET-CF";
-    if (has("PCTG"))    return "PCTG";
-
-    if (has("PPS-CF"))  return "PPS-CF";
-    if (has("PPS-GF"))  return "PPS-GF";
-    if (has("PPA-CF"))  return "PPA-CF";
-    if (has("PPA-GF"))  return "PPA-GF";
-    if (has("PA12-CF")) return "PA-CF";
-    if (has("PA6-CF"))  return "PA-CF";
-    if (has("PA-CF"))   return "PA-CF";
-    if (has("PA-GF"))   return "PA-GF";
-
-    if (has("PC-CF"))   return "PC-CF";
-    if (has("PC-GF"))   return "PC-GF";
-
-    if (upper.find("PLA") != std::string::npos)
-        return "PLA";
-    if (upper.find("ABS") != std::string::npos)
-        return "ABS";
-    if (upper.find("PETG") != std::string::npos)
-        return "PETG";
-    if (upper.find("TPU") != std::string::npos)
-        return "TPU";
-    if (upper.find("ASA") != std::string::npos)
-        return "ASA";
-    if (upper.find("PA") != std::string::npos || upper.find("NYLON") != std::string::npos)
-        return "PA";
-    if (upper.find("PC") != std::string::npos)
-        return "PC";
-    if (upper.find("PVA") != std::string::npos)
-        return "PVA";
-
-    return upper;
 }
 
 } // namespace Slic3r

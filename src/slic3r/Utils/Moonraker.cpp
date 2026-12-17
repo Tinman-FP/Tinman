@@ -17,6 +17,7 @@
 #include "slic3r/GUI/format.hpp"
 #include "Http.hpp"
 #include "MoonrakerStorage.hpp"
+#include "QidiBox.hpp"
 
 namespace pt = boost::property_tree;
 
@@ -214,6 +215,83 @@ bool Moonraker::start_print(wxString &error_msg, const std::string &filename) co
     return res;
 }
 
+bool Moonraker::run_gcode_script(wxString &error_msg, const std::string &script) const
+{
+    const char *name = get_name();
+    bool res = true;
+    auto url = make_url("printer/gcode/script");
+    pt::ptree body_tree;
+    body_tree.put("script", script);
+    std::ostringstream body_ss;
+    pt::write_json(body_ss, body_tree, /*pretty=*/false);
+
+    BOOST_LOG_TRIVIAL(info) << boost::format("%1%: Running `%2%` at %3%") % name % script % url;
+
+    auto http = Http::post(std::move(url));
+    set_auth(http);
+    http.header("Content-Type", "application/json")
+        .set_post_body(body_ss.str())
+        .timeout_connect(5)
+        .timeout_max(30)
+        .on_complete([&](std::string body, unsigned status) {
+            BOOST_LOG_TRIVIAL(debug) << boost::format("%1%: gcode/script HTTP %2%: %3%") % name % status % body;
+        })
+        .on_error([&](std::string body, std::string error, unsigned status) {
+            BOOST_LOG_TRIVIAL(error) << boost::format("%1%: Error running G-code at %2%: %3%, HTTP %4%, body: `%5%`")
+                % name % url % error % status % body;
+            res = false;
+            error_msg = format_error(body, error, status);
+        })
+#ifdef WIN32
+        .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
+#endif
+        .perform_sync();
+
+    return res;
+}
+
+bool Moonraker::read_qidi_box(QidiBoxState &box, std::string &error) const
+{
+    // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
+    auto get = [this, &error](const std::string &path, std::string &body) {
+        bool ok = false;
+        auto http = Http::get(make_url(path));
+        set_auth(http);
+        http.timeout_connect(5)
+            .timeout_max(10)
+            .on_complete([&](std::string reply, unsigned status) {
+                ok = status == 200;
+                if (ok)
+                    body = std::move(reply);
+                else
+                    error = "HTTP error: " + std::to_string(status);
+            })
+            .on_error([&](std::string, std::string err, unsigned status) {
+                error = status > 0 ? err + " (HTTP " + std::to_string(status) + ")" : err;
+            })
+#ifdef WIN32
+            .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
+#endif
+            .perform_sync();
+        return ok;
+    };
+
+    // Without the filament list, slots named by number show as PLA, as in the Device tab's sync.
+    std::string list_body;
+    QidiFilamentList list;
+    if (get("server/files/config/officiall_filas_list.cfg", list_body))
+        list = parse_qidi_filament_list(list_body);
+    else {
+        BOOST_LOG_TRIVIAL(warning) << boost::format("%1%: Could not read the QIDI filament list: %2%") % get_name() % error;
+        error.clear();
+    }
+
+    std::string status_body;
+    if (!get(qidi_box_query_path(), status_body))
+        return false;
+    return parse_qidi_box_status(status_body, list, box, error);
+}
+
 bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, ErrorFn error_fn, InfoFn info_fn) const
 {
     // POST /server/files/upload with `print=true` so Moonraker starts the print
@@ -246,6 +324,9 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     }
 
     const bool want_start = upload_data.post_action == PrintHostPostUploadAction::StartPrint;
+    // Tinman: a QIDI job's Box slots are saved on the printer just before it starts (QidiPrintHostSendDialog), so the
+    // upload must not start it: Moonraker would start it before the slots are saved.
+    const std::string box_script = want_start ? upload_data.extended(QIDI_BOX_SCRIPT_KEY) : std::string();
 
     std::string url = make_url("server/files/upload");
     bool result = true;
@@ -271,7 +352,7 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     http.form_add("root", root);
     if (!plateindex.empty())
         http.form_add("plateindex", plateindex);
-    http.form_add("print", want_start ? "true" : "false");
+    http.form_add("print", want_start && box_script.empty() ? "true" : "false");
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
         .monitor_upload(name, UploadStallTimeout, UploadReplyTimeout)
         .on_complete([&](std::string body, unsigned status) {
@@ -329,6 +410,15 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
 
     if (!result)
         return false;
+
+    if (!box_script.empty()) {
+        wxString script_msg;
+        if (!run_gcode_script(script_msg, box_script)) {
+            error_fn(GUI::format_wxstr(_L("The file was uploaded, but the QIDI Box slots could not be set, so the print was "
+                                          "not started: %s"), script_msg));
+            return false;
+        }
+    }
 
     // Fallback only when Moonraker neither started nor queued the print. If the
     // printer cannot start it, the error from this request is what the user sees.

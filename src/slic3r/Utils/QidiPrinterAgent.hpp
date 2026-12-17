@@ -3,6 +3,7 @@
 
 #include "IPrinterAgent.hpp"
 #include "MoonrakerPrinterAgent.hpp"
+#include "QidiBox.hpp"
 #include "bambu_networking.hpp"
 
 #include <map>
@@ -36,28 +37,18 @@ protected:
     std::string ams_unit_name(int ams_id) const override { return "Qidi Box " + std::to_string(ams_id + 1); }
 
 private:
-    struct QidiFilamentDict
-    {
-        std::map<int, std::string> colors;
-        std::map<int, std::string> filaments;
-    };
-
     // Qidi-specific methods
     bool fetch_slot_info(const std::string&        base_url,
                          const std::string&        api_key,
-                         const QidiFilamentDict&   dict,
+                         const QidiFilamentList&   list,
                          const std::string&        series_id,
                          std::vector<AmsTrayData>& trays,
                          int&                      box_count,
                          std::string&              error);
-    bool fetch_filament_dict(const std::string& base_url, const std::string& api_key, QidiFilamentDict& dict, std::string& error) const;
-    std::string normalize_filament_type(const std::string& filament_type);
+    bool fetch_filament_list(const std::string& base_url, const std::string& api_key, QidiFilamentList& list, std::string& error) const;
     std::string infer_series_id(const std::string& model_id, const std::string& dev_name);
     std::string normalize_model_key(std::string value);
 
-    // Static helpers
-    static void parse_ini_section(const std::string& content, const std::string& section_name, std::map<int, std::string>& result);
-    static void parse_filament_sections(const std::string& content, std::map<int, std::string>& result);
     static std::string map_filament_type_to_setting_id(const std::string& filament_type);
 };
 
