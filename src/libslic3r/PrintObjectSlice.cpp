@@ -1407,17 +1407,8 @@ void PrintObject::slice_volumes()
     if (const auto& volumes = this->model_object()->volumes;
         m_print->config().filament_diameter.size() > 1 && // BBS
         std::find_if(volumes.begin(), volumes.end(), [](const ModelVolume* v) { return !v->mmu_segmentation_facets.empty(); }) != volumes.end()) {
-
-        // If XY Size compensation is also enabled, notify the user that XY Size compensation
-        // would not be used because the object is multi-material painted.
-        if (m_config.xy_hole_compensation.value != 0.f || m_config.xy_contour_compensation.value != 0.f) {
-            this->active_step_add_warning(
-                PrintStateBase::WarningLevel::CRITICAL,
-                L("An object's XY size compensation will not be used because it is also color-painted.\nXY Size "
-                  "compensation cannot be combined with color-painting."));
-            BOOST_LOG_TRIVIAL(info) << "xy compensation will not work for object " << this->model_object()->name << " for multi filament.";
-        }
-
+        // XY size compensation is applied after this segmentation, to the merged outline of all
+        // the painted regions (see the multi-region branch below), so painted objects keep it.
         BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - MMU segmentation";
         apply_mm_segmentation(*this, [print]() { print->throw_if_canceled(); });
     }
@@ -1443,10 +1434,9 @@ void PrintObject::slice_volumes()
 
     BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - make_slices in parallel - begin";
     {
-        // Compensation value, scaled. Only applying the negative scaling here, as the positive scaling has already been applied during slicing.
-        const size_t num_extruders = print->config().filament_diameter.size();
-        const auto   xy_hole_scaled = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_hole_compensation.value);
-        const auto   xy_contour_scaled            = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_contour_compensation.value);
+        // Compensation values, scaled. Slicing applied no offset (extra_offset is 0), so both signs are applied here.
+        const auto   xy_hole_scaled                    = scaled<float>(m_config.xy_hole_compensation.value);
+        const auto   xy_contour_scaled                 = scaled<float>(m_config.xy_contour_compensation.value);
         const float  elephant_foot_compensation_scaled = (m_config.raft_layers == 0) ?
         	// Only enable Elephant foot compensation if printing directly on the print bed.
             float(scale_(m_config.elefant_foot_compensation.value)) :
@@ -1506,24 +1496,31 @@ void PrintObject::slice_volumes()
                             }
 	                    }
 	                } else {
-                        float max_growth = std::max(xy_hole_scaled, xy_contour_scaled);
-                        float min_growth = std::min(xy_hole_scaled, xy_contour_scaled);
-                        ExPolygons merged_poly_for_holes_growing;
-                        if (max_growth > 0) {
+                        // The first pass applies the hole compensation (either sign) and a growing outline; the
+                        // second pass trims a shrinking outline together with the elephant foot compensation.
+                        const float min_growth = std::min(0.f, xy_contour_scaled);
+                        if (xy_contour_scaled > 0.f || xy_hole_scaled != 0.f) {
                             //BBS: merge polygons because region can cut "holes".
                             //Then, cut them to give them again later to their region
-                            merged_poly_for_holes_growing = layer->merged(float(SCALED_EPSILON));
-                            merged_poly_for_holes_growing = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
-                                                                                  std::max(0.f, xy_hole_scaled),
-                                                                                  union_ex(merged_poly_for_holes_growing));
+                            const Polygons compensated = to_polygons(_shrink_contour_holes(std::max(0.f, xy_contour_scaled), xy_hole_scaled,
+                                                                                           union_ex(layer->merged(float(SCALED_EPSILON)))));
+                            const float    reach       = std::max(std::max(0.f, xy_contour_scaled), std::abs(xy_hole_scaled));
+                            std::vector<ExPolygons> original(layer->regions().size());
+                            for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id)
+                                original[region_id] = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
 
                             // BBS: clipping regions, priority is given to the first regions.
                             Polygons processed;
                             for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
-                                ExPolygons slices = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
-                                if (max_growth > 0.f) {
-                                    slices = intersection_ex(offset_ex(slices, max_growth), merged_poly_for_holes_growing);
-                                }
+                                ExPolygons slices = intersection_ex(offset_ex(original[region_id], reach), compensated);
+                                // A region grows only into the new area (around the object, or inside a shrinking
+                                // hole), never into another region, so painted colour and part borders stay put.
+                                Polygons others;
+                                for (size_t other_id = 0; other_id < original.size(); ++other_id)
+                                    if (other_id != region_id)
+                                        polygons_append(others, to_polygons(original[other_id]));
+                                if (! others.empty())
+                                    slices = diff_ex(slices, others);
 
                                 //BBS: Trim by the slices of already processed regions.
                                 if (region_id > 0)
@@ -1535,7 +1532,7 @@ void PrintObject::slice_volumes()
                             }
                         }
                         if (min_growth < 0.f || elfoot > 0.f) {
-                            // Apply the negative XY compensation. (the ones that is <0)
+                            // Apply a shrinking outline (a negative contour value).
                             ExPolygons trimming;
                             const float eps = float(scale_(m_config.slice_closing_radius.value) * 1.5);
                             if (elfoot > 0.f) {
@@ -1547,9 +1544,7 @@ void PrintObject::slice_volumes()
                                 trimming = layer->merged(float(SCALED_EPSILON));
                             }
                             if (min_growth < 0.0f)
-                                trimming = _shrink_contour_holes(std::min(0.f, xy_contour_scaled),
-                                                                 std::min(0.f, xy_hole_scaled),
-                                                                 trimming);
+                                trimming = _shrink_contour_holes(min_growth, 0.f, trimming);
                             //BBS: trim surfaces
                             for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
                                 // BBS: split trimming result by region
