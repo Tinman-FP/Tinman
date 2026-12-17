@@ -4763,9 +4763,17 @@ void Sidebar::update_all_preset_comboboxes()
         // ORCA: hide the physical-printer connection button when printer agents are enabled
         p->m_printer_connect->Show(!use_printer_agents);
 
+        // Tinman: PrusaLink and Prusa Connect report only the active tool's material, so a Prusa printer has no
+        // per-tool list to sync from, whichever agent its preset names (filament sync plan, 2026-12-17).
+        auto prusa_host = [](const DynamicPrintConfig* config) {
+            const auto* host_type = config ? config->option<ConfigOptionEnum<PrintHostType>>("host_type") : nullptr;
+            return host_type != nullptr && (host_type->value == htPrusaLink || host_type->value == htPrusaConnect);
+        };
+        const bool no_tool_list = prusa_host(&cfg) || prusa_host(preset_bundle.physical_printers.get_selected_printer_config());
+
         // ORCA: show/hide sync-ams button based on filament sync mode
         auto agent = wxGetApp().getAgent();
-        if (agent && agent->get_filament_sync_mode() != FilamentSyncMode::none)
+        if (agent && agent->get_filament_sync_mode() != FilamentSyncMode::none && !no_tool_list)
             p->m_bpButton_ams_filament->Show();
         else
             p->m_bpButton_ams_filament->Hide();
