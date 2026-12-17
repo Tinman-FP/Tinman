@@ -86,6 +86,7 @@
 #include "../Utils/CrealityPrint.hpp"
 #include "../Utils/Http.hpp"
 #include "../Utils/Moonraker.hpp"
+#include "../Utils/QidiBox.hpp"
 #include "BitmapComboBox.hpp"
 #include "libslic3r_version.h"
 #include "wxExtensions.hpp"
