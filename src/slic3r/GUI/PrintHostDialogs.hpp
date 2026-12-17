@@ -22,6 +22,7 @@
 #include "../Utils/PrintHost.hpp"
 #include "../Utils/Flashforge.hpp"
 #include "../Utils/QidiBox.hpp"
+#include "../Utils/SnapmakerHeads.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ProjectTask.hpp"
 class wxButton;
@@ -327,6 +328,54 @@ private:
     wxStaticText*                m_status_label{nullptr};
     wxStaticText*                m_notice{nullptr};
     wxStaticBox*                 m_box_frame{nullptr};
+    std::shared_ptr<std::atomic<bool>> m_alive{std::make_shared<std::atomic<bool>>(true)};
+};
+
+// Tinman: Upload and Print for a Snapmaker U1. It reads what each print head holds, picks a head for each filament the
+// plate prints with, and has the upload set the printer's extruder map to those heads before it starts the print.
+class SnapmakerPrintHostSendDialog : public PrintHostSendDialog
+{
+public:
+    SnapmakerPrintHostSendDialog(const boost::filesystem::path& path,
+                                 PrintHostPostUploadActions     post_actions,
+                                 const wxArrayString&           groups,
+                                 const wxArrayString&           storage_paths,
+                                 const wxArrayString&           storage_names,
+                                 bool                           switch_to_device_tab,
+                                 PrintHost*                     printhost,
+                                 std::vector<int>               used_filaments);
+    ~SnapmakerPrintHostSendDialog() override;
+
+    void                               init() override;
+    std::map<std::string, std::string> extendedInfo() const override;
+
+protected:
+    void on_dpi_changed(const wxRect& suggested_rect) override;
+
+private:
+    struct ReadResult
+    {
+        bool               ok = false;
+        std::string        error;
+        SnapmakerHeadState heads;
+    };
+
+    void                             show_heads(const ReadResult& result);
+    void                             update_state();
+    void                             set_notice(const wxString& text);
+    void                             fit_content();
+    std::vector<std::pair<int, int>> tool_heads() const; // Each row's tool and the head picked for it; -1 if none
+
+    PrintHost*                   m_printhost;
+    std::vector<int>             m_used_filaments; // 0-based filaments the sliced plate prints with; empty if unknown
+    SnapmakerHeadState           m_heads;
+    std::vector<int>             m_head_choices;   // The head of each list item: the loaded heads
+    std::vector<int>             m_row_tools;      // The tool of each row: its filament, as the U1's G-code numbers them
+    std::vector<std::string>     m_row_types;      // The material of each row's filament
+    std::vector<BitmapComboBox*> m_head_combos;
+    bool                         m_mapping_shown{false};
+    wxStaticText*                m_status_label{nullptr};
+    wxStaticText*                m_notice{nullptr};
     std::shared_ptr<std::atomic<bool>> m_alive{std::make_shared<std::atomic<bool>>(true)};
 };
 

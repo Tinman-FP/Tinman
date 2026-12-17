@@ -34,6 +34,9 @@ public:
                                              const std::string& sub_type,
                                              const std::string& saved_label);
 
+    // Combine filament_type + filament_sub_type into a unified type string
+    static std::string combine_filament_type(const std::string& type, const std::string& sub_type);
+
     static std::vector<NozzleInfo> parse_nozzle_metadata(const nlohmann::json& product_info,
                                                          const nlohmann::json& save_variables);
 
@@ -46,9 +49,6 @@ protected:
     void augment_print_payload_locked(nlohmann::json& payload, const nlohmann::json& status) const override;
 
 private:
-    // Combine filament_type + filament_sub_type into a unified type string
-    static std::string combine_filament_type(const std::string& type, const std::string& sub_type);
-
     mutable std::mutex              nozzle_info_mutex_;
     mutable std::vector<NozzleInfo> nozzle_info_;
 };

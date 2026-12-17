@@ -48,6 +48,7 @@
 #include "slic3r/Utils/PrintHost.hpp"
 #include "slic3r/Utils/Flashforge.hpp"
 #include "slic3r/Utils/QidiBox.hpp"
+#include "slic3r/Utils/SnapmakerHeads.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "test_utils.hpp"
 
@@ -1014,6 +1015,10 @@ struct RecordingMoonraker
             if (request.path == "/printer/gcode/script")
                 return script_status == 200 ? reply(socket, 200, R"({"result":"ok"})") :
                                               reply(socket, script_status, R"({"error":{"code":400,"message":"Unknown command"}})");
+            if (request.path.rfind("/printer/objects/query", 0) == 0) {
+                std::lock_guard<std::mutex> lock(mutex);
+                return reply(socket, 200, objects_reply);
+            }
             reply(socket, 200, R"({"result":"ok"})");
         })
     {}
@@ -1038,6 +1043,7 @@ struct RecordingMoonraker
 
     std::mutex                                       mutex;
     std::vector<std::pair<std::string, std::string>> requests;
+    std::string                                      objects_reply; // The answer to /printer/objects/query
     LocalHost                                        host;
 };
 
@@ -1047,7 +1053,8 @@ struct MoonrakerUpload
     std::vector<std::string> errors;
 };
 
-MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadAction action, const std::string &box_script)
+MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadAction action, const std::string &box_script,
+                          const std::string &map_script = {})
 {
     DynamicPrintConfig config;
     config.set_deserialize_strict({{"host_type", "moonraker"}, {"print_host", moonraker.host.address()}, {"printhost_apikey", ""},
@@ -1063,6 +1070,8 @@ MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadActi
     upload.post_action = action;
     if (!box_script.empty())
         upload.extended_info[QIDI_BOX_SCRIPT_KEY] = box_script;
+    if (!map_script.empty())
+        upload.extended_info[SNAPMAKER_EXTRUDER_MAP_KEY] = map_script;
     MoonrakerUpload result;
     result.ok = print_host->upload(
         upload, [](Http::Progress, bool &) {}, [&](wxString error) { result.errors.push_back(error.ToStdString()); },
@@ -1071,6 +1080,16 @@ MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadActi
 }
 
 const std::string box_script = "SAVE_VARIABLE VARIABLE=enable_box VALUE=1\nSAVE_VARIABLE VARIABLE=value_t3 VALUE=\"'slot2'\"";
+
+const std::string map_script = "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=3";
+
+// A U1's print_task_config whose extruder map runs T0 on head `head0`.
+std::string u1_heads(int head0)
+{
+    return std::string(R"({"result":{"status":{"print_task_config":{"filament_exist":[true,true,true,true],)"
+                       R"("filament_type":["PLA","PLA","PLA","PLA"],"extruder_map_table":[)") +
+           std::to_string(head0) + R"(,1,2,3]}}}})";
+}
 
 } // namespace
 
@@ -1119,4 +1138,53 @@ TEST_CASE("Box slots are only saved for a print that starts", "[PrintHost][Uploa
         CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
         CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\ntrue"));
     }
+}
+
+// Filament sync plan (2026-12-17): a U1 job's tools run on the heads the extruder map gives, so Upload and Print sets the
+// map, reads it back, and only then starts the print.
+TEST_CASE("A U1 upload sets its extruder map and reads it back before starting the print", "[PrintHost][Upload][Snapmaker]")
+{
+    RecordingMoonraker moonraker;
+    moonraker.objects_reply = u1_heads(3);
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, {}, map_script);
+
+    CHECK(upload.ok);
+    CHECK(upload.errors.empty());
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
+                                                        "/printer/objects/query?print_task_config", "/printer/print/start"});
+    CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
+    CHECK(nlohmann::json::parse(moonraker.body("/printer/gcode/script")).value("script", "") == map_script);
+}
+
+TEST_CASE("A U1 upload whose extruder map doesn't read back is not started", "[PrintHost][Upload][Snapmaker]")
+{
+    RecordingMoonraker moonraker;
+    moonraker.objects_reply = u1_heads(0);
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, {}, map_script);
+
+    CHECK_FALSE(upload.ok);
+    REQUIRE(upload.errors.size() == 1);
+    CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("didn't report the extruder map"));
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
+                                                        "/printer/objects/query?print_task_config"});
+}
+
+TEST_CASE("A U1 upload whose extruder map is refused is not started", "[PrintHost][Upload][Snapmaker]")
+{
+    RecordingMoonraker    moonraker(400);
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, {}, map_script);
+
+    CHECK_FALSE(upload.ok);
+    REQUIRE(upload.errors.size() == 1);
+    CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("extruder map could not be set"));
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script"});
+}
+
+TEST_CASE("A U1 extruder map is only set for a print that starts", "[PrintHost][Upload][Snapmaker]")
+{
+    RecordingMoonraker    moonraker;
+    const MoonrakerUpload upload = upload_to(moonraker, PrintHostPostUploadAction::None, {}, map_script);
+
+    CHECK(upload.ok);
+    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
 }
