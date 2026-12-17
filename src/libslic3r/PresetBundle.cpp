@@ -4878,17 +4878,46 @@ std::vector<size_t> PresetBundle::physical_filament_config_indices() const
 }
 
 
-// Orca: the AMS lookups below resolve a tray's filament_id to the FIRST compatible base
-// preset. When several presets match the same id for the selected printer the pick is
+// Tinman: several presets can carry a tray's filament_id: a system preset and the user presets made
+// from it, or a Codex base and the owner's TUNED and CANDIDATE presets tuned from it. The AMS lookups
+// below take one compatible with the selected printer first, then a TUNED preset, then a CANDIDATE
+// one; among equals the first, as before.
+static int ams_filament_preset_rank(const Preset &preset)
+{
+    int rank = preset.is_compatible ? 4 : 0;
+    if (boost::algorithm::istarts_with(preset.name, "TUNED"))
+        rank += 2;
+    else if (boost::algorithm::istarts_with(preset.name, "CANDIDATE"))
+        rank += 1;
+    return rank;
+}
+
+template<class Collection>
+static auto find_ams_filament_preset(Collection &filaments, const std::string &filament_id) -> decltype(filaments.begin())
+{
+    auto best      = filaments.end();
+    int  best_rank = -1;
+    for (auto it = filaments.begin(); it != filaments.end(); ++it) {
+        if (it->is_default || it->is_external || it->filament_id != filament_id)
+            continue;
+        if (const int rank = ams_filament_preset_rank(*it); rank > best_rank) {
+            best      = it;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+// Orca: when several presets match the same id for the selected printer the pick is
 // arbitrary (a profile bug - see the validator's check_duplicate_filament_subtypes), so
-// scan past a successful match and warn about the runners-up. Behavior is unchanged.
+// warn about the runners-up. Behavior is unchanged.
 static void warn_ambiguous_filament_id_match(const PresetCollection &filaments, PresetCollection::ConstIterator match, const std::string &filament_id)
 {
     if (match == filaments.end())
         return;
     std::string others;
-    for (auto it = std::next(match); it != filaments.end(); ++it)
-        if (it->is_compatible && filaments.get_preset_base(*it) == &*it && it->filament_id == filament_id)
+    for (auto it = filaments.begin(); it != filaments.end(); ++it)
+        if (it != match && it->is_compatible && filaments.get_preset_base(*it) == &*it && it->filament_id == filament_id)
             others += (others.empty() ? "\"" : ", \"") + it->name + "\"";
     if (!others.empty())
         BOOST_LOG_TRIVIAL(warning) << "Ambiguous AMS filament match: filament_id \"" << filament_id
@@ -4916,8 +4945,7 @@ void PresetBundle::get_ams_cobox_infos(AMSComboInfo& combox_info)
             combox_info.ams_names.push_back(ams_name);
             continue;
         }
-        auto iter = std::find_if(filaments.begin(), filaments.end(),
-                                 [&filament_id](auto &f) { return !f.is_default && !f.is_external && f.filament_id == filament_id; });
+        auto iter = find_ams_filament_preset(filaments, filament_id);
         warn_ambiguous_filament_id_match(filaments, iter, filament_id);
         if (iter == filaments.end()) {
             BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": filament_id %1% not found or system or compatible") % filament_id;
@@ -5046,11 +5074,11 @@ unsigned int PresetBundle::sync_ams_list(std::vector<std::pair<DynamicPrintConfi
         }
         bool has_type = false;
         auto filament_type = ams.opt_string("filament_type", 0u);
-        auto iter = std::find_if(filaments.begin(), filaments.end(), [&filament_id, &has_type, filament_type](auto &f) {
-            has_type |= f.config.opt_string("filament_type", 0u) == filament_type;
-            return !f.is_default && !f.is_external && f.filament_id == filament_id; });
+        auto iter = find_ams_filament_preset(filaments, filament_id);
         warn_ambiguous_filament_id_match(filaments, iter, filament_id);
         if (iter == filaments.end()) {
+            for (const Preset &f : filaments)
+                has_type |= f.config.opt_string("filament_type", 0u) == filament_type;
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": filament_id %1% not found or system or compatible") % filament_id;
             if (!filament_type.empty()) {
                 auto original_type = filament_type;

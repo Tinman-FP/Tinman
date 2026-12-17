@@ -48,6 +48,10 @@
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 
+#include "libslic3r/Config.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/miniz_extension.hpp"
 #include "slic3r/GUI/DeviceCore/DevStorage.h"
 #include "slic3r/Utils/IPrinterAgent.hpp"
@@ -1076,4 +1080,34 @@ TEST_CASE("A file that is not a 3MF is uploaded as it is, named after the job wh
     CHECK(upload.find("filename=\"" + file_name + "\"") != std::string::npos);
     CHECK(upload.find("; plain G-code") != std::string::npos);
     CHECK(std::distance(boost::filesystem::directory_iterator(dir.path()), boost::filesystem::directory_iterator()) == 1);
+}
+
+// The owner names tuned presets "TUNED - ..." and ones being tuned "CANDIDATE - ..." (Tinmans Tuning Guide). A Box slot
+// reporting a material syncs to the tuned one first, then the candidate, before a stock preset of that material.
+namespace {
+// Reaches the agents' shared tray resolver.
+struct TrayResolver : MoonrakerPrinterAgent
+{
+    using MoonrakerPrinterAgent::resolve_filament_id_for_tray;
+};
+} // namespace
+
+TEST_CASE("A tray syncs to the owner's tuned preset of its material before a stock one", "[MoonrakerPrinterAgent][Sync]")
+{
+    PresetBundle bundle;
+    auto add = [&bundle](const std::string& name, const std::string& type, const std::string& filament_id) {
+        DynamicPrintConfig config(bundle.filaments.default_preset().config);
+        config.option<ConfigOptionStrings>("filament_type", true)->values = {type};
+        bundle.filaments.load_preset(std::string(), name, config, /*select=*/false).filament_id = filament_id;
+    };
+    add("PET-CF Codex-Elegoo - Qidi X-Plus 4", "PET-CF", "CODX1");
+    add("PETG Codex-Generic - Qidi X-Plus 4", "PETG", "CODX2");
+    CHECK(TrayResolver::resolve_filament_id_for_tray(bundle.filaments, "PET-CF") == "CODX1");
+    add("CANDIDATE | Qidi Plus4 | 0.6mm | Elegoo PET-CF | r12", "PET-CF", "CODX3");
+    CHECK(TrayResolver::resolve_filament_id_for_tray(bundle.filaments, "PET-CF") == "CODX3");
+    add("TUNED - Elegoo PET-CF - Qidi Plus 4 - 0.6 HF", "PET-CF", "CODX4");
+    CHECK(TrayResolver::resolve_filament_id_for_tray(bundle.filaments, "PET-CF") == "CODX4");
+    // Another material's tuned preset doesn't count.
+    add("TUNED - 3D-Fuel PCTG - Qidi Plus 4", "PCTG", "CODX5");
+    CHECK(TrayResolver::resolve_filament_id_for_tray(bundle.filaments, "PETG") == "CODX2");
 }
