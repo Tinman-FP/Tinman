@@ -15,6 +15,7 @@ namespace Slic3r {
 class DynamicPrintConfig;
 class Http;
 struct QidiBoxState;
+struct SnapmakerHeadState;
 
 // Moonraker is the JSON / WebSocket gateway that ships in front of Klipper
 // (and on Klipper-API-compatible firmwares like the Prusa-Firmware-Buddy
@@ -56,6 +57,8 @@ public:
     const std::string& get_cafile() const { return m_cafile; }
     // Reads a QIDI Box: the printer's filament list, then the Box's saved variables and slot sensors.
     bool read_qidi_box(QidiBoxState& box, std::string& error) const;
+    // Reads a Snapmaker U1's print heads and its extruder map (print_task_config).
+    bool read_snapmaker_heads(SnapmakerHeadState& state, std::string& error) const;
 
 protected:
     std::string m_host;
@@ -68,6 +71,8 @@ protected:
     bool start_print(wxString &error_msg, const std::string &filename) const;
     // Runs Klipper commands, one per line, through /printer/gcode/script.
     bool run_gcode_script(wxString &error_msg, const std::string &script) const;
+    // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
+    bool get_text(const std::string &path, std::string &body, std::string &error) const;
 };
 
 }

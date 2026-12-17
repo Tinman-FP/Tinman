@@ -19,6 +19,7 @@
 #include "Http.hpp"
 #include "MoonrakerStorage.hpp"
 #include "QidiBox.hpp"
+#include "SnapmakerHeads.hpp"
 
 namespace pt = boost::property_tree;
 
@@ -251,36 +252,42 @@ bool Moonraker::run_gcode_script(wxString &error_msg, const std::string &script)
     return res;
 }
 
+bool Moonraker::get_text(const std::string &path, std::string &body, std::string &error) const
+{
+    bool ok   = false;
+    auto http = Http::get(make_url(path));
+    set_auth(http);
+    http.timeout_connect(5)
+        .timeout_max(10)
+        .on_complete([&](std::string reply, unsigned status) {
+            ok = status == 200;
+            if (ok)
+                body = std::move(reply);
+            else
+                error = "HTTP error: " + std::to_string(status);
+        })
+        .on_error([&](std::string, std::string err, unsigned status) {
+            error = status > 0 ? err + " (HTTP " + std::to_string(status) + ")" : err;
+        })
+#ifdef WIN32
+        .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
+#endif
+        .perform_sync();
+    return ok;
+}
+
+bool Moonraker::read_snapmaker_heads(SnapmakerHeadState &state, std::string &error) const
+{
+    std::string body;
+    return get_text(snapmaker_heads_query_path(), body, error) && parse_snapmaker_heads(body, state, error);
+}
+
 bool Moonraker::read_qidi_box(QidiBoxState &box, std::string &error) const
 {
-    // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
-    auto get = [this, &error](const std::string &path, std::string &body) {
-        bool ok = false;
-        auto http = Http::get(make_url(path));
-        set_auth(http);
-        http.timeout_connect(5)
-            .timeout_max(10)
-            .on_complete([&](std::string reply, unsigned status) {
-                ok = status == 200;
-                if (ok)
-                    body = std::move(reply);
-                else
-                    error = "HTTP error: " + std::to_string(status);
-            })
-            .on_error([&](std::string, std::string err, unsigned status) {
-                error = status > 0 ? err + " (HTTP " + std::to_string(status) + ")" : err;
-            })
-#ifdef WIN32
-            .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
-#endif
-            .perform_sync();
-        return ok;
-    };
-
     // Without the filament list, slots named by number show as PLA, as in the Device tab's sync.
     std::string list_body;
     QidiFilamentList list;
-    if (get("server/files/config/officiall_filas_list.cfg", list_body))
+    if (get_text("server/files/config/officiall_filas_list.cfg", list_body, error))
         list = parse_qidi_filament_list(list_body);
     else {
         BOOST_LOG_TRIVIAL(warning) << boost::format("%1%: Could not read the QIDI filament list: %2%") % get_name() % error;
@@ -288,7 +295,7 @@ bool Moonraker::read_qidi_box(QidiBoxState &box, std::string &error) const
     }
 
     std::string status_body;
-    if (!get(qidi_box_query_path(), status_body))
+    if (!get_text(qidi_box_query_path(), status_body, error))
         return false;
     return parse_qidi_box_status(status_body, list, box, error);
 }
@@ -328,6 +335,9 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     // Tinman: a QIDI job's Box slots are saved on the printer just before it starts (QidiPrintHostSendDialog), so the
     // upload must not start it: Moonraker would start it before the slots are saved.
     const std::string box_script = want_start ? upload_data.extended(QIDI_BOX_SCRIPT_KEY) : std::string();
+    // Tinman: likewise a Snapmaker U1 job's extruder map (SnapmakerPrintHostSendDialog), which is read back before the
+    // print starts.
+    const std::string map_script = want_start ? upload_data.extended(SNAPMAKER_EXTRUDER_MAP_KEY) : std::string();
 
     std::string url = make_url("server/files/upload");
     bool result = true;
@@ -353,7 +363,7 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     http.form_add("root", root);
     if (!plateindex.empty())
         http.form_add("plateindex", plateindex);
-    http.form_add("print", want_start && box_script.empty() ? "true" : "false");
+    http.form_add("print", want_start && box_script.empty() && map_script.empty() ? "true" : "false");
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
         .monitor_upload(name, UploadStallTimeout, UploadReplyTimeout)
         .on_complete([&](std::string body, unsigned status) {
@@ -417,6 +427,26 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         if (!run_gcode_script(script_msg, box_script)) {
             error_fn(GUI::format_wxstr(_L("The file was uploaded, but the QIDI Box slots could not be set, so the print was "
                                           "not started: %s"), script_msg));
+            return false;
+        }
+    }
+
+    if (!map_script.empty()) {
+        wxString script_msg;
+        if (!run_gcode_script(script_msg, map_script)) {
+            // TRN Snapmaker U1 upload. The extruder map says which print head prints each of the job's filaments.
+            error_fn(GUI::format_wxstr(_L("The file was uploaded, but the U1's extruder map could not be set, so the print was "
+                                          "not started: %s"), script_msg));
+            return false;
+        }
+        SnapmakerHeadState heads;
+        std::string        read_error;
+        if (!read_snapmaker_heads(heads, read_error) ||
+            !snapmaker_extruder_map_matches(heads.extruder_map, parse_snapmaker_extruder_map_script(map_script))) {
+            BOOST_LOG_TRIVIAL(error) << boost::format("%1%: The U1's extruder map didn't read back as set: %2%") % name % read_error;
+            // TRN Snapmaker U1 upload
+            error_fn(_L("The file was uploaded, but the U1 didn't report the extruder map it was given, so the print was not "
+                        "started."));
             return false;
         }
     }

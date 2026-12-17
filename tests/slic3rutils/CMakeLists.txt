@@ -52,6 +52,7 @@ add_executable(${_TEST_NAME}_tests
     test_plugin_printer_agent.cpp
     test_post_processor.cpp
     test_printhost.cpp
+    test_snapmaker_heads.cpp
     test_printer_webview_auth.cpp
     test_printer_webview_camera.cpp
     test_fibreseek_send.cpp

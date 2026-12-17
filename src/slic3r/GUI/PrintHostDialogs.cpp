@@ -87,6 +87,7 @@
 #include "../Utils/CrealityPrint.hpp"
 #include "../Utils/Http.hpp"
 #include "../Utils/Moonraker.hpp"
+#include "../Utils/SnapmakerHeads.hpp"
 #include "../Utils/QidiBox.hpp"
 #include "BitmapComboBox.hpp"
 #include "libslic3r_version.h"
@@ -2802,6 +2803,300 @@ std::map<std::string, std::string> QidiPrintHostSendDialog::extendedInfo() const
     if (script.empty())
         return {};
     return {{QIDI_BOX_SCRIPT_KEY, script}};
+}
+
+SnapmakerPrintHostSendDialog::SnapmakerPrintHostSendDialog(const boost::filesystem::path& path,
+                                                           PrintHostPostUploadActions     post_actions,
+                                                           const wxArrayString&           groups,
+                                                           const wxArrayString&           storage_paths,
+                                                           const wxArrayString&           storage_names,
+                                                           bool                           switch_to_device_tab,
+                                                           PrintHost*                     printhost,
+                                                           std::vector<int>               used_filaments)
+    : PrintHostSendDialog(path, post_actions, groups, storage_paths, storage_names, switch_to_device_tab)
+    , m_printhost(printhost)
+    , m_used_filaments(std::move(used_filaments))
+{}
+
+SnapmakerPrintHostSendDialog::~SnapmakerPrintHostSendDialog()
+{
+    m_alive->store(false, std::memory_order_release);
+}
+
+void SnapmakerPrintHostSendDialog::init()
+{
+    PrintHostSendDialog::init();
+
+    m_head_choices.clear();
+    m_row_tools.clear();
+    m_row_types.clear();
+    m_head_combos.clear();
+    m_mapping_shown = false;
+
+    // Upload and Print stays off until the read ends, so a job isn't started before its heads are known.
+    if (Button* btn_print = get_button(wxID_YES))
+        btn_print->Enable(false);
+    // TRN Snapmaker U1 send dialog. The U1 has four print heads, each with its own filament.
+    m_status_label = new wxStaticText(this, wxID_ANY, _L("Reading the U1's print heads..."));
+    m_status_label->SetFont(::Label::Body_13);
+    m_status_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+    content_sizer->Add(m_status_label);
+
+    const auto* moonraker = dynamic_cast<const Moonraker*>(m_printhost);
+    if (moonraker == nullptr) {
+        show_heads({false, "Not a Moonraker host"});
+    } else {
+        // Reads off the UI thread, since a printer that is off never answers. The read gets its own host, since the
+        // upload job uses m_printhost once the dialog closes.
+        try {
+            std::thread([this, alive = m_alive, host = *moonraker]() {
+                ReadResult result;
+                try {
+                    std::lock_guard<std::mutex> lock(printer_read_mutex(host.get_host()));
+                    if (!alive->load(std::memory_order_acquire))
+                        return;
+                    result.ok = host.read_snapmaker_heads(result.heads, result.error);
+                } catch (const std::exception& e) {
+                    result.ok    = false;
+                    result.error = e.what();
+                } catch (...) {
+                    result.ok    = false;
+                    result.error = "Unknown error";
+                }
+                if (wxTheApp == nullptr || wxGetApp().is_closing())
+                    return;
+                wxGetApp().CallAfter([this, alive, result = std::move(result)]() {
+                    if (!wxGetApp().is_closing() && alive->load(std::memory_order_acquire))
+                        show_heads(result);
+                });
+            }).detach();
+        } catch (const std::system_error& e) {
+            show_heads({false, e.what()});
+        }
+    }
+    GetSizer()->SetSizeHints(this);
+    Layout();
+}
+
+void SnapmakerPrintHostSendDialog::show_heads(const ReadResult& result)
+{
+    if (m_status_label) {
+        m_status_label->Destroy();
+        m_status_label = nullptr;
+    }
+    m_heads = result.heads;
+    if (!result.ok) {
+        BOOST_LOG_TRIVIAL(warning) << "Snapmaker send dialog: Could not read the print heads: " << result.error;
+        // Without the heads, the upload sets no map and the printer runs each tool on the head it has mapped, as before.
+        // TRN Snapmaker U1 send dialog, when the printer doesn't answer
+        set_notice(_L("Could not read the U1's print heads, so each filament prints on the head the printer has mapped to it, "
+                      "normally the head of its own number."));
+        if (Button* btn_print = get_button(wxID_YES))
+            btn_print->Enable(true);
+        return;
+    }
+
+    const DynamicPrintConfig config = wxGetApp().preset_bundle->full_config();
+    const auto*              colors = config.option<ConfigOptionStrings>("filament_colour");
+    const auto*              types  = config.option<ConfigOptionStrings>("filament_type");
+    const int                count  = colors ? int(colors->values.size()) : 0;
+    // A U1 job loads each filament as the tool of its own number.
+    std::vector<int> tools = m_used_filaments;
+    if (tools.empty())
+        for (int f = 0; f < count; ++f)
+            tools.push_back(f);
+
+    std::vector<SnapmakerToolFilament> needs;
+    for (const int tool : tools) {
+        const std::string type  = types && tool < int(types->values.size()) ? types->values[tool] : "";
+        const std::string color = tool < count ? colors->values[tool] : "";
+        needs.push_back({tool, type, color});
+    }
+    const std::vector<int> defaults = default_snapmaker_heads(m_heads, needs);
+
+    auto* frame       = new wxStaticBox(this, wxID_ANY, _L("Print heads"));
+    auto* group_sizer = new wxStaticBoxSizer(frame, wxVERTICAL);
+    content_sizer->Add(group_sizer, 0, wxEXPAND);
+    // TRN Snapmaker U1 send dialog, above the list of filaments and the print head each prints on
+    auto* label = new wxStaticText(this, wxID_ANY, _L("Filament Mapping:"));
+    label->SetFont(::Label::Body_13);
+    label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+    group_sizer->Add(label);
+    group_sizer->AddSpacer(4);
+
+    // Only loaded heads are offered: a head without filament can't print one.
+    for (const SnapmakerHead& head : m_heads.heads)
+        if (head.loaded)
+            m_head_choices.push_back(head.index);
+
+    const int icon_size = FromDIP(16);
+    for (size_t row = 0; row < needs.size(); ++row) {
+        auto* row_sizer = new wxBoxSizer(wxHORIZONTAL);
+
+        auto* color_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(icon_size, icon_size));
+        color_panel->SetBackgroundColour(wxColour(needs[row].color.empty() ? "#FFFFFF" : needs[row].color));
+        color_panel->SetMinSize(wxSize(icon_size, icon_size));
+        row_sizer->Add(color_panel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+
+        auto* type_label = new wxStaticText(this, wxID_ANY,
+                                            wxString::Format("%d (%s)", needs[row].tool + 1, wxString::FromUTF8(needs[row].type)));
+        type_label->SetFont(::Label::Body_13);
+        type_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+        type_label->SetMinSize(wxSize(FromDIP(80), -1));
+        row_sizer->Add(type_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+
+        auto* arrow_label = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("\xe2\x86\x92"));
+        arrow_label->SetFont(::Label::Body_13);
+        row_sizer->Add(arrow_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+
+        auto* combo = new BitmapComboBox(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
+        for (const int index : m_head_choices) {
+            const SnapmakerHead& head = m_heads.heads[index];
+            wxBitmap*            bmp  = get_extruder_color_icon(head.color.empty() ? "#FFFFFF" : head.color, "", icon_size, icon_size);
+            // TRN Snapmaker U1 send dialog: a print head, numbered from 1 as on the printer's screen, and its material
+            combo->Append(wxString::Format(_L("Head %d - %s"), index + 1,
+                                           head.type.empty() ? _L("unknown material") : wxString::FromUTF8(head.type)),
+                          bmp ? *bmp : wxNullBitmap);
+        }
+        const auto item = std::find(m_head_choices.begin(), m_head_choices.end(), defaults[row]);
+        if (item != m_head_choices.end())
+            combo->SetSelection(int(item - m_head_choices.begin()));
+        // A focused read-only combo picks the item whose name starts with a typed letter, so a file name typed while
+        // the list held the focus could remap a filament unseen. The mouse and the arrow keys still choose a head.
+        combo->Bind(wxEVT_CHAR, [](wxKeyEvent& e) {
+            if (e.GetUnicodeKey() == WXK_NONE || e.GetUnicodeKey() < WXK_SPACE)
+                e.Skip();
+        });
+        combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            update_state();
+            e.Skip();
+        });
+        row_sizer->Add(combo, 0, wxALIGN_CENTER_VERTICAL);
+
+        group_sizer->Add(row_sizer);
+        group_sizer->AddSpacer(4);
+        m_row_tools.push_back(needs[row].tool);
+        m_row_types.push_back(needs[row].type);
+        m_head_combos.push_back(combo);
+    }
+    m_mapping_shown = true;
+    update_state();
+}
+
+std::vector<std::pair<int, int>> SnapmakerPrintHostSendDialog::tool_heads() const
+{
+    std::vector<std::pair<int, int>> result;
+    for (size_t row = 0; row < m_head_combos.size(); ++row) {
+        const int selection = m_head_combos[row]->GetSelection();
+        result.emplace_back(m_row_tools[row],
+                            selection >= 0 && selection < int(m_head_choices.size()) ? m_head_choices[selection] : -1);
+    }
+    return result;
+}
+
+void SnapmakerPrintHostSendDialog::update_state()
+{
+    bool     can_print = true;
+    wxString notice;
+    if (m_head_choices.empty()) {
+        can_print = false;
+        // TRN Snapmaker U1 send dialog
+        notice = _L("The U1 reports no loaded print head. Load the filaments and set them on the printer's screen.");
+    }
+    const std::vector<std::pair<int, int>> pairs = tool_heads();
+    for (size_t row = 0; row < pairs.size() && !m_head_choices.empty(); ++row) {
+        const int          filament = pairs[row].first + 1;
+        const int          head     = pairs[row].second;
+        const std::string& type     = m_row_types[row];
+        const wxString     line     = notice.empty() ? wxString() : wxString("\n");
+        if (head < 0) {
+            can_print = false;
+            notice += line + (type.empty() ?
+                // TRN Snapmaker U1 send dialog: a filament's number
+                wxString::Format(_L("Pick a print head for filament %d."), filament) :
+                // TRN Snapmaker U1 send dialog: a filament's number and its material, such as PETG
+                wxString::Format(_L("No loaded print head holds filament %d's %s. Load it and set it on the printer's screen, "
+                                    "or pick a head."), filament, wxString::FromUTF8(type)));
+            continue;
+        }
+        const std::string& held = m_heads.heads[head].type;
+        if (!type.empty() && !held.empty() && MaterialType::family(held) != MaterialType::family(type))
+            // TRN Snapmaker U1 send dialog: a print head, the material in it, and the filament's material
+            notice += line + wxString::Format(_L("Head %d holds %s, not %s."), head + 1, wxString::FromUTF8(held),
+                                              wxString::FromUTF8(type));
+        for (size_t other = 0; other < row; ++other)
+            if (pairs[other].second == head) {
+                // TRN Snapmaker U1 send dialog: two filaments' numbers and the print head both print from
+                notice += line + wxString::Format(_L("Filaments %d and %d both print from head %d."), pairs[other].first + 1,
+                                                  filament, head + 1);
+                break;
+            }
+    }
+    if (Button* btn_print = get_button(wxID_YES))
+        btn_print->Enable(can_print);
+    set_notice(notice);
+}
+
+void SnapmakerPrintHostSendDialog::set_notice(const wxString& text)
+{
+    if (text.empty()) {
+        if (m_notice) {
+            m_notice->Destroy();
+            m_notice = nullptr;
+        }
+    } else if (m_notice) {
+        m_notice->SetLabel(text);
+    } else {
+        m_notice = new wxStaticText(this, wxID_ANY, text);
+        m_notice->SetFont(::Label::Body_13);
+        m_notice->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+        content_sizer->Add(m_notice);
+    }
+    fit_content();
+}
+
+void SnapmakerPrintHostSendDialog::on_dpi_changed(const wxRect& suggested_rect)
+{
+    PrintHostSendDialog::on_dpi_changed(suggested_rect);
+    fit_content();
+}
+
+// Wraps the notice to the width of the rest of the content, so the text does not widen the dialog.
+void SnapmakerPrintHostSendDialog::fit_content()
+{
+    for (wxStaticText* text : {m_status_label, m_notice})
+        if (text)
+            text->Hide();
+    GetSizer()->SetSizeHints(this);
+    const int width = content_sizer->GetSize().GetWidth();
+    for (wxStaticText* text : {m_status_label, m_notice})
+        if (text) {
+            text->Show();
+            text->Wrap(-1);
+            text->Wrap(width);
+        }
+    GetSizer()->SetSizeHints(this);
+    Layout();
+    Refresh();
+
+    // Keeps the buttons on the display, since the dialog grows after MsgDialog::finalize centers it.
+    const wxRect area = wxDisplay(this).GetClientArea();
+    const wxRect rect = GetScreenRect();
+    if (rect.GetBottom() > area.GetBottom())
+        Move(rect.x, std::max(area.y, area.GetBottom() - rect.height));
+}
+
+std::map<std::string, std::string> SnapmakerPrintHostSendDialog::extendedInfo() const
+{
+    if (!m_mapping_shown)
+        return {};
+    const std::vector<std::pair<int, int>> pairs = tool_heads();
+    // Nothing to set when a head is missing (Upload and Print is off), or when the printer already runs each tool on
+    // its head, which keeps a job sliced for the loaded heads exactly as it printed before the map was set.
+    if (std::any_of(pairs.begin(), pairs.end(), [](const std::pair<int, int>& p) { return p.second < 0; }) ||
+        snapmaker_extruder_map_matches(m_heads.extruder_map, pairs))
+        return {};
+    return {{SNAPMAKER_EXTRUDER_MAP_KEY, build_snapmaker_extruder_map_script(pairs)}};
 }
 
 }}
