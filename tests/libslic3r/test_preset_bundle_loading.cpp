@@ -6569,6 +6569,57 @@ TEST_CASE("Syncing the AMS keeps a slot's user preset for the tray's filament", 
     }
 }
 
+// A Codex base and the owner's TUNED and CANDIDATE presets tuned from it share its filament_id. A tray of that filament
+// syncs to one compatible with the printer first, then the TUNED one, then the CANDIDATE one; a slot already holding a
+// compatible one keeps it.
+TEST_CASE("Syncing the AMS prefers the owner's tuned preset among those sharing the tray's id", "[Preset][Bundle][AMS]")
+{
+    PresetBundle bundle;
+    auto add_filament = [&](const std::string &name, bool compatible) {
+        Preset &preset       = add_inmemory_preset(bundle.filaments, name);
+        preset.filament_id   = "CODX1";
+        preset.is_compatible = compatible;
+    };
+    add_filament("A PCTG for another printer", false); // First by name
+    add_filament("CANDIDATE - PCTG - r02", true);
+    add_filament("PCTG Codex-Generic", true);
+    Preset &pla       = add_inmemory_preset(bundle.filaments, "System PLA");
+    pla.filament_id   = "GFA00";
+    pla.is_system     = true;
+    bundle.set_num_filaments(1u, std::string("#111111"));
+
+    DynamicPrintConfig tray;
+    tray.set_key_value("filament_id", new ConfigOptionStrings{"CODX1"});
+    tray.set_key_value("filament_colour", new ConfigOptionStrings{"#FF0000"});
+    tray.set_key_value("filament_colour_type", new ConfigOptionStrings{"1"});
+    tray.set_key_value("filament_multi_colour", new ConfigOptionStrings{});
+    tray.set_key_value("ams_id", new ConfigOptionStrings{"0"});
+    tray.set_key_value("slot_id", new ConfigOptionStrings{"0"});
+    tray.set_key_value("filament_type", new ConfigOptionStrings{"PCTG"});
+    bundle.filament_ams_list.emplace(0, tray);
+    std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
+    std::map<int, AMSMapInfo> maps;
+    MergeFilamentInfo merge_info;
+
+    SECTION("a compatible candidate before the base") {
+        bundle.filament_presets = {"System PLA"};
+        REQUIRE(bundle.sync_ams_list(unknowns, false, maps, true, merge_info) == 1);
+        CHECK(bundle.filament_presets == std::vector<std::string>{"CANDIDATE - PCTG - r02"});
+    }
+    SECTION("the tuned one before the candidate") {
+        add_filament("TUNED - PCTG - MVS 32", true);
+        bundle.filament_presets = {"System PLA"};
+        REQUIRE(bundle.sync_ams_list(unknowns, false, maps, true, merge_info) == 1);
+        CHECK(bundle.filament_presets == std::vector<std::string>{"TUNED - PCTG - MVS 32"});
+    }
+    SECTION("a slot holding one of them keeps it") {
+        add_filament("TUNED - PCTG - MVS 32", true);
+        bundle.filament_presets = {"PCTG Codex-Generic"};
+        REQUIRE(bundle.sync_ams_list(unknowns, false, maps, true, merge_info) == 1);
+        CHECK(bundle.filament_presets == std::vector<std::string>{"PCTG Codex-Generic"});
+    }
+}
+
 TEST_CASE("Loading incomplete mixed metadata normalizes slots before adding a filament", "[Preset][Bundle][FilamentMixer]")
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();

@@ -1026,6 +1026,12 @@ std::string MoonrakerPrinterAgent::resolve_filament_id_for_tray(const PresetColl
         if (preset_vendor == "CODEX" || preset_name.find("CODEX") != std::string::npos || p.filament_id.rfind("CODX", 0) == 0) {
             score += 700;
         }
+        // Tinman: the owner's tuned presets, then the ones being tuned, before stock ones of the same material.
+        if (boost::algorithm::starts_with(preset_name, "TUNED")) {
+            score += 900;
+        } else if (boost::algorithm::starts_with(preset_name, "CANDIDATE")) {
+            score += 600;
+        }
         if (preset_name.find(target_type) != std::string::npos) {
             score += 100;
         }
