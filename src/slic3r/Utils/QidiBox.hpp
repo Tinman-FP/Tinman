@@ -14,6 +14,10 @@ inline constexpr char QIDI_BOX_SCRIPT_KEY[] = "qidi_box_script";
 // The QIDI Box, read through Moonraker. A job names tools, not slots: PRINT_START's EXTRUDER=<n> and each
 // T<n> load the slot the printer's saved variable value_t<n> names ('slot2' is Box 1, position C). QIDI
 // Studio writes those variables before each print; Upload and Print does the same for Qidi printers.
+//
+// The owner's Plus 4 can also pick the slot itself (2026-12-17): a PRINT_START with MATERIAL=<type> loads, as tool 0,
+// a loaded slot whose filament on the printer's screen is of that type, from its _CODEX_BOX_MATERIALS macro's table.
+// Tinman then shows that slot and leaves value_t0 to the printer, so the two never disagree.
 
 // QIDI's filament list (config/officiall_filas_list.cfg on the printer). The Box's saved variables name
 // materials and colours by their number in it.
@@ -35,6 +39,8 @@ struct QidiBoxSlot
     std::string name;                    // The material's name: the list's filament name, the firmware's type, or "PLA"
     std::string type;                    // The material type to match filaments against: the list's type, else the name
     std::string color;                   // As reported: "#RRGGBB", "RRGGBB" or "RRGGBBAA"
+    int         saved_state     = 0;     // The saved slot<index>: 0 when empty
+    std::string printer_type;            // The type the printer's material table gives the slot; empty if none
 };
 
 struct QidiBoxState
@@ -44,9 +50,12 @@ struct QidiBoxState
     bool                     enable_box = true; // False only when the printer has enable_box = 0
     std::vector<QidiBoxSlot> slots;             // Four per Box
     std::map<int, int>       tool_slots;        // value_t<tool> -> slot, for each tool naming a slot of these Boxes
+    int                      last_load_slot   = -1;    // The slot the printer loaded last, or -1
+    bool                     matches_material = false; // The printer picks tool 0's slot from PRINT_START's MATERIAL=
 };
 
-// The Moonraker objects query that reads the Box: its saved variables, its controller and each slot's runout sensor.
+// The Moonraker objects query that reads the Box: its saved variables, its controller, each slot's runout sensor and
+// the printer's material table, if it has one (Klipper leaves out the objects a printer doesn't have).
 std::string qidi_box_query_path();
 // Reads a reply to qidi_box_query_path(). False with `error` set when the reply isn't one.
 bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& list, QidiBoxState& state, std::string& error);
@@ -60,11 +69,24 @@ std::string qidi_canonical_type(const std::string& type);
 // The material family a type belongs to, keeping reinforced variants apart: "PAKV" -> "PA", "PA12-CF" -> "PA-CF".
 std::string qidi_material_family(const std::string& type);
 
-// The tools a job loads, in order and once each: the EXTRUDER= of its first PRINT_START, then each T<n> command.
-// Comments don't count, so the config block's copy of the start G-code is skipped.
-std::vector<int> read_qidi_gcode_tools(std::istream& gcode);
+// The slot a printer that matches by material loads for MATERIAL=`material`, as its PRINT_START picks it: of the first
+// Box's loaded slots whose type in its table is `material` (case aside), the one it loaded last, else the first.
+// -1 when none is, and the printer refuses the print.
+int qidi_printer_material_slot(const QidiBoxState& box, const std::string& material);
+
+// What a job's G-code asks of the Box. Comments don't count, so the config block's copy of the start G-code is skipped.
+struct QidiGcodeStart
+{
+    std::vector<int> tools;           // The tools it loads, in order and once each: the first PRINT_START's EXTRUDER=,
+                                      // then each T<n> command
+    std::string      material;        // The first PRINT_START's MATERIAL=, empty without one
+    int              first_tool = -1; // Its first T<n> command, or -1
+};
+QidiGcodeStart read_qidi_gcode_start(std::istream& gcode);
 // The same, read from the G-code file at `path`; empty when the file can't be read.
-std::vector<int> read_qidi_gcode_tools_file(const std::string& path);
+QidiGcodeStart read_qidi_gcode_start_file(const std::string& path);
+// The tools of read_qidi_gcode_start().
+std::vector<int> read_qidi_gcode_tools(std::istream& gcode);
 
 // A tool a job loads, and the material of the filament it carries (empty when not known).
 struct QidiToolFilament

@@ -298,11 +298,11 @@ private:
         bool             ok = false;
         std::string      error;
         QidiBoxState     box;
-        std::vector<int> tools; // The tools the sliced G-code loads
+        QidiGcodeStart   start; // What the sliced G-code asks of the Box
     };
 
     void show_box(const ReadResult& result);
-    void add_box_rows(const std::vector<int>& tools);
+    void add_box_rows(const std::vector<int>& tools, int first_tool);
     bool external_selected() const;
     void update_state();
     void set_notice(const wxString& text);
@@ -315,6 +315,8 @@ private:
     std::vector<int>             m_row_tools;      // The tool of each row
     std::vector<std::string>     m_row_types;      // The material of each row's filament; empty if not known
     std::vector<BitmapComboBox*> m_slot_combos;    // One per row: an item per Box slot, then the external spool
+    std::vector<bool>            m_row_fixed;      // Rows shown only: the printer picks or keeps their slots
+    std::string                  m_printer_material; // The job's MATERIAL= when the printer picks tool 0's slot from it
     bool                         m_mapping_shown{false};
     wxStaticText*                m_status_label{nullptr};
     wxStaticText*                m_notice{nullptr};

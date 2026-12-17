@@ -103,7 +103,8 @@ QidiFilamentList parse_qidi_filament_list(const std::string& content)
 
 std::string qidi_box_query_path()
 {
-    std::string path = "printer/objects/query?save_variables=variables&multi_color_controller=box";
+    std::string path = "printer/objects/query?save_variables=variables&multi_color_controller=box"
+                       "&gcode_macro%20_CODEX_BOX_MATERIALS=types";
     for (int i = 0; i < max_slots; ++i)
         path += "&box_stepper%20slot" + std::to_string(i) + "=runout_button";
     return path;
@@ -126,6 +127,14 @@ bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& lis
         const auto& status    = json["result"]["status"];
         const auto& variables = json[variables_ptr];
 
+        // The owner's material-match macro (2026-12-17): {"<filament_slot number>": "<type>"}.
+        const nlohmann::json::json_pointer types_ptr("/gcode_macro _CODEX_BOX_MATERIALS/types");
+        const nlohmann::json*              printer_types = nullptr;
+        if (status.contains(types_ptr) && status[types_ptr].is_object())
+            printer_types = &status[types_ptr];
+        state.matches_material = printer_types != nullptr;
+        state.last_load_slot   = parse_slot_name(variables.value("last_load_slot", nlohmann::json()));
+
         state.reported   = variables.contains("box_count");
         state.box_count  = std::max(0, variables.value("box_count", 1));
         state.enable_box = !(variables.contains("enable_box") && variables.value("enable_box", 0) == 0);
@@ -143,6 +152,14 @@ bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& lis
             const int  color_number   = color_value.is_number() ? color_value.get<int>() : 0;
             slot.filament_number      = filament_value.is_number() ? filament_value.get<int>() : 0;
             slot.vendor               = variables.value("vendor_slot" + n, 0);
+            slot.saved_state          = variables.value("slot" + n, 0);
+            if (printer_types != nullptr && variables.contains("filament_slot" + n)) {
+                // The macro looks the slot's filament up by its saved value as text, so a firmware-written name finds nothing.
+                const std::string key = filament_value.is_number() ? std::to_string(filament_value.get<int>()) :
+                                        filament_value.is_string() ? filament_value.get<std::string>() : std::string();
+                if (const auto it = printer_types->find(key); it != printer_types->end() && it->is_string())
+                    slot.printer_type = it->get<std::string>();
+            }
 
             if (color_value.is_array() && !color_value.empty() && color_value[0].is_string())
                 slot.color = color_value[0].get<std::string>();
@@ -158,7 +175,7 @@ bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& lis
                 const auto  button = sensor.is_object() ? sensor.value("runout_button", nlohmann::json()) : nlohmann::json();
                 slot.has_filament  = button.is_number() && button.get<int>() == 0;
             } else {
-                slot.has_filament = variables.value("slot" + n, 0) != 0;
+                slot.has_filament = slot.saved_state != 0;
             }
 
             if (slot.has_filament) {
@@ -249,9 +266,25 @@ std::string qidi_material_family(const std::string& type)
     return upper;
 }
 
-std::vector<int> read_qidi_gcode_tools(std::istream& gcode)
+int qidi_printer_material_slot(const QidiBoxState& box, const std::string& material)
 {
-    std::vector<int> tools;
+    // The printer's PRINT_START looks at the first Box only, and at each slot's saved state, not its sensor.
+    const std::string wanted = boost::to_upper_copy(material);
+    int               pick   = -1;
+    for (int i = 0; i < std::min(4, int(box.slots.size())); ++i) {
+        const QidiBoxSlot& slot = box.slots[i];
+        if (wanted.empty() || slot.saved_state <= 0 || boost::to_upper_copy(slot.printer_type) != wanted)
+            continue;
+        if (pick < 0 || i == box.last_load_slot)
+            pick = i;
+    }
+    return pick;
+}
+
+QidiGcodeStart read_qidi_gcode_start(std::istream& gcode)
+{
+    QidiGcodeStart    start;
+    std::vector<int>& tools = start.tools;
     auto add = [&tools](int tool) {
         if (tool >= 0 && tool < max_slots && std::find(tools.begin(), tools.end(), tool) == tools.end())
             tools.push_back(tool);
@@ -267,7 +300,10 @@ std::vector<int> read_qidi_gcode_tools(std::istream& gcode)
         const auto        begin = std::find_if_not(line.begin(), line.end(), is_space);
         const std::string command(begin, std::find_if(begin, line.end(), is_space));
         if (command.size() > 1 && (command[0] == 'T' || command[0] == 't') && is_digits(command.substr(1))) {
-            add(parse_int(command.substr(1), -1));
+            const int tool = parse_int(command.substr(1), -1);
+            if (start.first_tool < 0 && tool >= 0 && tool < max_slots)
+                start.first_tool = tool;
+            add(tool);
             continue;
         }
         if (seen_start || !boost::algorithm::iequals(command, "PRINT_START"))
@@ -281,15 +317,23 @@ std::vector<int> read_qidi_gcode_tools(std::istream& gcode)
             it = end;
             if (boost::algorithm::istarts_with(word, "EXTRUDER=") && is_digits(word.substr(9)))
                 add(parse_int(word.substr(9), -1));
+            else if (boost::algorithm::istarts_with(word, "MATERIAL=") && word.size() > 9 && word.find('[') == std::string::npos &&
+                     word.find('{') == std::string::npos)
+                start.material = word.substr(9);
         }
     }
-    return tools;
+    return start;
 }
 
-std::vector<int> read_qidi_gcode_tools_file(const std::string& path)
+QidiGcodeStart read_qidi_gcode_start_file(const std::string& path)
 {
     boost::nowide::ifstream gcode(path);
-    return gcode ? read_qidi_gcode_tools(gcode) : std::vector<int>();
+    return gcode ? read_qidi_gcode_start(gcode) : QidiGcodeStart();
+}
+
+std::vector<int> read_qidi_gcode_tools(std::istream& gcode)
+{
+    return read_qidi_gcode_start(gcode).tools;
 }
 
 std::vector<int> default_qidi_tool_slots(const QidiBoxState& box, const std::vector<QidiToolFilament>& tools)
