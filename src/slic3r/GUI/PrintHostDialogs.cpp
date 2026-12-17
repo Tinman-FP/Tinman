@@ -85,6 +85,8 @@
 #include "../Utils/CrealityCfs.hpp"
 #include "../Utils/CrealityPrint.hpp"
 #include "../Utils/Http.hpp"
+#include "../Utils/Moonraker.hpp"
+#include "../Utils/QidiBox.hpp"
 #include "BitmapComboBox.hpp"
 #include "libslic3r_version.h"
 #include "wxExtensions.hpp"
@@ -2000,7 +2002,7 @@ CrealityPrintHostSendDialog::~CrealityPrintHostSendDialog()
 
 // Serializes reads per printer, so a reopened dialog waits for an earlier read of the same printer.
 // Never freed, since a detached read may still hold a lock while static destructors run at exit.
-static std::mutex& creality_read_mutex(const std::string& print_host)
+static std::mutex& printer_read_mutex(const std::string& print_host)
 {
     static auto* guard   = new std::mutex;
     static auto* mutexes = new std::map<std::string, std::mutex>;
@@ -2032,7 +2034,7 @@ void CrealityPrintHostSendDialog::init()
         std::thread([this, alive = m_alive, host = *static_cast<CrealityPrint*>(m_printhost)]() {
             CrealityPrinterInfo info;
             try {
-                std::lock_guard<std::mutex> lock(creality_read_mutex(host.get_host()));
+                std::lock_guard<std::mutex> lock(printer_read_mutex(host.get_host()));
                 if (!alive->load(std::memory_order_acquire))
                     return;
                 info = host.read_printer_info();
@@ -2359,6 +2361,383 @@ std::map<std::string, std::string> CrealityPrintHostSendDialog::extendedInfo() c
     }
 
     return info;
+}
+
+QidiPrintHostSendDialog::QidiPrintHostSendDialog(const boost::filesystem::path& path,
+                                                 PrintHostPostUploadActions     post_actions,
+                                                 const wxArrayString&           groups,
+                                                 const wxArrayString&           storage_paths,
+                                                 const wxArrayString&           storage_names,
+                                                 bool                           switch_to_device_tab,
+                                                 PrintHost*                     printhost,
+                                                 std::vector<int>               used_filaments,
+                                                 std::string                    gcode_path)
+    : PrintHostSendDialog(path, post_actions, groups, storage_paths, storage_names, switch_to_device_tab)
+    , m_printhost(printhost)
+    , m_used_filaments(std::move(used_filaments))
+    , m_gcode_path(std::move(gcode_path))
+{}
+
+QidiPrintHostSendDialog::~QidiPrintHostSendDialog()
+{
+    m_alive->store(false, std::memory_order_release);
+}
+
+void QidiPrintHostSendDialog::init()
+{
+    PrintHostSendDialog::init();
+
+    m_row_tools.clear();
+    m_row_types.clear();
+    m_slot_combos.clear();
+    m_row_fixed.clear();
+    m_printer_material.clear();
+    m_mapping_shown = false;
+
+    // Upload and Print stays off until the read ends, so a job isn't started on the slots an earlier print left.
+    if (Button* btn_print = get_button(wxID_YES))
+        btn_print->Enable(false);
+    // TRN QIDI send dialog. The Box is QIDI's multi-filament unit.
+    m_status_label = new wxStaticText(this, wxID_ANY, _L("Reading the QIDI Box..."));
+    m_status_label->SetFont(::Label::Body_13);
+    m_status_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+    content_sizer->Add(m_status_label);
+
+    const auto* moonraker = dynamic_cast<const Moonraker*>(m_printhost);
+    if (moonraker == nullptr) {
+        show_box({false, "Not a Moonraker host"});
+    } else {
+        // Reads off the UI thread, since a printer that is off never answers. The read gets its own host, since the
+        // upload job uses m_printhost once the dialog closes.
+        try {
+            std::thread([this, alive = m_alive, host = *moonraker, gcode_path = m_gcode_path]() {
+                ReadResult result;
+                try {
+                    std::lock_guard<std::mutex> lock(printer_read_mutex(host.get_host()));
+                    if (!alive->load(std::memory_order_acquire))
+                        return;
+                    result.ok = host.read_qidi_box(result.box, result.error);
+                    if (result.ok && !gcode_path.empty())
+                        result.start = read_qidi_gcode_start_file(gcode_path);
+                } catch (const std::exception& e) {
+                    result.ok    = false;
+                    result.error = e.what();
+                } catch (...) {
+                    result.ok    = false;
+                    result.error = "Unknown error";
+                }
+                if (wxTheApp == nullptr || wxGetApp().is_closing())
+                    return;
+                wxGetApp().CallAfter([this, alive, result = std::move(result)]() {
+                    if (!wxGetApp().is_closing() && alive->load(std::memory_order_acquire))
+                        show_box(result);
+                });
+            }).detach();
+        } catch (const std::system_error& e) {
+            show_box({false, e.what()});
+        }
+    }
+    GetSizer()->SetSizeHints(this);
+    Layout();
+}
+
+void QidiPrintHostSendDialog::show_box(const ReadResult& result)
+{
+    if (m_status_label) {
+        m_status_label->Destroy();
+        m_status_label = nullptr;
+    }
+    m_box = result.box;
+    if (!result.ok) {
+        BOOST_LOG_TRIVIAL(warning) << "QIDI send dialog: Could not read the Box: " << result.error;
+        // TRN QIDI send dialog, when the printer doesn't answer
+        set_notice(_L("Could not read the QIDI Box, so the print will load the slots the printer saved for earlier prints."));
+    } else if (!m_box.reported || m_box.box_count < 1 || m_box.slots.empty()) {
+        set_notice(_L("The printer reports no QIDI Box, so the print will use the external spool."));
+    } else if (!result.start.material.empty() && m_box.matches_material && !m_box.enable_box) {
+        // The printer's PRINT_START matches the material only with the Box on.
+        set_notice(_L("The Box is switched off on the printer, so the print will use the external spool."));
+    } else {
+        std::vector<int> tools = result.start.tools;
+        if (!result.start.material.empty() && m_box.matches_material) {
+            // The printer loads tool 0 from the slot holding the job's material before the job's first tool change.
+            m_printer_material = result.start.material;
+            tools.erase(std::remove(tools.begin(), tools.end(), 0), tools.end());
+            tools.insert(tools.begin(), 0);
+        }
+        // A job whose G-code couldn't be read loads its filaments' own tools, as Qidi's start G-code does.
+        if (tools.empty())
+            tools = m_used_filaments.empty() ? std::vector<int>{0} : m_used_filaments;
+        add_box_rows(tools, result.start.first_tool);
+    }
+    update_state();
+}
+
+void QidiPrintHostSendDialog::add_box_rows(const std::vector<int>& tools, int first_tool)
+{
+    m_box_frame       = new wxStaticBox(this, wxID_ANY, _L("QIDI Box"));
+    auto* group_sizer = new wxStaticBoxSizer(m_box_frame, wxVERTICAL);
+    content_sizer->Add(group_sizer, 0, wxEXPAND);
+
+    const DynamicPrintConfig config   = wxGetApp().preset_bundle->full_config();
+    const auto*              colors   = config.option<ConfigOptionStrings>("filament_colour");
+    const auto*              types    = config.option<ConfigOptionStrings>("filament_type");
+    const int                count    = colors ? int(colors->values.size()) : 0;
+    auto                     used     = [this](int f) {
+        return m_used_filaments.empty() || std::find(m_used_filaments.begin(), m_used_filaments.end(), f) != m_used_filaments.end();
+    };
+
+    // The filament each tool carries: its own when the plate prints with it, else the plate's only filament, since a
+    // start G-code may load a fixed tool (EXTRUDER=3) for a one-filament job.
+    std::vector<int>              filaments;
+    std::vector<QidiToolFilament> needs;
+    for (size_t row = 0; row < tools.size(); ++row) {
+        const int tool     = tools[row];
+        // When the printer matches the material, Tinman saves no slot: it picks T0's and keeps the others' saved ones.
+        const bool fixed   = !m_printer_material.empty();
+        const bool matched = fixed && row == 0;
+        int        filament = -1;
+        if (matched && first_tool >= 0 && first_tool < count)
+            // MATERIAL= is the material of the job's first tool's filament.
+            filament = first_tool;
+        else if (!matched && tool < count && used(tool))
+            filament = tool;
+        else if (m_used_filaments.size() == 1)
+            filament = m_used_filaments.front();
+        else if (m_used_filaments.empty() && count == 1)
+            filament = 0;
+        std::string type  = filament >= 0 && types && filament < int(types->values.size()) ? types->values[filament] : "";
+        const std::string color = filament >= 0 && filament < count ? colors->values[filament] : "";
+        if (matched)
+            type = m_printer_material;
+        filaments.push_back(filament);
+        needs.push_back({tool, type, color});
+        m_row_fixed.push_back(fixed);
+    }
+    std::vector<int> defaults = default_qidi_tool_slots(m_box, needs);
+    if (!m_printer_material.empty()) {
+        // The slot the printer will load for T0, and the slots it has saved for the other tools.
+        defaults[0] = qidi_printer_material_slot(m_box, m_printer_material);
+        for (size_t row = 1; row < tools.size(); ++row) {
+            const auto saved = m_box.tool_slots.find(tools[row]);
+            defaults[row]    = saved != m_box.tool_slots.end() ? saved->second : -1;
+        }
+    }
+
+    // TRN QIDI send dialog, above the list of filaments and the Box slot each loads
+    auto* label = new wxStaticText(this, wxID_ANY, _L("Filament Mapping:"));
+    label->SetFont(::Label::Body_13);
+    label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+    group_sizer->Add(label);
+    group_sizer->AddSpacer(4);
+
+    const int icon_size = FromDIP(16);
+    for (size_t row = 0; row < tools.size(); ++row) {
+        const int tool     = tools[row];
+        const int filament = filaments[row];
+        auto*     row_sizer = new wxBoxSizer(wxHORIZONTAL);
+
+        auto* color_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(icon_size, icon_size));
+        color_panel->SetBackgroundColour(wxColour(needs[row].color.empty() ? "#FFFFFF" : needs[row].color));
+        color_panel->SetMinSize(wxSize(icon_size, icon_size));
+        row_sizer->Add(color_panel, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+
+        wxString text;
+        if (filament < 0)
+            text = wxString::Format("T%d", tool);
+        else if (filament == tool)
+            text = wxString::Format("%d (%s)", filament + 1, wxString::FromUTF8(needs[row].type));
+        else
+            // TRN QIDI send dialog: a filament, its material, and the tool the job loads it as, e.g. "1 (ABS) as T3"
+            text = wxString::Format(_L("%d (%s) as T%d"), filament + 1, wxString::FromUTF8(needs[row].type), tool);
+        auto* type_label = new wxStaticText(this, wxID_ANY, text);
+        type_label->SetFont(::Label::Body_13);
+        type_label->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+        type_label->SetMinSize(wxSize(FromDIP(80), -1));
+        row_sizer->Add(type_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+
+        auto* arrow_label = new wxStaticText(this, wxID_ANY, wxString::FromUTF8("\xe2\x86\x92"));
+        arrow_label->SetFont(::Label::Body_13);
+        row_sizer->Add(arrow_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+
+        auto* combo = new BitmapComboBox(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
+        for (const QidiBoxSlot& slot : m_box.slots) {
+            const std::string color = slot.has_filament ? qidi_display_color(slot.color) : "";
+            wxBitmap*         bmp   = get_extruder_color_icon(color.empty() ? "#FFFFFF" : color, "", icon_size, icon_size);
+            const wxString    name  = slot.has_filament ? wxString::FromUTF8(slot.name)
+                                                        // TRN QIDI send dialog, a Box slot that holds no filament
+                                                        : _L("empty");
+            combo->Append(wxString::Format("%s - %s", wxString::FromUTF8(qidi_slot_label(slot.index)), name), bmp ? *bmp : wxNullBitmap);
+        }
+        // The external spool switches the Box off for the whole print, which a printer picking tool 0's slot can't do.
+        if (m_printer_material.empty())
+            // TRN QIDI send dialog: print from the spool outside the Box
+            combo->Append(_L("External spool"), wxNullBitmap);
+        // A Box switched off on the printer prints from the external spool, so that stays the default.
+        if (!m_box.enable_box && row == 0 && m_printer_material.empty())
+            combo->SetSelection(int(m_box.slots.size()));
+        else if (defaults[row] >= 0)
+            combo->SetSelection(defaults[row]);
+        // A focused read-only combo picks the item whose name starts with a typed letter, so a file name typed while
+        // the list held the focus could remap a filament unseen. The mouse and the arrow keys still choose a slot.
+        combo->Bind(wxEVT_CHAR, [](wxKeyEvent& e) {
+            if (e.GetUnicodeKey() == WXK_NONE || e.GetUnicodeKey() < WXK_SPACE)
+                e.Skip();
+        });
+        combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            update_state();
+            e.Skip();
+        });
+        row_sizer->Add(combo, 0, wxALIGN_CENTER_VERTICAL);
+
+        group_sizer->Add(row_sizer);
+        group_sizer->AddSpacer(4);
+        m_row_tools.push_back(tool);
+        m_row_types.push_back(needs[row].type);
+        m_slot_combos.push_back(combo);
+    }
+    m_mapping_shown = true;
+}
+
+bool QidiPrintHostSendDialog::external_selected() const
+{
+    return std::any_of(m_slot_combos.begin(), m_slot_combos.end(),
+                       [this](const BitmapComboBox* combo) { return combo->GetSelection() == int(m_box.slots.size()); });
+}
+
+void QidiPrintHostSendDialog::update_state()
+{
+    bool     can_print = true;
+    wxString notice    = m_notice ? m_notice->GetLabel() : wxString();
+    if (m_mapping_shown) {
+        notice.clear();
+        const bool external = external_selected();
+        // The external spool switches the Box off for the whole print, so it leaves no other tool to map. Rows whose
+        // slot the printer picks or keeps are shown only.
+        for (size_t row = 0; row < m_slot_combos.size(); ++row)
+            m_slot_combos[row]->Enable(!m_row_fixed[row] && (!external || m_slot_combos[row]->GetSelection() == int(m_box.slots.size())));
+        if (external) {
+            // TRN QIDI send dialog
+            notice = _L("The Box will be switched off, so the print will use the external spool.");
+        } else {
+            for (size_t row = 0; row < m_slot_combos.size(); ++row) {
+                const int          selection = m_slot_combos[row]->GetSelection();
+                const std::string& type      = m_row_types[row];
+                const wxString     line      = notice.empty() ? wxString() : wxString("\n");
+                if (m_row_fixed[row] && row > 0 && selection < 0) {
+                    // TRN QIDI send dialog: T<n> is a tool the job loads
+                    notice += line + wxString::Format(_L("T%d loads the slot the printer has saved for it."), m_row_tools[row]);
+                    continue;
+                }
+                if (m_row_fixed[row] && row == 0) {
+                    if (selection < 0) {
+                        can_print = false;
+                        notice += line + wxString::Format(
+                            // TRN QIDI send dialog: a material, such as PAKV
+                            _L("No loaded slot on the printer's screen holds %s, so the printer would refuse this print. Load it "
+                               "in any Box slot and set the slot's filament on the printer's screen."),
+                            wxString::FromUTF8(type));
+                    } else {
+                        // TRN QIDI send dialog: T0 is the job's first tool
+                        notice += line + wxString::Format(_L("The printer picks T0's slot itself, from the job's material (%s)."),
+                                                          wxString::FromUTF8(type));
+                    }
+                    continue;
+                }
+                if (selection < 0 || selection >= int(m_box.slots.size())) {
+                    can_print = false;
+                    notice += line + (type.empty() ?
+                        // TRN QIDI send dialog: T<n> is a tool the job loads
+                        wxString::Format(_L("Pick a Box slot for T%d."), m_row_tools[row]) :
+                        // TRN QIDI send dialog: a material, such as PETG
+                        wxString::Format(_L("No loaded Box slot holds %s. Load it, or pick a slot."), wxString::FromUTF8(type)));
+                    continue;
+                }
+                const QidiBoxSlot& slot = m_box.slots[selection];
+                if (!slot.has_filament) {
+                    // A slot the printer keeps can't be changed here, so it only warns.
+                    can_print = can_print && m_row_fixed[row];
+                    // TRN QIDI send dialog: a Box slot, such as 1C
+                    notice += line + wxString::Format(_L("Slot %s is empty."), wxString::FromUTF8(qidi_slot_label(slot.index)));
+                } else if (!type.empty() && qidi_material_family(slot.type) != qidi_material_family(type)) {
+                    // TRN QIDI send dialog: a Box slot, the material in it, and the filament's material
+                    notice += line + wxString::Format(_L("Slot %s holds %s, not %s."), wxString::FromUTF8(qidi_slot_label(slot.index)),
+                                                      wxString::FromUTF8(slot.type), wxString::FromUTF8(type));
+                }
+            }
+        }
+    }
+    if (Button* btn_print = get_button(wxID_YES))
+        btn_print->Enable(can_print);
+    set_notice(notice);
+}
+
+void QidiPrintHostSendDialog::set_notice(const wxString& text)
+{
+    if (text.empty()) {
+        if (m_notice) {
+            m_notice->Destroy();
+            m_notice = nullptr;
+        }
+    } else if (m_notice) {
+        m_notice->SetLabel(text);
+    } else {
+        m_notice = new wxStaticText(this, wxID_ANY, text);
+        m_notice->SetFont(::Label::Body_13);
+        m_notice->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3D")));
+        content_sizer->Add(m_notice);
+    }
+    fit_content();
+}
+
+void QidiPrintHostSendDialog::on_dpi_changed(const wxRect& suggested_rect)
+{
+    PrintHostSendDialog::on_dpi_changed(suggested_rect);
+    fit_content();
+}
+
+// Wraps the notice to the width of the rest of the content, so the text does not widen the dialog.
+void QidiPrintHostSendDialog::fit_content()
+{
+    for (wxStaticText* text : {m_status_label, m_notice})
+        if (text)
+            text->Hide();
+    GetSizer()->SetSizeHints(this);
+    const int width = content_sizer->GetSize().GetWidth();
+    for (wxStaticText* text : {m_status_label, m_notice})
+        if (text) {
+            text->Show();
+            text->Wrap(-1);
+            text->Wrap(width);
+        }
+    GetSizer()->SetSizeHints(this);
+    Layout();
+    Refresh();
+
+    // Keeps the buttons on the display, since the dialog grows after MsgDialog::finalize centers it.
+    const wxRect area = wxDisplay(this).GetClientArea();
+    const wxRect rect = GetScreenRect();
+    if (rect.GetBottom() > area.GetBottom())
+        Move(rect.x, std::max(area.y, area.GetBottom() - rect.height));
+}
+
+std::map<std::string, std::string> QidiPrintHostSendDialog::extendedInfo() const
+{
+    if (!m_mapping_shown)
+        return {};
+    if (external_selected())
+        return {{QIDI_BOX_SCRIPT_KEY, build_qidi_box_script({}, true)}};
+    std::vector<std::pair<int, int>> tool_slots;
+    for (size_t row = 0; row < m_slot_combos.size(); ++row) {
+        // The printer saves the slot of the row it picks itself.
+        const int selection = m_slot_combos[row]->GetSelection();
+        if (!m_row_fixed[row] && selection >= 0 && selection < int(m_box.slots.size()))
+            tool_slots.emplace_back(m_row_tools[row], m_box.slots[selection].index);
+    }
+    const std::string script = build_qidi_box_script(tool_slots, false);
+    if (script.empty())
+        return {};
+    return {{QIDI_BOX_SCRIPT_KEY, script}};
 }
 
 }}

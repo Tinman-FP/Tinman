@@ -14,6 +14,7 @@ namespace Slic3r {
 
 class DynamicPrintConfig;
 class Http;
+struct QidiBoxState;
 
 // Moonraker is the JSON / WebSocket gateway that ships in front of Klipper
 // (and on Klipper-API-compatible firmwares like the Prusa-Firmware-Buddy
@@ -26,6 +27,9 @@ class Http;
 //   POST /server/files/upload (multipart)  -- upload gcode (form fields: file, root, print,
 //                                             plateindex)
 //   POST /printer/print/start (json)       -- {"filename":"<name>.gcode"} starts print
+//   GET  /server/files/config/officiall_filas_list.cfg, /printer/objects/query
+//                                          -- read a QIDI Box (QidiBox.hpp)
+//   POST /printer/gcode/script (json)      -- saves a QIDI job's Box slots before it starts
 //
 // Auth: Send X-Api-Key when `printhost_apikey` is non-empty. Without a key,
 // requests rely on Moonraker's `[authorization] trusted_clients`; `force_logins`
@@ -50,6 +54,8 @@ public:
     bool get_storage(wxArrayString &storage_path, wxArrayString &storage_name) const override;
     const std::string& get_apikey() const { return m_apikey; }
     const std::string& get_cafile() const { return m_cafile; }
+    // Reads a QIDI Box: the printer's filament list, then the Box's saved variables and slot sensors.
+    bool read_qidi_box(QidiBoxState& box, std::string& error) const;
 
 protected:
     std::string m_host;
@@ -60,6 +66,8 @@ protected:
     void set_auth(Http &http) const;
     std::string make_url(const std::string &path) const;
     bool start_print(wxString &error_msg, const std::string &filename) const;
+    // Runs Klipper commands, one per line, through /printer/gcode/script.
+    bool run_gcode_script(wxString &error_msg, const std::string &script) const;
 };
 
 }

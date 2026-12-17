@@ -22707,6 +22707,11 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         const auto* ff_code_opt         = physical_printer_config->option<ConfigOptionString>("printhost_apikey");
         const bool flashforge_local_api = host_type == htFlashforge && ff_serial_opt != nullptr && !ff_serial_opt->value.empty() &&
                                           ff_code_opt != nullptr && !ff_code_opt->value.empty();
+        // A QIDI printer's Box loads the slot each tool's saved variable names, so its Upload and Print picks the slots.
+        const auto* agent_opt       = physical_printer_config->option<ConfigOptionString>("printer_agent");
+        const auto* model_opt       = physical_printer_config->option<ConfigOptionString>("printer_model");
+        const bool  is_qidi_printer = (agent_opt != nullptr && agent_opt->value == QIDI_PRINTER_AGENT_ID) ||
+                                     (model_opt != nullptr && boost::istarts_with(model_opt->value, "Qidi"));
 
         std::unique_ptr<PrintHostSendDialog> pDlg;
         if (host_type == htElegooLink) {
@@ -22727,6 +22732,19 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                                  config->get_bool("open_device_tab_post_upload"),
                                                                  upload_job.printhost.get(), std::move(used_filaments),
                                                                  std::move(start_cfs_slot));
+        } else if (host_type == htMoonraker && is_qidi_printer) {
+            std::vector<int> used_filaments;
+            std::string      gcode_path;
+            if (PartPlate* plate = get_partplate_list().get_plate(resolved_plate_idx); plate != nullptr) {
+                for (const int filament : plate->get_used_filaments())
+                    used_filaments.push_back(filament - 1);
+                if (plate->is_slice_result_valid())
+                    gcode_path = plate->get_tmp_gcode_path();
+            }
+            pDlg = std::make_unique<QidiPrintHostSendDialog>(default_output_file, upload_job.printhost->get_post_upload_actions(), groups,
+                                                             storage_paths, storage_names,
+                                                             config->get_bool("open_device_tab_post_upload"),
+                                                             upload_job.printhost.get(), std::move(used_filaments), std::move(gcode_path));
         } else if (flashforge_local_api) {
             auto* flashforge_host = dynamic_cast<Flashforge*>(upload_job.printhost.get());
             if (flashforge_host == nullptr) {
