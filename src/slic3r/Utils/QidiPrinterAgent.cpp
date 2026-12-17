@@ -14,6 +14,7 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/log/trivial.hpp>
+#include <algorithm>
 #include <cctype>
 #include "libslic3r/Preset.hpp"
 #include <map>
@@ -67,6 +68,15 @@ bool has_usable_preset_id_for_type(const PresetCollection& filaments,
         return false;
     }
     return false;
+}
+
+// Whether a filament preset for the selected printer has this material type.
+bool has_compatible_preset_of_type(const PresetCollection& filaments, const std::string& type)
+{
+    const std::string key = canonical_material_key(type);
+    return !key.empty() && std::any_of(filaments.begin(), filaments.end(), [&key](const Preset& p) {
+        return !p.is_default && !p.is_external && p.is_compatible && canonical_material_key(p.config.opt_string("filament_type", 0u)) == key;
+    });
 }
 
 } // anonymous namespace
@@ -243,11 +253,15 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         tray.has_filament = slot.has_filament;
 
         if (tray.has_filament) {
-            tray.tray_type = qidi_material_family(slot.name);
+            // The type set on the printer's screen, as QIDI's filament list gives it ("PAKV" for a Nylon Kevlar the owner
+            // added), so the slot syncs to a preset of that type; its family only when the printer has none.
+            auto* bundle   = GUI::wxGetApp().preset_bundle;
+            tray.tray_type = qidi_canonical_type(slot.type);
+            if (bundle == nullptr || !has_compatible_preset_of_type(bundle->filaments, tray.tray_type))
+                tray.tray_type = qidi_material_family(slot.type);
 
             // Try Qidi-specific setting ID first; fall back to visible preset by type
             std::string setting_id = build_setting_id(slot.filament_number, slot.vendor, tray.tray_type);
-            auto* bundle = GUI::wxGetApp().preset_bundle;
             if (!bundle) {
                 tray.tray_info_idx = setting_id;
             } else if (!setting_id.empty() && has_usable_preset_id_for_type(bundle->filaments, setting_id, tray.tray_type)) {
