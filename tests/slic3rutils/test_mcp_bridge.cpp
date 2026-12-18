@@ -19,6 +19,7 @@
 
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ConfigResolutionTrace.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -208,6 +209,21 @@ TEST_CASE("MCP tools: a setting's source names its preset, its slot and the obje
     // Keys the trace leaves out, such as printer connection secrets, have no source.
     trace.record("printhost_apikey", ConfigOptionString("secret"), {{ConfigOriginKind::UserPreset, "Printer"}});
     CHECK(GUI::mcp_setting_source("printhost_apikey", trace, 0, model) == json::object());
+}
+
+// The window shows a G-code path conflict only as a notification, so slice used to report none: a U1
+// sign sliced with its prime tower printing through it (2026-12-18).
+TEST_CASE("MCP slice: a G-code path conflict is a critical warning", "[mcp]")
+{
+    int        instance = 0; // Any object; the conflict check gives the prime tower none.
+    const json tower    = GUI::mcp_conflict_warning(ConflictResult("WipeTower", "Sign", 0.3199, nullptr, &instance));
+    CHECK(tower["level"] == "critical");
+    CHECK(tower["message"] == "G-code paths conflict at Z = 0.32 mm: the prime tower and Sign print into each other. "
+                              "Move them apart before printing.");
+    CHECK(tower["conflict"] == json{{"objects", json::array({"the prime tower", "Sign"})}, {"z_mm", 0.32}});
+
+    const json objects = GUI::mcp_conflict_warning(ConflictResult("Left", "Right", 1.2, &instance, &instance));
+    CHECK(objects["conflict"]["objects"] == json::array({"Left", "Right"}));
 }
 
 TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]")

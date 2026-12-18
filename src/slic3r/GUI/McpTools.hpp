@@ -12,6 +12,7 @@
 #include "libslic3r/Point.hpp"
 
 namespace Slic3r {
+struct ConflictResult;
 class ConfigBase;
 class ConfigResolutionTrace;
 class Model;
@@ -39,6 +40,10 @@ nlohmann::json mcp_object_parts(const ModelObject& object, const Vec3d& origin);
 // add_part's shape and size, [x, y, z] in mm, as the add menus' primitive and the values of its size dialog. Throws
 // McpError when the size does not fit the shape.
 std::pair<std::string, std::vector<double>> mcp_primitive(const std::string& shape, const Vec3d& size);
+
+// A G-code path conflict the slice found, as an entry of slice's `warnings`. The window shows it only as a
+// notification, so without it an assistant slices a plate whose prime tower or objects print into each other.
+nlohmann::json mcp_conflict_warning(const ConflictResult& conflict);
 
 // The value of `key` as get_settings reports it. Printer connection secrets and addresses, which
 // Help > Profile Overview leaves out too, read "(hidden)" when set, so an assistant never sees them.
