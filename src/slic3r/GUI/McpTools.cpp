@@ -699,7 +699,10 @@ McpToolOutcome arrange(const json& args)
     if (!p.get_ui_job_worker().is_idle())
         throw McpError("Tinman is busy with another job; try again shortly.");
     p.set_prepare_state(args.value("all_plates", false) ? Job::PREPARE_STATE_DEFAULT : Job::PREPARE_STATE_MENU);
-    p.arrange();
+    if (args.contains("move_prime_tower"))
+        p.arrange(args.at("move_prime_tower").get<bool>());
+    else
+        p.arrange();
     McpToolOutcome outcome;
     outcome.timeout = std::chrono::seconds(300);
     outcome.poll    = []() -> std::optional<json> {

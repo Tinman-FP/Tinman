@@ -620,6 +620,8 @@ public:
         //BBS: add more arrangeSettings
         bool is_seq_print        = false;
         bool  align_to_y_axis    = false;
+        // Tinman: Arrange also moves each plate's prime tower, beside the parts.
+        bool  move_prime_tower   = false;
     };
 
     struct OrientSettings

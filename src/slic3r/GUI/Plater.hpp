@@ -745,6 +745,8 @@ public:
     void show_uv_editor(bool show);
 
     void arrange();
+    // Tinman: the assistant's arrange tool, moving the prime towers or not whatever the Arrange setting says.
+    void arrange(bool move_prime_tower);
     void orient();
     void find_new_position(const ModelInstancePtrs  &instances);
     //BBS: add job state related functions

@@ -3,6 +3,7 @@
 
 
 #include <map>
+#include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
 #include <exception>
 #include <optional>
@@ -66,6 +67,18 @@ class ArrangeJob : public Job
     // BBS: add flag for whether on current part plate
     bool only_on_partplate{false};
 
+    // Tinman: with params.move_wipe_tower, the prime towers are kept apart from the fixed items and
+    // placed beside the parts once those are arranged (see place_prime_towers()). m_moved_towers holds
+    // where they went, on the arranger's beds; finalize() stores that on their plates.
+    ArrangePolygons m_towers, m_moved_towers;
+    // What became of the towers when one had no room beside the parts: the parts were arranged around
+    // them where they are, or, when that placed fewer parts, the parts kept their arrangement and the
+    // towers stayed where they were, over them.
+    enum class PrimeTowerFallback { None, PartsAroundTowers, TowersLeft };
+    PrimeTowerFallback m_prime_tower_fallback{PrimeTowerFallback::None};
+    // The assistant's arrange tool can set this for one arrange; otherwise the Arrange setting decides.
+    std::optional<bool> m_move_prime_tower;
+
     // clear m_selected and m_unselected, reserve space for next usage
     void clear_input();
 
@@ -78,6 +91,11 @@ class ArrangeJob : public Job
     //BBS:prepare the items from current selected partplate
     void prepare_partplate();
     void prepare_wipe_tower();
+    // A prime tower Arrange does not move is a fixed item, which the parts are packed around.
+    void add_wipe_tower(ArrangePolygon &&tower);
+    void keep_prime_towers_fixed();
+    bool place_prime_towers(const Points &bedpts);
+    void store_moved_prime_towers();
     void prepare_belt_regions(int num_plates);
     void prepare_imex_zones();
 
@@ -93,7 +111,7 @@ public:
 
     void process(Ctl &ctl) override;
 
-    ArrangeJob();
+    explicit ArrangeJob(std::optional<bool> move_prime_tower = std::nullopt);
 
     int status_range() const
     {

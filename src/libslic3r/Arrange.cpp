@@ -19,6 +19,7 @@
 #include <array>
 #include <boost/geometry/index/predicates.hpp>
 #include <iterator>
+#include <optional>
 #include <exception>
 #include <libnest2d/backends/libslic3r/geometries.hpp>
 #include "libnest2d/common.hpp"
@@ -47,6 +48,7 @@
 #include <boost/multiprecision/integer.hpp>
 #include <boost/rational.hpp>
 #include "MultiMaterialSegmentation.hpp"
+#include "GCode/WipeTowerEstimate.hpp"
 
 namespace libnest2d {
 #if !defined(_MSC_VER) && defined(__SIZEOF_INT128__) && !defined(__APPLE__)
@@ -1346,6 +1348,71 @@ template void arrange(ArrangePolygons &items, const ArrangePolygons &excludes, c
 template void arrange(ArrangePolygons &items, const ArrangePolygons &excludes, const CircleBed &bed, const ArrangeParams &params);
 template void arrange(ArrangePolygons &items, const ArrangePolygons &excludes, const Polygon &bed, const ArrangeParams &params);
 template void arrange(ArrangePolygons &items, const ArrangePolygons &excludes, const InfiniteBed &bed, const ArrangeParams &params);
+
+// The outline an item takes on its bed, its allowance (inflation) included, as process_arrangeable()
+// hands it to the nester.
+static Polygon arranged_outline(const ArrangePolygon &ap)
+{
+    Polygon outline = ap.poly.contour;
+    if (outline.is_clockwise())
+        outline.reverse();
+    outline.rotate(ap.rotation);
+    outline.translate(ap.translation);
+    if (ap.inflation > 0)
+        if (Polygons grown = offset(outline, float(ap.inflation)); !grown.empty())
+            outline = std::move(grown.front());
+    return outline;
+}
+
+// The nester is not used here: when an item does not fit beside a bed's fixed items, it tries
+// again with them cleared away (see FirstFitSelection), which would put the tower on the parts.
+bool place_wipe_tower(ArrangePolygon &tower, const ArrangePolygons &placed, const Points &bed, const ArrangeParams &params)
+{
+    if (bed.size() < 3 || tower.poly.contour.size() < 3)
+        return false;
+    ArrangePolygon at_anchor = tower;
+    at_anchor.translation    = Point(0, 0);
+    const Polygon footprint  = arranged_outline(at_anchor);
+
+    Polygons    obstacles;
+    BoundingBox parts;
+    for (const ArrangePolygon &ap : placed) {
+        if (ap.bed_idx != tower.bed_idx || ap.poly.contour.size() < 3)
+            continue;
+        obstacles.emplace_back(arranged_outline(ap));
+        if (!ap.is_virt_object)
+            parts.merge(get_extents(obstacles.back()));
+    }
+    for (const ArrangePolygon &region : params.excluded_regions)
+        if (region.poly.contour.size() >= 3)
+            obstacles.emplace_back(arranged_outline(region));
+    // A bed without parts prints no tower.
+    if (!parts.defined)
+        return false;
+
+    // The anchors that keep the footprint on the bed.
+    const BoundingBox bed_box(bed);
+    const BoundingBox footprint_box = get_extents(footprint);
+    const BoundingBox anchors(Point(bed_box.min - footprint_box.min), Point(bed_box.max - footprint_box.max));
+    if (anchors.min.x() > anchors.max.x() || anchors.min.y() > anchors.max.y())
+        return false;
+    // The tower's middle as near the middle of the parts as the free space allows.
+    const std::optional<Point> anchor = nearest_clear_wipe_tower_anchor(anchors, footprint, obstacles,
+                                                                        Point(parts.center() - footprint_box.center()));
+    if (!anchor)
+        return false;
+    // A bed that is not a rectangle lacks some corners of its bounding box.
+    Polygon on_bed = footprint;
+    on_bed.translate(*anchor);
+    double outside = 0.;
+    for (const Polygon &piece : diff(Polygons{ on_bed }, Polygons{ Polygon(bed) }))
+        outside += std::abs(piece.area());
+    if (outside > sqr(scaled(0.1)))
+        return false;
+
+    tower.translation = *anchor;
+    return true;
+}
 
 } // namespace arr
 } // namespace Slic3r
