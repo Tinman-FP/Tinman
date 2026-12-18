@@ -3782,6 +3782,16 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionStrings { "PLA" });
 
+    // Tinman: the name a printer that checks the loaded material should see, when it is not Type.
+    def = this->add("filament_printer_type", coStrings);
+    def->label = L("Name on printer");
+    def->tooltip = L("The material name written into the G-code for a printer that checks the loaded material against "
+                     "the job, such as a Prusa printer, which warns when the two names differ. Leave it empty to use "
+                     "Type. Set it to a name the printer already knows, for example FLEX for TPU or PA for PA-CF, so "
+                     "the printer needs no custom material for it. Tinman itself still uses Type.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionStrings { "" });
+
     def = this->add("filament_soluble", coBools);
     def->label = L("Soluble material");
     def->tooltip = L("Soluble material is commonly used to print supports and support interfaces.");

@@ -5210,6 +5210,7 @@ void TabFilament::build()
         //BBS
         auto optgroup = page->new_optgroup(L("Basic information"), L"param_information");
         optgroup->append_single_option_line("filament_type", "material_basic_information#type"); // ORCA use same width with other elements
+        optgroup->append_single_option_line("filament_printer_type");
         optgroup->append_single_option_line("filament_vendor", "material_basic_information#vendor");
         optgroup->append_single_option_line("filament_soluble", "material_basic_information#soluble-material");
         // BBS

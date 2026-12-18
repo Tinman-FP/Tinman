@@ -4730,7 +4730,11 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
     std::string strength_lens_key;
     std::string strength_lens_value;
     if (parse_strength_lens_preview_marker(comment, strength_lens_key, strength_lens_value)) {
-        m_result.strength_lens_preview_metadata[strength_lens_key] = strength_lens_value;
+        // Tinman: a filament_type line after the config block holds the names on the printer, not the types.
+        if (strength_lens_key == "filament_type")
+            m_result.strength_lens_preview_metadata.try_emplace(strength_lens_key, strength_lens_value);
+        else
+            m_result.strength_lens_preview_metadata[strength_lens_key] = strength_lens_value;
         return;
     }
 

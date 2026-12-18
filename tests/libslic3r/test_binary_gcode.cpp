@@ -207,3 +207,23 @@ TEST_CASE("A malformed thumbnail stops the conversion and leaves no file", "[Bin
     CHECK_THROWS_AS(convert_to_binary_gcode(src.string(), dst.string()), ExportError);
     CHECK_FALSE(fs::exists(dst));
 }
+
+TEST_CASE("The names on the printer go into the printer metadata", "[BinaryGCode]")
+{
+    // Tinman writes each filament's "Name on printer" on a filament_type line after the config block.
+    std::string       text      = tinman_gcode;
+    const std::string block_end = "; CONFIG_BLOCK_END\n\n";
+    const size_t      at        = text.find(block_end);
+    REQUIRE(at != std::string::npos);
+    text.insert(at + block_end.size(), "; filament_type = PC;PLA\n\n");
+
+    TempDir dir;
+    const fs::path src = dir.path / "plate.gcode", dst = dir.path / "plate.bgcode", back = dir.path / "back.gcode";
+    write_text(src, text);
+    convert_to_binary_gcode(src.string(), dst.string());
+    const std::string ascii = to_ascii(dst, back);
+
+    // In the printer metadata only, not again in the G-code; the slicer metadata keeps the material types.
+    CHECK(count(ascii, "; filament_type = PC;PLA") == 1);
+    CHECK(count(ascii, "; filament_type = PC-PBT;PLA") == 1);
+}

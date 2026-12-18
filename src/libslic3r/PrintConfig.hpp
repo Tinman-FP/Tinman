@@ -2061,6 +2061,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,              filament_adhesiveness_category))
     ((ConfigOptionFloats,              filament_density))
     ((ConfigOptionStrings,             filament_type))
+    ((ConfigOptionStrings,             filament_printer_type))
     ((ConfigOptionBools,               filament_soluble))
     ((ConfigOptionStrings,             filament_ids))
     ((ConfigOptionStrings,             filament_colour))
