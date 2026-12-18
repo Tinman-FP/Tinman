@@ -36,6 +36,7 @@
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/libslic3r.h"
 #include <numeric>
+#include <iterator>
 #include <exception>
 #include "libslic3r/LifecycleEvents.hpp"
 #include <optional>
@@ -243,6 +244,9 @@ void ArrangeJob::clear_input()
     m_unselected.reserve(count + 1 /* for optional wti */);
     m_unprintable.reserve(cunprint /* for optional wti */);
     m_locked.reserve(count + 1 /* for optional wti */);
+    m_towers.clear();
+    m_moved_towers.clear();
+    m_prime_tower_fallback = PrimeTowerFallback::None;
     current_plate_index = 0;
 }
 
@@ -426,7 +430,90 @@ arrangement::ArrangePolygon estimate_wipe_tower_info(int plate_index, std::set<i
     Vec3d wipe_tower_size, wipe_tower_pos;
     auto arrange_poly = ppl.get_plate(plate_index_valid)->estimate_wipe_tower_polygon(full_config, plate_index, wipe_tower_pos, wipe_tower_size, extruder_size);
     arrange_poly.bed_idx = plate_index;
+    // Tinman: the outline relative to the tower's anchor and turned about it, as the drawn tower
+    // is, so that Arrange can move it like the tower on the canvas (see get_arrange_polygon()).
+    arrange_poly.translation = Point(scaled(wipe_tower_pos.x()), scaled(wipe_tower_pos.y()));
+    arrange_poly.poly.translate(-arrange_poly.translation.x(), -arrange_poly.translation.y());
+    if (const ConfigOption *angle = full_config.option("wipe_tower_rotation_angle"); angle != nullptr)
+        arrange_poly.rotation = Geometry::deg2rad(angle->getFloat());
     return arrange_poly;
+}
+
+void ArrangeJob::add_wipe_tower(ArrangePolygon &&tower)
+{
+    (params.move_wipe_tower && !params.is_seq_print ? m_towers : m_unselected).emplace_back(std::move(tower));
+}
+
+void ArrangeJob::keep_prime_towers_fixed()
+{
+    std::move(m_towers.begin(), m_towers.end(), std::back_inserter(m_unselected));
+    m_towers.clear();
+}
+
+// Tinman: whether the items, arranged one way, place fewer of them than arranged the other way: more
+// left unplaced, or some on a further bed (off the plate when only the plate is arranged).
+static bool fewer_placed(const ArrangePolygons &items, const ArrangePolygons &than)
+{
+    const auto placed = [](const ArrangePolygons &arranged) {
+        int    last_bed = 0;
+        size_t unplaced = 0;
+        for (const ArrangePolygon &ap : arranged) {
+            if (ap.is_arranged())
+                last_bed = std::max(last_bed, ap.bed_idx);
+            else
+                ++unplaced;
+        }
+        return std::make_pair(last_bed, unplaced);
+    };
+    const auto [last_bed, unplaced]           = placed(items);
+    const auto [than_last_bed, than_unplaced] = placed(than);
+    return unplaced > than_unplaced || last_bed > than_last_bed;
+}
+
+// Each tower goes on its bed beside the parts arranged there; a bed left without parts keeps its
+// tower where it was. False when a tower has no room on its bed.
+bool ArrangeJob::place_prime_towers(const Points &bedpts)
+{
+    ArrangePolygons placed = m_selected;
+    placed.insert(placed.end(), m_unselected.begin(), m_unselected.end());
+    m_moved_towers.clear();
+    for (const ArrangePolygon &tower : m_towers) {
+        if (std::none_of(m_selected.begin(), m_selected.end(), [&tower](const ArrangePolygon &ap) { return ap.bed_idx == tower.bed_idx; }))
+            continue;
+        ArrangePolygon moved = tower;
+        if (!arrangement::place_wipe_tower(moved, placed, bedpts, params)) {
+            m_moved_towers.clear();
+            return false;
+        }
+        m_moved_towers.emplace_back(std::move(moved));
+    }
+    return true;
+}
+
+// Stores each moved tower's position on the plate its bed became, as dragging the tower does.
+void ArrangeJob::store_moved_prime_towers()
+{
+    PartPlateList      &plate_list = m_plater->get_partplate_list();
+    DynamicPrintConfig &proj_cfg   = wxGetApp().preset_bundle->project_config;
+    auto               *xs         = proj_cfg.option<ConfigOptionFloats>("wipe_tower_x", true);
+    auto               *ys         = proj_cfg.option<ConfigOptionFloats>("wipe_tower_y", true);
+    for (ArrangePolygon &tower : m_moved_towers) {
+        if (only_on_partplate)
+            tower.bed_idx = current_plate_index;
+        else
+            plate_list.postprocess_bed_index_for_selected(tower);
+        PartPlate *plate = plate_list.get_plate(tower.bed_idx);
+        if (plate == nullptr)
+            continue;
+        const Vec2d             pos = unscaled(tower.translation);
+        const ConfigOptionFloat x(pos.x()), y(pos.y());
+        xs->set_at(&x, tower.bed_idx, 0);
+        ys->set_at(&y, tower.bed_idx, 0);
+        // Tinman chose the spot, so the tower keeps clear of parts later moved onto it (see
+        // GLCanvas3D::reload_scene()).
+        plate->set_auto_wipe_tower_pos(Vec2f(float(pos.x()), float(pos.y())));
+        BOOST_LOG_TRIVIAL(info) << "arrange: moved the prime tower of plate " << tower.bed_idx + 1 << " to " << pos.transpose();
+    }
 }
 
 // 准备料塔。逻辑如下：
@@ -511,7 +598,7 @@ void ArrangeJob::prepare_wipe_tower()
             // wipe tower is already there
             wipe_tower_ap = get_wipetower_arrange_poly(&wti);
             wipe_tower_ap.bed_idx = bedid_unlocked;
-            m_unselected.emplace_back(wipe_tower_ap);
+            add_wipe_tower(std::move(wipe_tower_ap));
         }
         else if (need_wipe_tower) {
             if (only_on_partplate) {
@@ -521,7 +608,7 @@ void ArrangeJob::prepare_wipe_tower()
             }
             wipe_tower_ap = estimate_wipe_tower_info(bedid, extruder_ids);
             wipe_tower_ap.bed_idx = bedid_unlocked;
-            m_unselected.emplace_back(wipe_tower_ap);
+            add_wipe_tower(std::move(wipe_tower_ap));
         }
         bedid_unlocked++;
     }
@@ -584,10 +671,8 @@ void ArrangeJob::prepare_partplate() {
     }
 
     // BBS
-    if (auto wti = get_wipe_tower(*m_plater, current_plate_index)) {
-        ArrangePolygon&& ap = get_wipetower_arrange_poly(&wti);
-        m_unselected.emplace_back(std::move(ap));
-    }
+    if (auto wti = get_wipe_tower(*m_plater, current_plate_index))
+        add_wipe_tower(get_wipetower_arrange_poly(&wti));
 
     const DynamicPrintConfig &current_config  = wxGetApp().preset_bundle->prints.get_edited_preset().config;
     bool   enable_wrapping = current_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
@@ -636,6 +721,8 @@ void ArrangeJob::prepare()
     m_plater->get_notification_manager()->bbl_close_plateinfo_notification();
 
     params = init_arrange_params(m_plater);
+    if (m_move_prime_tower)
+        params.move_wipe_tower = *m_move_prime_tower;
     m_overhangs = overhang_lookup(params);
 
     //BBS update extruder params and speed table before arranging
@@ -737,6 +824,7 @@ void ArrangeJob::process(Ctl &ctl)
     update_arrange_params(params, m_plater->config(), m_selected);
     update_selected_items_inflation(m_selected, m_plater->config(), params);
     update_unselected_items_inflation(m_unselected, m_plater->config(), params);
+    update_unselected_items_inflation(m_towers, m_plater->config(), params);
     update_selected_items_axis_align(m_selected, m_plater->config(), params);
 
     Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
@@ -745,6 +833,9 @@ void ArrangeJob::process(Ctl &ctl)
     const ImexArranger imex(m_imex, params, bedpts);
     bedpts = imex.bed_shape();
     imex.add_keep_outs(m_unselected);
+    // IDEX/IQEX zones place the parts themselves; the towers stay where they are.
+    if (imex.active())
+        keep_prime_towers_fixed();
 
     bool   enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
     partplate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scale_(1));
@@ -772,9 +863,26 @@ void ArrangeJob::process(Ctl &ctl)
     }
 
     const ArrangePolygons before = imex.active() ? m_selected : ArrangePolygons();
+    // Tinman: the parts as they were, to arrange them again around the towers if one has no room beside them.
+    const ArrangePolygons unarranged = m_towers.empty() ? ArrangePolygons() : m_selected;
     arrangement::arrange(m_selected, m_unselected, bedpts, params);
     if (!ctl.was_canceled())
         imex.finish(m_selected, before, m_unselected, params);
+    if (!m_towers.empty() && !ctl.was_canceled() && !place_prime_towers(bedpts)) {
+        const ArrangePolygons free_of_towers = std::exchange(m_selected, unarranged);
+        keep_prime_towers_fixed();
+        arrangement::arrange(m_selected, m_unselected, bedpts, params);
+        // Around the towers the parts may need another bed, which is off the plate when only the plate
+        // is arranged: then the towers, which cannot be placed either way, are what has to give.
+        if (fewer_placed(m_selected, free_of_towers)) {
+            m_selected             = free_of_towers;
+            m_prime_tower_fallback = PrimeTowerFallback::TowersLeft;
+        } else
+            m_prime_tower_fallback = PrimeTowerFallback::PartsAroundTowers;
+        BOOST_LOG_TRIVIAL(info) << "arrange: a prime tower has no room beside the parts, so "
+                                << (m_prime_tower_fallback == PrimeTowerFallback::TowersLeft ? "the towers stay where they are"
+                                                                                             : "the parts are arranged around the towers");
+    }
 
     // sort by item id
     std::sort(m_selected.begin(), m_selected.end(), [](auto a, auto b) {return a.itemid < b.itemid; });
@@ -805,7 +913,7 @@ void ArrangeJob::process(Ctl &ctl)
         we_have_unpackable_items ? _u8L("Arranging complete, but some items were not able to be arranged. Reduce spacing and try again.") : _u8L("Arranging done."));
 }
 
-ArrangeJob::ArrangeJob() : m_plater{wxGetApp().plater()} { }
+ArrangeJob::ArrangeJob(std::optional<bool> move_prime_tower) : m_plater{wxGetApp().plater()}, m_move_prime_tower{move_prime_tower} { }
 
 static std::string concat_strings(const std::set<std::string> &strings,
                                   const std::string &delim = "\n")
@@ -867,6 +975,8 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
 
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": arrange selected %4%: bed_id %1%, trans {%2%,%3%}") % ap.bed_idx % unscale<double>(ap.translation(X)) % unscale<double>(ap.translation(Y)) % ap.name;
     }
+    // After the parts, which create the plates their beds need.
+    store_moved_prime_towers();
 
     //BBS: adjust the bed_index, create new plates, get the max bed_index
     for (ArrangePolygon& ap : m_unselected)
@@ -941,6 +1051,15 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
             concat_strings(names, "\n")));
     }
     m_plater->get_notification_manager()->close_notification_of_type(NotificationType::ArrangeOngoing);
+    if (m_prime_tower_fallback == PrimeTowerFallback::PartsAroundTowers)
+        m_plater->get_notification_manager()->push_notification(NotificationType::CustomNotification,
+            NotificationManager::NotificationLevel::RegularNotificationLevel,
+            _u8L("A prime tower had no room beside the parts, so the parts were arranged around the prime towers where they are."));
+    else if (m_prime_tower_fallback == PrimeTowerFallback::TowersLeft)
+        m_plater->get_notification_manager()->push_notification(NotificationType::CustomNotification,
+            NotificationManager::NotificationLevel::WarningNotificationLevel,
+            _u8L("A prime tower has no room beside the parts, and the parts do not fit around it. The parts were arranged and the "
+                 "prime tower left where it was. Reduce the prime tower's width or brim width, or make room on the plate."));
 
     //BBS: reload all objects due to arrange. Plates are never recycled here: arranging
     // must not remove a plate the user created, even when the arrange left it empty.
@@ -1009,6 +1128,7 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
     params.is_seq_print                        = settings.is_seq_print;
     params.min_obj_distance                    = scaled(settings.distance);
     params.align_to_y_axis                     = settings.align_to_y_axis;
+    params.move_wipe_tower                     = settings.move_prime_tower;
     if (print_config.belt_printer.value) {
         // Parts print in belt order: the belt runs across the gantry's tilt axis, a
         // rotation about X prints toward +Y and one about Y toward -X (see

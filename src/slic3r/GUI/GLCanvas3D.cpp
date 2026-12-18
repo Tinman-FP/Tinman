@@ -1925,6 +1925,8 @@ void GLCanvas3D::load_arrange_settings()
     load_bool("allow_multi_materials_on_same_plate", m_arrange_settings_fff_seq_print.allow_multi_materials_on_same_plate);
     load_bool("avoid_extrusion_cali_region",         m_arrange_settings_fff.avoid_extrusion_cali_region);
     load_bool("avoid_extrusion_cali_region",         m_arrange_settings_fff_seq_print.avoid_extrusion_cali_region);
+    // Printing by object has no prime tower, so only the layer-by-layer settings keep it.
+    load_bool("move_prime_tower",                    m_arrange_settings_fff.move_prime_tower);
 
     //BBS: add specific arrange settings
     m_arrange_settings_fff_seq_print.is_seq_print = true;
@@ -6680,20 +6682,15 @@ GLCanvas3D::WipeTowerInfo GLCanvas3D::get_wipe_tower_info(int plate_idx) const
             DynamicPrintConfig& proj_cfg = wxGetApp().preset_bundle->project_config;
             wti.m_pos = Vec2d(proj_cfg.opt<ConfigOptionFloats>("wipe_tower_x")->get_at(plate_idx),
                               proj_cfg.opt<ConfigOptionFloats>("wipe_tower_y")->get_at(plate_idx));
-            // BBS: don't support rotation
-            //wti.m_rotation = (M_PI/180.) * proj_cfg->opt_float("wipe_tower_rotation_angle");
+            // The tower turns about its anchor, as the volume does (see reload_scene()).
+            if (const ConfigOption *angle = m_config != nullptr ? m_config->option("wipe_tower_rotation_angle") : nullptr)
+                wti.m_rotation = Slic3r::Geometry::deg2rad(angle->getFloat());
 
-            auto& preset = wxGetApp().preset_bundle->prints.get_edited_preset();
-            float wt_brim_width = preset.config.opt_float("prime_tower_brim_width");
-
+            // The volume's mesh already holds the brim (see load_wipe_tower_preview() and
+            // load_real_wipe_tower_preview()); offsetting it by the brim width again, as this did
+            // twice, kept the parts three brims away.
             const BoundingBoxf3& bb = vol->bounding_box();
-            if (wt_brim_width < 0) wt_brim_width = WipeTower::get_auto_brim_by_height((float)bb.max.z());
             wti.m_bb = BoundingBoxf{to_2d(bb.min), to_2d(bb.max)};
-            wti.m_bb.offset(wt_brim_width);
-
-            float brim_width = wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_float("prime_tower_brim_width");
-            if (brim_width < 0) brim_width = WipeTower::get_auto_brim_by_height((float) bb.max.z());
-            wti.m_bb.offset((brim_width));
 
             // BBS: the wipe tower pos might be outside bed
             PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_plate(plate_idx);
@@ -7272,6 +7269,17 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         if (settings_out.enable_rotation == true) { imgui->disabled_end(); }
     }
 
+    // Tinman: printing by object has no prime tower to move.
+    const std::string prime_tower_key = "move_prime_tower";
+    if (ptech == ptFFF && !seq_print) {
+        if (imgui->bbl_checkbox(_L("Arrange the prime tower too"), settings_out.move_prime_tower))
+            appcfg->set("arrange", prime_tower_key.c_str(), settings_out.move_prime_tower);
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Arrange moves each plate's prime tower beside the parts. Otherwise the tower stays where it is "
+                              "and the parts are packed around it."),
+                           imgui->scaled(20.f));
+    }
+
     ImGui::Separator();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(15.0f, 10.0f));
     if (imgui->button(_L("Arrange"))) {
@@ -7296,6 +7304,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", rot_key);
         appcfg->erase("arrange", multi_material_key);
         appcfg->erase("arrange", avoid_extrusion_key);
+        appcfg->erase("arrange", prime_tower_key);
     }
     ImGui::PopStyleVar(1);
     imgui->end();

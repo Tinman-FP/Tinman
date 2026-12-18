@@ -23888,14 +23888,18 @@ GLCanvas3D* Plater::get_current_canvas3D(bool exclude_preview)
     return p->get_current_canvas3D(exclude_preview);
 }
 
-void Plater::arrange()
+static void start_arrange(Plater &plater, std::optional<bool> move_prime_tower)
 {
-    auto &w = get_ui_job_worker();
+    auto &w = plater.get_ui_job_worker();
     if (w.is_idle()) {
-        p->take_snapshot(_u8L("Arrange"));
-        replace_job(w, std::make_unique<ArrangeJob>());
+        plater.take_snapshot(_u8L("Arrange"));
+        replace_job(w, std::make_unique<ArrangeJob>(move_prime_tower));
     }
 }
+
+void Plater::arrange() { start_arrange(*this, std::nullopt); }
+
+void Plater::arrange(bool move_prime_tower) { start_arrange(*this, move_prime_tower); }
 
 void Plater::set_current_canvas_as_dirty()
 {

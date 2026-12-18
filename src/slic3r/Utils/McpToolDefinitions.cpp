@@ -128,7 +128,11 @@ json build_definitions()
                          "objects afterwards: arranging can renumber them, and Tinman keeps filaments that need different bed "
                          "temperatures on separate plates, so an object may move to another plate, or off the plate when only "
                          "the current plate is arranged (marked off_plate; it is not sliced).",
-                         object_schema({{"all_plates", {{"type", "boolean"}}}})));
+                         object_schema({{"all_plates", {{"type", "boolean"}}},
+                                        {"move_prime_tower",
+                                         {{"type", "boolean"},
+                                          {"description", "Also move each plate's prime tower, beside the parts. Default: the Arrange "
+                                                          "setting \"Arrange the prime tower too\"."}}}})));
     tools.push_back(tool("slice",
                          "Slices the current plate (or all plates), as the Slice button does, and waits. Returns per plate the "
                          "estimated print time, filament used per slot, layer count, and every warning or error Tinman shows.",

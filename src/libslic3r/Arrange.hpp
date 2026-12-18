@@ -151,6 +151,8 @@ struct ArrangeParams {
     bool  avoid_extrusion_cali_region         = true;
     bool  is_seq_print                        = false;
     bool  align_to_y_axis                     = false;
+    // Tinman: arranging also moves the prime towers, beside the parts (see place_wipe_tower()).
+    bool  move_wipe_tower                     = false;
     // Set by update_selected_items_inflation(): a selected item has tree support.
     bool  has_tree_support                    = false;
     float bed_shrink_x = 1;
@@ -249,6 +251,12 @@ inline void arrange(ArrangePolygons &items, const BoundingBox &bed, const Arrang
 inline void arrange(ArrangePolygons &items, const CircleBed &bed, const ArrangeParams &params = {}) { arrange(items, {}, bed, params); }
 inline void arrange(ArrangePolygons &items, const Polygon &bed, const ArrangeParams &params = {}) { arrange(items, {}, bed, params); }
 inline void arrange(ArrangePolygons &items, const InfiniteBed &bed, const ArrangeParams &params = {}) { arrange(items, {}, bed, params); }
+
+// Tinman: places a prime tower after the parts have been arranged, in the free spot on its own bed
+// (tower.bed_idx) nearest them, turned as it was. `placed` holds what is already on the beds: the
+// arranged parts and the fixed items. Returns false, leaving the tower as it was, when it does not
+// fit on that bed.
+bool place_wipe_tower(ArrangePolygon &tower, const ArrangePolygons &placed, const Points &bed, const ArrangeParams &params);
 
 }} // namespace Slic3r::arrangement
 

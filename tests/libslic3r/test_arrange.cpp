@@ -854,3 +854,151 @@ TEST_CASE("Auto spacing beside tree support leaves other plates and set spacings
             CHECK(ap.inflation == p.min_obj_distance / 2);
     }
 }
+
+// A prime tower Arrange moves (place_wipe_tower) goes after the parts, into the free spot nearest
+// them on its own bed.
+namespace {
+
+// A tower as the arrange job hands it over: its outline, brim included, relative to its anchor;
+// the anchor as its translation; and the 1 mm gap fixed items keep (update_unselected_items_inflation).
+ArrangePolygon make_tower(double width_mm, double depth_mm, double brim_mm, const Point &anchor)
+{
+    Polygon p({{scaled(-brim_mm), scaled(-brim_mm)},
+               {scaled(width_mm + brim_mm), scaled(-brim_mm)},
+               {scaled(width_mm + brim_mm), scaled(depth_mm + brim_mm)},
+               {scaled(-brim_mm), scaled(depth_mm + brim_mm)}});
+    ArrangePolygon ap;
+    ap.poly           = ExPolygon(p);
+    ap.translation    = anchor;
+    ap.bed_idx        = 0;
+    ap.is_virt_object = true;
+    ap.is_wipe_tower  = true;
+    ap.inflation      = scaled(1.);
+    return ap;
+}
+
+Points bed_points(double w_mm, double h_mm)
+{
+    return {Point(0, 0), Point(scaled(w_mm), 0), Point(scaled(w_mm), scaled(h_mm)), Point(0, scaled(h_mm))};
+}
+
+// The room an item takes on its bed: its shape grown by its allowance.
+ExPolygon taken_space(const ArrangePolygon &ap)
+{
+    const ExPolygons grown = offset_ex(ap.transformed_poly(), float(ap.inflation));
+    return grown.empty() ? ap.transformed_poly() : grown.front();
+}
+
+// The gap between two boxes, 0 when they touch or overlap.
+double box_gap_mm(const BoundingBox &a, const BoundingBox &b)
+{
+    const double gx = std::max(0., unscaled(std::max(b.min.x() - a.max.x(), a.min.x() - b.max.x())));
+    const double gy = std::max(0., unscaled(std::max(b.min.y() - a.max.y(), a.min.y() - b.max.y())));
+    return std::hypot(gx, gy);
+}
+
+// Clear of the parts on its bed, allowances included. The tower may touch them; below a hundredth
+// of a square millimetre shared, as wipe_tower_covered_obstacles() counts it, the two only touch.
+void require_tower_clear(const ArrangePolygon &tower, const ArrangePolygons &parts)
+{
+    ExPolygons shapes{taken_space(tower)};
+    for (const ArrangePolygon &ap : parts)
+        if (ap.bed_idx == tower.bed_idx)
+            shapes.emplace_back(taken_space(ap));
+    REQUIRE(overlap_area(shapes) < sqr(double(scaled(0.1))));
+}
+
+} // namespace
+
+TEST_CASE("A moved prime tower goes beside the parts, clear of them", "[Arrange][PrimeTower]")
+{
+    ArrangePolygons parts = squares(4, 50.);
+    for (ArrangePolygon &ap : parts)
+        ap.inflation = scaled(2.);
+    const Points bed = bed_points(250, 250);
+    arrange(parts, bed, quiet_params());
+
+    // Left in the far corner, as a tower often is.
+    ArrangePolygon tower = make_tower(35., 20., 3., Point(scaled(205.), scaled(225.)));
+    REQUIRE(place_wipe_tower(tower, parts, bed, quiet_params()));
+
+    require_tower_clear(tower, parts);
+    REQUIRE(BoundingBox(bed).contains(get_extents(taken_space(tower))));
+    BoundingBox pile;
+    for (const ArrangePolygon &ap : parts)
+        pile.merge(get_extents(taken_space(ap)));
+    CHECK(box_gap_mm(pile, get_extents(taken_space(tower))) < 0.1);
+}
+
+TEST_CASE("A prime tower with no room beside the parts is left where it was", "[Arrange][PrimeTower]")
+{
+    // A part filling the bed but for 8 mm strips round it.
+    ArrangePolygons parts       = squares(1, 230.);
+    parts.front().translation   = {scaled(10.), scaled(10.)};
+    parts.front().inflation     = scaled(2.);
+    ArrangePolygon  tower       = make_tower(35., 20., 3., Point(scaled(200.), scaled(220.)));
+    const Point     was         = tower.translation;
+
+    REQUIRE_FALSE(place_wipe_tower(tower, parts, bed_points(250, 250), quiet_params()));
+    CHECK(tower.translation == was);
+}
+
+TEST_CASE("A moved prime tower counts only the parts on its own bed", "[Arrange][PrimeTower]")
+{
+    ArrangePolygons parts     = squares(2, 50.);
+    parts[0].translation      = {scaled(100.), scaled(100.)};
+    parts[0].inflation        = scaled(2.);
+    // On the next bed, a part over everything round the first one.
+    parts[1]                  = make_square(scaled(200.));
+    parts[1].translation      = {scaled(25.), scaled(25.)};
+    parts[1].bed_idx          = 1;
+    const Points bed          = bed_points(250, 250);
+
+    ArrangePolygon tower = make_tower(35., 20., 3., Point(scaled(10.), scaled(10.)));
+    REQUIRE(place_wipe_tower(tower, parts, bed, quiet_params()));
+    require_tower_clear(tower, parts);
+    CHECK(box_gap_mm(get_extents(taken_space(parts[0])), get_extents(taken_space(tower))) < 0.1);
+
+    // A bed without parts prints no tower.
+    ArrangePolygon spare = make_tower(35., 20., 3., Point(scaled(10.), scaled(10.)));
+    spare.bed_idx        = 2;
+    CHECK_FALSE(place_wipe_tower(spare, parts, bed, quiet_params()));
+}
+
+TEST_CASE("A moved prime tower keeps its rotation and stays clear turned", "[Arrange][PrimeTower]")
+{
+    ArrangePolygons parts   = squares(1, 50.);
+    parts.front().translation = {scaled(100.), scaled(100.)};
+    parts.front().inflation   = scaled(2.);
+    const Points bed          = bed_points(250, 250);
+
+    // Long and thin, turned a quarter about its anchor.
+    ArrangePolygon tower = make_tower(60., 10., 3., Point(scaled(220.), scaled(20.)));
+    tower.rotation       = PI / 2.;
+    REQUIRE(place_wipe_tower(tower, parts, bed, quiet_params()));
+
+    CHECK(tower.rotation == PI / 2.);
+    require_tower_clear(tower, parts);
+    REQUIRE(BoundingBox(bed).contains(get_extents(taken_space(tower))));
+    CHECK(box_gap_mm(get_extents(taken_space(parts.front())), get_extents(taken_space(tower))) < 0.1);
+}
+
+TEST_CASE("A moved prime tower keeps off the bed's excluded regions", "[Arrange][PrimeTower]")
+{
+    ArrangePolygons parts     = squares(1, 50.);
+    parts.front().translation = {scaled(100.), scaled(100.)};
+    parts.front().inflation   = scaled(2.);
+    const Points bed          = bed_points(250, 250);
+
+    // Everything below y = 180 is excluded, the part's own spot included.
+    ArrangeParams  params = quiet_params();
+    ArrangePolygon region = make_square(scaled(250.));
+    region.poly.scale(1., 180. / 250.);
+    region.is_virt_object = true;
+    params.excluded_regions.push_back(region);
+
+    ArrangePolygon tower = make_tower(35., 20., 3., Point(scaled(10.), scaled(10.)));
+    REQUIRE(place_wipe_tower(tower, parts, bed, params));
+    CHECK(get_extents(taken_space(tower)).min.y() >= scaled(180.) - scaled(0.01));
+    REQUIRE(BoundingBox(bed).contains(get_extents(taken_space(tower))));
+}
