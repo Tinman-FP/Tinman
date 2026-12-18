@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <map>
 #include <optional>
@@ -282,6 +283,9 @@ json plate_result(PartPlate& plate, int index)
         if (layers > 0 && plate.is_slice_result_valid())
             result["layers"] = layers;
     }
+    if (plate.is_slice_result_valid())
+        if (const GCodeProcessorResult* gcode = plate.get_slice_result(); gcode != nullptr && gcode->conflict_result)
+            warnings.push_back(mcp_conflict_warning(*gcode->conflict_result));
     result["warnings"] = warnings;
     return result;
 }
@@ -1116,6 +1120,22 @@ std::string mcp_setting_value(const ConfigBase& config, const std::string& key)
 {
     std::string value = config.opt_serialize(key);
     return value.empty() || ConfigResolutionTrace::reportable(key) ? value : "(hidden)";
+}
+
+json mcp_conflict_warning(const ConflictResult& conflict)
+{
+    // The conflict check names the prime tower "WipeTower" and gives it no object.
+    const auto name = [](const std::string& object, const void* instance) {
+        return instance == nullptr ? std::string("the prime tower") : object;
+    };
+    const std::string first  = name(conflict._objName1, conflict._obj1);
+    const std::string second = name(conflict._objName2, conflict._obj2);
+    std::array<char, 32> z{};
+    std::snprintf(z.data(), z.size(), "%.2f", conflict._height);
+    return {{"level", "critical"},
+            {"message", "G-code paths conflict at Z = " + std::string(z.data()) + " mm: " + first + " and " + second +
+                            " print into each other. Move them apart before printing."},
+            {"conflict", {{"objects", json::array({first, second})}, {"z_mm", std::round(conflict._height * 100.) / 100.}}}};
 }
 
 json mcp_object_parts(const ModelObject& object, const Vec3d& origin)
