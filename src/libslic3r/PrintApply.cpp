@@ -8,6 +8,7 @@
 #include "Polygon.hpp"
 #include "Print.hpp"
 #include "BeltTransform.hpp"
+#include "calib.hpp"
 #include "FilamentMixer.hpp"
 #include "Slicing.hpp"
 #include "libslic3r.h"
@@ -1824,6 +1825,9 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 // There is no change in Tool Changes stored in custom_gcode_per_print_z, therefore there is no need to update Tool Ordering.
                 this->invalidate_step(psGCodeExport));
             m_model.plates_custom_gcodes[m_model.curr_plate_index] = model.get_curr_plate_custom_gcodes();
+            // Tinman: the PA pattern writes this G-code from its own copy of the settings, and the export sizes the
+            // pattern's area from that copy, so it follows the G-code.
+            m_model.calib_pa_pattern.reset(model.calib_pa_pattern ? new CalibPressureAdvancePattern(*model.calib_pa_pattern) : nullptr);
         }
         if (model_object_list_equal(m_model, model)) {
             // The object list did not change.

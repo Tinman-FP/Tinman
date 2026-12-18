@@ -1593,11 +1593,29 @@ void CalibPressureAdvancePattern::_refresh_starting_point(const ModelObject &obj
     if (m_is_start_point_fixed)
         return;
 
-    BoundingBoxf3 bbox = object.instance_bounding_box(*object.instances.front(), false);
+    const BoundingBoxf3 bbox  = object.instance_bounding_box(*object.instances.front(), false);
+    const Vec2d         start = starting_point(BoundingBoxf(to_2d(bbox.min), to_2d(bbox.max)));
+    m_starting_point          = Vec3d(start.x(), start.y(), 0);
+}
 
-    m_starting_point = Vec3d(bbox.min.x(), bbox.max.y(), 0);
-    m_starting_point.x() -= m_handle_spacing;
-    m_starting_point.y() -= std::sin(to_radians(m_corner_angle) / 2) * m_wall_side_length + (bbox.max.y() - bbox.min.y()) / 2;
+Vec2d CalibPressureAdvancePattern::starting_point(const BoundingBoxf &handle_box) const
+{
+    if (m_is_start_point_fixed)
+        return to_2d(m_starting_point);
+    return {handle_box.min.x() - m_handle_spacing,
+            handle_box.max.y() - std::sin(to_radians(m_corner_angle) / 2) * m_wall_side_length - handle_box.size().y() / 2};
+}
+
+BoundingBoxf CalibPressureAdvancePattern::footprint(const BoundingBoxf &handle_box) const
+{
+    // As generate_custom_gcodes() draws them: the frame from the starting point, then the number tab above it.
+    const Vec2d  start = starting_point(handle_box);
+    const double top   = start.y() + frame_size_y() + line_spacing_first_layer() + max_numbering_height() +
+                       line_spacing_first_layer() + m_glyph_padding_vertical * 2;
+    BoundingBoxf area(start, Vec2d(start.x() + print_size_x(), top));
+    area.merge(handle_box);
+    area.offset(line_width_first_layer());
+    return area;
 }
 
 void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const Vec3d &origin)
