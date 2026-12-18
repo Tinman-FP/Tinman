@@ -3875,6 +3875,30 @@ static std::vector<int> get_imex_active_tools(const Print& print)
     return active_tools;
 }
 
+// Tinman: the area the PA pattern prints, in print space: each handle's pattern and the first layer (handles, skirt,
+// brim). Orca used the whole bed less 25 mm, and a Qidi Plus 4 touch-probed 81 points of its bed for a 13-minute
+// pattern before Klipper timed out (2026-12-17 report). That whole-bed area stays when the pattern is not known.
+static BoundingBoxf pa_pattern_area(const Print &print)
+{
+    BoundingBoxf area;
+    if (const CalibPressureAdvancePattern *pattern = print.model().calib_pa_pattern.get()) {
+        for (const PrintObject *object : print.objects())
+            for (const PrintInstance &instance : object->instances()) {
+                const BoundingBoxf3 handle    = object->model_object()->instance_bounding_box(*instance.model_instance, false);
+                const BoundingBoxf  footprint = pattern->footprint(BoundingBoxf(to_2d(handle.min), to_2d(handle.max)));
+                area.merge(print.translate_to_print_space(footprint.min));
+                area.merge(print.translate_to_print_space(footprint.max));
+            }
+        for (const Point &point : print.first_layer_convex_hull().points)
+            area.merge(print.translate_to_print_space(point));
+    }
+    if (! area.defined) {
+        area = BoundingBoxf(print.config().printable_area.values);
+        area.offset(-25.0);
+    }
+    return area;
+}
+
 std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &layers)
 {
     const std::vector<CoolingBuffer::LongLayer> long_layers = CoolingBuffer::find_long_layers(layers);
@@ -4425,9 +4449,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         BoundingBoxf bbox;
         auto pts = std::make_unique<ConfigOptionPoints>();
         if (print.calib_mode() == CalibMode::Calib_PA_Pattern) {
-            //PA_Pattern can have any size or arrangement - not dependent on 3mf model size
-            bbox = bbox_bed;
-            bbox.offset(-25.0);
+            // The pattern is custom G-code, outside the first layer's convex hull.
+            bbox = pa_pattern_area(print);
             // add 4 corner points of bbox into pts
             pts->values.reserve(4);
             pts->values.emplace_back(bbox.min.x(), bbox.min.y());
@@ -13293,16 +13316,19 @@ std::string GCode::set_object_info(Print *print) {
     // EXCLUDE_OBJECT_DEFINE, and Buddy stops the print on its 116-character line (see marlin_object_label()),
     // so they define the pattern's handle objects with M486 like any other print.
     if (print->calib_mode() == CalibMode::Calib_PA_Pattern && gflavor == gcfKlipper) {
-        BoundingBoxf bbox_bed(print->config().printable_area.values);
-        bbox_bed.offset(-25.0);
-        Polygon polygon_bed;
-        polygon_bed.append(Point(bbox_bed.min.x(), bbox_bed.min.y()));
-        polygon_bed.append(Point(bbox_bed.max.x(), bbox_bed.min.y()));
-        polygon_bed.append(Point(bbox_bed.max.x(), bbox_bed.max.y()));
-        polygon_bed.append(Point(bbox_bed.min.x(), bbox_bed.max.y()));
+        // Tinman: the pattern's own area, rounded out to whole millimetres, so an adaptive mesh probes only there.
+        const BoundingBoxf area = pa_pattern_area(*print);
+        const Point        min(coord_t(std::floor(area.min.x())), coord_t(std::floor(area.min.y())));
+        const Point        max(coord_t(std::ceil(area.max.x())), coord_t(std::ceil(area.max.y())));
+        Polygon            outline;
+        outline.append(min);
+        outline.append(Point(max.x(), min.y()));
+        outline.append(max);
+        outline.append(Point(min.x(), max.y()));
         gcode << "EXCLUDE_OBJECT_DEFINE NAME="
               << "Orca-PA-Calibration-Test"
-              << " CENTER=" << 0 << "," << 0 << " POLYGON=" << polygon_to_string(polygon_bed, print, true) << "\n";
+              << " CENTER=" << 0.5 * (min.x() + max.x()) << "," << 0.5 * (min.y() + max.y())
+              << " POLYGON=" << polygon_to_string(outline, print, true) << "\n";
     } else if (print->calib_mode() == CalibMode::Calib_PA_Line) {
         // PA_Line has only one object, no EXCLUDE_OBJECT_DEFINE needed
     } else {

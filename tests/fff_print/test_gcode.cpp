@@ -140,7 +140,7 @@ TEST_CASE("The PA pattern defines its objects with the firmware's own commands",
     REQUIRE(gcode.find("; start pressure advance pattern for layer") != std::string::npos);
 
     if (flavor == "klipper") {
-        CHECK(gcode.find("\nEXCLUDE_OBJECT_DEFINE NAME=Orca-PA-Calibration-Test CENTER=0,0 POLYGON=") != std::string::npos);
+        CHECK(gcode.find("\nEXCLUDE_OBJECT_DEFINE NAME=Orca-PA-Calibration-Test CENTER=") != std::string::npos);
         return;
     }
     CHECK(gcode.find("EXCLUDE_OBJECT") == std::string::npos);
@@ -154,6 +154,80 @@ TEST_CASE("The PA pattern defines its objects with the firmware's own commands",
             too_long += line + "\n";
     INFO(too_long);
     CHECK(too_long.empty());
+}
+
+// The PA pattern's Klipper object and first-layer area were the whole bed less 25 mm, so a Qidi Plus 4's adaptive
+// mesh touch-probed 81 points of its bed for a 13-minute pattern (2026-12-17 report). They are the area the pattern
+// prints now.
+TEST_CASE("The PA pattern's Klipper object is the area the pattern prints", "[GCode][Calib][Regression]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"gcode_flavor", "klipper"}, {"exclude_object", "1"}, {"use_relative_e_distances", "1"},
+                                   {"printable_area", "0x0,305x0,305x305,0x305"},
+                                   {"machine_start_gcode", "; AREA {first_layer_print_min[0]} {first_layer_print_min[1]} "
+                                                           "{first_layer_print_max[0]} {first_layer_print_max[1]}"}});
+    Print print;
+    Model model;
+    Test::init_print(std::vector<TriangleMesh>{Test::cube(5.)}, print, model, config);
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.04;
+    params.end   = 0.072;
+    params.step  = 0.004;
+    // As Plater::_calib_pa_pattern() and _calib_pa_pattern_gen_gcode() leave the model.
+    CalibPressureAdvancePattern pattern(params, config, false, *model.objects.front(), Vec3d::Zero());
+    model.plates_custom_gcodes[model.curr_plate_index] =
+        pattern.generate_custom_gcodes(config, false, *model.objects.front(), Vec3d::Zero());
+    model.calib_pa_pattern = std::make_unique<CalibPressureAdvancePattern>(pattern);
+    print.apply(model, config);
+    print.set_calib_params(params);
+    const std::string gcode = Test::gcode(print);
+
+    // The outline's corners.
+    const std::string define = "\nEXCLUDE_OBJECT_DEFINE NAME=Orca-PA-Calibration-Test CENTER=";
+    const size_t      at     = gcode.find(define);
+    REQUIRE(at != std::string::npos);
+    std::string polygon = gcode.substr(gcode.find("POLYGON=", at) + 8, gcode.find('\n', at + 1) - gcode.find("POLYGON=", at) - 8);
+    std::replace_if(polygon.begin(), polygon.end(), [](char c) { return c == '[' || c == ']' || c == ','; }, ' ');
+    BoundingBoxf outline;
+    std::istringstream corners(polygon);
+    for (double x, y; corners >> x >> y;)
+        outline.merge(Vec2d(x, y));
+    REQUIRE(outline.defined);
+    INFO("outline " << outline.min.transpose() << " to " << outline.max.transpose());
+
+    // Every extrusion is inside it.
+    size_t      extrusions = 0;
+    std::string outside;
+    GCodeReader reader;
+    reader.apply_config(config);
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (! line.extruding(self) || line.dist_XY(self) <= 0.f)
+            return;
+        ++extrusions;
+        for (const Vec2d point : {Vec2d(self.x(), self.y()), Vec2d(line.new_X(self), line.new_Y(self))})
+            if (point.x() < outline.min.x() || point.x() > outline.max.x() || point.y() < outline.min.y() ||
+                point.y() > outline.max.y())
+                outside += line.raw() + "\n";
+    });
+    INFO(outside);
+    CHECK(extrusions > 100);
+    CHECK(outside.empty());
+    // It is the pattern's area, far smaller than the bed less 25 mm.
+    CHECK(outline.size().x() * outline.size().y() < 0.5 * 255. * 255.);
+
+    // The first-layer area start G-code reads is the same box, before rounding out to whole millimetres.
+    const size_t area_at = gcode.find("; AREA ");
+    REQUIRE(area_at != std::string::npos);
+    std::istringstream area(gcode.substr(area_at + 7, gcode.find('\n', area_at) - area_at - 7));
+    double min_x = 0., min_y = 0., max_x = 0., max_y = 0.;
+    REQUIRE(bool(area >> min_x >> min_y >> max_x >> max_y));
+    CHECK(min_x >= outline.min.x());
+    CHECK(min_y >= outline.min.y());
+    CHECK(max_x <= outline.max.x());
+    CHECK(max_y <= outline.max.y());
+    CHECK(min_x < outline.min.x() + 1.);
+    CHECK(max_y > outline.max.y() - 1.);
 }
 
 TEST_CASE("A long object name is shortened to a Marlin command Buddy reads whole", "[GCode][Regression]")

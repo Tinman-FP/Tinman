@@ -455,6 +455,11 @@ public:
     void set_start_offset(const Vec3d &offset);
     Vec3d get_start_offset();
 
+    // Tinman: the XY area the pattern drawn for the handle in handle_box covers: its frame, its number tab and the
+    // handle, with a first-layer line width around them, in the handle box's coordinates. The pattern is custom
+    // G-code, so a printer that meshes only where the objects are needs this area.
+    BoundingBoxf footprint(const BoundingBoxf &handle_box) const;
+
 protected:
     // todo multi_extruders:
     double speed_first_layer() const { return m_config.get_abs_value_at("initial_layer_speed", m_params.extruder_id); };
@@ -466,6 +471,8 @@ protected:
 private:
     void refresh_setup(const DynamicPrintConfig &config, bool is_bbl_machine, const ModelObject &object, const Vec3d &origin);
     void _refresh_starting_point(const ModelObject &object);
+    // Where the pattern for the handle in handle_box starts: the frame's lower left corner.
+    Vec2d starting_point(const BoundingBoxf &handle_box) const;
     void _refresh_writer(bool is_bbl_machine, const Vec3d &origin);
 
     double    height_first_layer() const { return m_config.option<ConfigOptionFloat>("initial_layer_print_height")->value; };
