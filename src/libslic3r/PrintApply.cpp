@@ -8,6 +8,7 @@
 #include "Polygon.hpp"
 #include "Print.hpp"
 #include "BeltTransform.hpp"
+#include "calib.hpp"
 #include "FilamentMixer.hpp"
 #include "Slicing.hpp"
 #include "libslic3r.h"
