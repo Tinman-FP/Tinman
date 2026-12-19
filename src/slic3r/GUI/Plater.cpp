@@ -22631,8 +22631,20 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
     // if physical_printer is selected, send gcode for this printer
     // DynamicPrintConfig* physical_printer_config = wxGetApp().preset_bundle->physical_printers.get_selected_printer_config();
     DynamicPrintConfig* physical_printer_config = &Slic3r::GUI::wxGetApp().preset_bundle->printers.get_edited_preset().config;
-    if (! physical_printer_config || p->model.objects.empty())
+    if (! physical_printer_config)
         return;
+    if (p->model.objects.empty()) {
+        // Tinman: an opened sliced file keeps no models, yet its plate shows as sliced and Print stays on.
+        // Say why nothing is sent rather than ignore the click.
+        if (using_exported_file() || only_gcode_mode()) {
+            MessageDialog dlg(this,
+                              _L("This plate was opened from a sliced file, which keeps the G-code but not the models. Tinman sends "
+                                 "only plates it has sliced: open the project or the models, slice them, then print."),
+                              _L("Nothing to send"), wxOK | wxICON_INFORMATION);
+            dlg.ShowModal();
+        }
+        return;
+    }
 
     PrintHostJob upload_job(physical_printer_config);
     if (upload_job.empty())
