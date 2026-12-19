@@ -3,6 +3,8 @@
 // 30, 45, 55, 65 and 70 degrees, and 3 mm round, 5 mm round and 5 mm square pins, 20 mm tall.
 // Decks are 20 mm wide so the walls leave real bridge infill in the middle, and 2 mm thick so
 // the top shows whether the bridge spoiled the surface above it. Change one fan setting per print.
+// cooling_and_bridges_to65.stl is this file with -D 'angles=[30,45,55,65]': the same plate without the
+// 70 degree fin, for stiff or fibre-filled filaments whose failed fin the nozzle can strike.
 $fn = 48;
 base_t = 0.8;
 deck_t = 2.0;

@@ -1018,6 +1018,7 @@ McpToolOutcome calibrate(const json& args)
         {"guide_full_bed_first_layer", {TuningGuideTest::FullBedFirstLayer, "Full-bed first layer"}},
         {"guide_bond_check", {TuningGuideTest::BondCheck, "Bond check"}},
         {"guide_cooling", {TuningGuideTest::Cooling, "Cooling and bridges"}},
+        {"guide_cooling_to_65", {TuningGuideTest::CoolingTo65, "Cooling and bridges, fins to 65°"}},
         {"guide_dimensional", {TuningGuideTest::Dimensional, "Dimensional accuracy"}},
         {"guide_seams", {TuningGuideTest::Seams, "Seams"}},
         {"guide_top_surface", {TuningGuideTest::TopSurface, "Top surface A/B"}},

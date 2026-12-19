@@ -424,6 +424,7 @@ TEST_CASE("Tuning Guide tests load the guide's models onto the bed", "[Calib][Tu
         {TuningGuideTest::FirstLayer, 5, {40., 40., 0.8}},
         {TuningGuideTest::BondCheck, 1, {50., 5.39, 45.}},
         {TuningGuideTest::Cooling, 1, {100., 90., 20.8}},
+        {TuningGuideTest::CoolingTo65, 1, {100., 90., 20.8}}, // the same plate, without the 70 degree fin
         {TuningGuideTest::Dimensional, 1, {227., 126., 6.}},
         {TuningGuideTest::Seams, 1, {120., 75., 15.}},
         {TuningGuideTest::TopSurface, 2, {145., 25.98, 4.}},
@@ -449,6 +450,20 @@ TEST_CASE("Tuning Guide tests load the guide's models onto the bed", "[Calib][Tu
     }
 }
 
+TEST_CASE("The fins-to-65 cooling plate is the cooling plate without its 70 degree fin", "[Calib][TuningGuide]")
+{
+    const std::string  resources = std::string(PROFILES_DIR) + "/..";
+    const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(250., 220.));
+    const auto         volume = [&](TuningGuideTest test) {
+        const std::vector<TuningGuidePart> parts = tuning_guide_parts(test, bed);
+        REQUIRE(parts.size() == 1);
+        Model model = Model::read_from_file(resources + "/" + parts.front().file);
+        return double(model.objects.front()->mesh().volume());
+    };
+    // The fin is a sheared 10 x 3 x 10 mm slab (300 mm3); its "70" label adds about 1.7 mm3.
+    CHECK_THAT(volume(TuningGuideTest::Cooling) - volume(TuningGuideTest::CoolingTo65), Catch::Matchers::WithinAbs(301.7, 1.));
+}
+
 TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[Calib][TuningGuide][Regression]")
 {
     const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(300., 300.));
@@ -463,8 +478,8 @@ TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[C
         return keys;
     };
     for (const TuningGuideTest test : {TuningGuideTest::Benchy, TuningGuideTest::FirstLayer, TuningGuideTest::BondCheck,
-                                       TuningGuideTest::Cooling, TuningGuideTest::Dimensional, TuningGuideTest::Seams,
-                                       TuningGuideTest::VAL01}) {
+                                       TuningGuideTest::Cooling, TuningGuideTest::CoolingTo65, TuningGuideTest::Dimensional,
+                                       TuningGuideTest::Seams, TuningGuideTest::VAL01}) {
         CAPTURE(int(test));
         for (const TuningGuidePart &part : tuning_guide_parts(test, bed))
             CHECK(own_keys(part).empty());
