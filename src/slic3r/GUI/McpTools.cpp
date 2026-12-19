@@ -964,6 +964,13 @@ McpToolOutcome print_plate(const json& args)
         throw McpError("This printer is sent to through the Bambu Lab print dialog, which these tools don't use. Press Print in Tinman.");
     if (!main.can_send_gcode())
         throw McpError("The selected printer has no connection to send to. Pick a printer that has one.");
+    // Print sends only what Tinman slices. An opened sliced file (.gcode.3mf) or G-code keeps no objects,
+    // so its plate shows as sliced yet the send stops without a word.
+    if (p.model().objects.empty())
+        throw McpError(p.using_exported_file() || p.only_gcode_mode() ?
+                           "This plate was opened from a sliced file, which keeps the G-code but not the models, and Print "
+                           "sends only plates Tinman slices. Open the project or the models, slice them, then print." :
+                           "The plate has no objects. Open or add the models and slice them first.");
     PartPlateList& plates = p.get_partplate_list();
     if (!plates.get_curr_plate()->is_slice_result_valid())
         throw McpError("Plate " + std::to_string(plates.get_curr_plate_index() + 1) + " is not sliced; slice it and check its warnings first.");
@@ -972,7 +979,9 @@ McpToolOutcome print_plate(const json& args)
     SimpleEvent  event(EVT_GLTOOLBAR_SEND_GCODE);
     p.GetEventHandler()->ProcessEvent(event); // Returns once its dialogs are answered
     if (!p.background_process().is_upload_scheduled() && upload_jobs().size() == jobs_before)
-        return {json{{"sent", false}, {"note", "Nothing was sent."}}};
+        return {json{{"sent", false},
+                     {"note", "Nothing was sent: a question or the send dialog was answered with No or Cancel, or Tinman "
+                              "stopped with a message in its window."}}};
 
     McpToolOutcome outcome;
     // Some hosts finish only once the printer reports printing, which a FibreSeek may take ten minutes to.
