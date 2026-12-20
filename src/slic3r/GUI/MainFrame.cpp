@@ -3410,6 +3410,8 @@ static wxMenu* create_tuning_guide_menu(MainFrame* frame)
         {TuningGuideTest::FullBedFirstLayer, _L("Full-bed first layer"), _L("One first layer over 95% of the bed, to check levelling and adhesion across the whole plate")},
         {TuningGuideTest::BondCheck, _L("Bond check"), _L("Tuning Guide chapter 02: three bars to break, one setting per print")},
         {TuningGuideTest::Cooling, _L("Cooling and bridges"), _L("Tuning Guide chapter 06: bridges, overhang fins and pins")},
+        {TuningGuideTest::CoolingTo65, _L("Cooling and bridges, fins to 65°"),
+         _L("Tuning Guide chapter 06 without the 70° fin, for stiff or fibre-filled filaments: their failed 70° fin can stop the nozzle")},
         {TuningGuideTest::Dimensional, _L("Dimensional accuracy"), _L("Tuning Guide chapter 07: DIMS01 frames and hole bar")},
         {TuningGuideTest::Seams, _L("Seams"), _L("Tuning Guide chapter 08: five shapes for seams and travel")},
         {TuningGuideTest::TopSurface, _L("Top surface A/B"), _L("Tuning Guide chapter 08: Monotonic Line against Monotonic")},

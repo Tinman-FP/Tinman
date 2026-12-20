@@ -140,7 +140,8 @@ double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_
 // changes from layer to layer, and only the settings a test needs go on its objects. Like every
 // calibration object, though, they print without support.
 // FullBedFirstLayer is not in the guide yet: the Snapmaker U1 chat made it to check a new bed (2026-12-01).
-enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, Dimensional, Seams, TopSurface, VAL01 };
+// CoolingTo65 is the cooling test without its 70 degree fin, for stiff filaments whose failed fin the nozzle hits.
+enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, CoolingTo65, Dimensional, Seams, TopSurface, VAL01 };
 
 struct TuningGuidePart
 {

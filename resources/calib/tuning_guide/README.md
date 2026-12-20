@@ -12,6 +12,7 @@ test needs are set on its objects. How to run and grade each test is in
 | Full-bed first layer | not yet | `first_layer_square.stl` resized to one first layer over 95 % of the bed's area | no brim |
 | Bond check | 02 | `bond_bars.stl` | none |
 | Cooling and bridges | 06 | `cooling_and_bridges.stl` | support off |
+| Cooling and bridges, fins to 65° | 06 | `cooling_and_bridges_to65.stl` | support off |
 | Dimensional accuracy | 07 | `dims01_frames_and_holes.stl` | none |
 | Seams | 08 | `seam_test.stl` | none |
 | Top surface A/B | 08 | `top_surface_a.stl`, `top_surface_b.stl` | Top surface pattern: A Monotonic Line, B Monotonic |
@@ -19,7 +20,7 @@ test needs are set on its objects. How to run and grade each test is in
 
 The OpenSCAD sources are in `source/`. The STLs are binary exports of those files from
 OpenSCAD 2021.01 (`top_surface_set.scad` with `-D row_y=12.5` for A and `-D row_y=-37.5` for
-B). Apart from the neutral VAL01 label, each matches the model printed in the guide's tuning
+B; `cooling_and_bridges.scad` with `-D 'angles=[30,45,55,65]'` for the fins-to-65° plate). Apart from the neutral VAL01 label, each matches the model printed in the guide's tuning
 runs in triangle count, size, volume and area.
 
 The full-bed first layer is the Snapmaker U1 chat's check of a new bed (2026-12-01): one layer
@@ -28,6 +29,12 @@ printable area and the process's first layer height. It keeps 1 mm from the back
 and leaves the spare room at the front and left, where start G-code usually draws its prime line.
 A skirt widens that clearance on every side, and a bed's excluded area is cut out of the slab.
 Brim is off, because it would run off the bed. Like the five-square test, it assumes a rectangular bed.
+
+The fins-to-65° plate is the cooling test without its 70° fin. The guide expects that fin to fail on
+many printers. With PAKV (Kevlar-filled nylon) on a Qidi Plus 4 (2026-12-18 and 12-19), the failed
+fin left a tangle of stiff strands. The nozzle struck it at the deck tops, and the print shifted at
+the same height with the overhang fan at 20 % and at 50 %. Use it for stiff or fibre-filled
+filaments; the rest of the plate is unchanged, so its bridges, fins and pins grade the same way.
 
 The support-off tests grade their bridges and overhangs, so a profile with support on must not
 support them. VAL01's pieces are spread along Y (`spread = true` in its source): in the guide's

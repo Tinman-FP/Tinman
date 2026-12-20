@@ -352,6 +352,8 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
     }
     case TuningGuideTest::BondCheck: return {part(dir + "bond_bars.stl", "Bond bars")};
     case TuningGuideTest::Cooling: return {part(dir + "cooling_and_bridges.stl", "Cooling and bridges")};
+    // The same plate without the 70 degree fin: a stiff filament's failed fin left a tangle the nozzle struck (2026-12-19).
+    case TuningGuideTest::CoolingTo65: return {part(dir + "cooling_and_bridges_to65.stl", "Cooling and bridges - fins to 65")};
     case TuningGuideTest::Dimensional: return {part(dir + "dims01_frames_and_holes.stl", "DIMS01 frames and holes")};
     case TuningGuideTest::Seams: return {part(dir + "seam_test.stl", "Seam test")};
     case TuningGuideTest::TopSurface: {
