@@ -8,6 +8,7 @@
 #include <cassert>
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 #include "slic3r/GUI/GUI_Utils.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
 #include "libslic3r/Preset.hpp"
@@ -936,13 +937,19 @@ void PhysicalPrinterDialog::OnOK(wxEvent& event)
         show_error(this, _L("The printer profile was saved, but its application connection backup could not be saved.") + "\n\n" + wxString::FromUTF8(error.what()));
     }
 
-    // Defer the agent switch and connection refresh until the preset save completes.
+    // Defer the agent switch and connection refresh until the dialog has closed.
     const std::string saved_name = m_preset_name;
-    EndModal(wxID_OK);
-    wxGetApp().CallAfter([saved_name] {
+    m_after_close = [saved_name] {
         if (wxGetApp().preset_bundle->printers.get_edited_preset().name == saved_name)
             wxGetApp().switch_printer_agent(true);
-    });
+    };
+    EndModal(wxID_OK);
+}
+
+void PhysicalPrinterDialog::run_after_close()
+{
+    if (m_after_close)
+        wxGetApp().CallAfter(std::exchange(m_after_close, nullptr));
 }
 
 void PhysicalPrinterDialog::add_physical_unit()
@@ -950,7 +957,7 @@ void PhysicalPrinterDialog::add_physical_unit()
     PresetBundle &bundle = *wxGetApp().preset_bundle;
     wxTextEntryDialog dlg(this,
                           _L("Name of the new physical printer. Its machine profile gets the same name.") + "\n\n" +
-                              _L("The printer starts without connection settings; set them once it is selected. "
+                              _L("The printer keeps this one's connection type but gets no address or keys; set them once it is selected. "
                                  "Unsaved changes in this dialog are discarded."),
                           _L("Add physical printer"));
     while (dlg.ShowModal() == wxID_OK) {
@@ -975,8 +982,7 @@ void PhysicalPrinterDialog::add_physical_unit()
         // The connection fields of this dialog belong to the previous printer and are not saved.
         const std::string previous_machine  = m_original_preset.name;
         const std::string previous_physical = bundle.physical_printers.get_selected_full_printer_name();
-        EndModal(wxID_CANCEL);
-        wxGetApp().CallAfter([name, previous_machine, previous_physical] {
+        m_after_close = [name, previous_machine, previous_physical] {
             PresetBundle &bundle = *wxGetApp().preset_bundle;
             // Saved either way; only switch if nothing else was selected in the meantime.
             if (bundle.printers.get_edited_preset().name != previous_machine ||
@@ -991,7 +997,8 @@ void PhysicalPrinterDialog::add_physical_unit()
             } else
                 bundle.export_selections(*wxGetApp().app_config);
             wxGetApp().sidebar().update_all_preset_comboboxes();
-        });
+        };
+        EndModal(wxID_CANCEL);
         return;
     }
 }

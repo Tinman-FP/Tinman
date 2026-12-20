@@ -254,6 +254,7 @@ TEST_CASE("Creating a physical printer identity saves its own machine profile wi
     auto &machines = fixture.bundle.printers;
     machines.get_edited_preset().config.opt_string("print_host") = "old-transport.invalid";
     machines.get_edited_preset().config.opt_string("printhost_apikey") = "old-private-key-fixture";
+    machines.get_edited_preset().config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htMoonraker));
     machines.update_dirty();
     const Preset source = machines.get_edited_preset();
     PhysicalPrinter connection("Unit B", fixture.config("192.0.2.22"));
@@ -275,11 +276,14 @@ TEST_CASE("Creating a physical printer identity saves its own machine profile wi
         CHECK(saved->config.opt_string("print_host").empty());
         CHECK(saved->config.opt_string("printhost_apikey").empty());
         CHECK(read_bytes(saved->file).find("old-private-key-fixture") == std::string::npos);
+        // The kind of connection is kept, on the machine profile and on the new record.
+        CHECK(saved->config.option<ConfigOptionEnum<PrintHostType>>("host_type")->value == htMoonraker);
         const auto *unit = fixture.bundle.physical_printers.find_printer("Unit B");
         REQUIRE(unit != nullptr);
         CHECK(unit->preset_names == std::set<std::string>{machine_name});
         CHECK(unit->config.opt_string("tinman_physical_printer_id") == id);
         CHECK(unit->config.opt_string("print_host") == "192.0.2.22");
+        CHECK(unit->config.option<ConfigOptionEnum<PrintHostType>>("host_type")->value == htMoonraker);
 
         PhysicalPrinter renamed(*unit);
         renamed.name = "Unit B renamed";

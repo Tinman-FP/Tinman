@@ -266,9 +266,11 @@ void PresetBundle::save_physical_unit(const Preset &source, PhysicalPrinter conn
     candidate.config.set_key_value("tinman_physical_printer_id", new ConfigOptionString(id->value));
     // Reset connection settings to the defaults rather than erasing them, so the
     // copy cannot pick up a parent's endpoint or credentials when it is reopened.
+    // The kind of connection is kept: a second printer of the model connects the same way.
+    const auto connection_kind = [](const std::string &key) { return key == "host_type" || key == "printer_agent"; };
     const auto &defaults = printers.default_preset().config;
     for (const auto &key : candidate.config.keys()) {
-        if (!tinmanx_runtime_connection_option(key))
+        if (!tinmanx_runtime_connection_option(key) || connection_kind(key))
             continue;
         if (const auto *value = defaults.option(key))
             candidate.config.set_key_value(key, value->clone());
@@ -294,9 +296,13 @@ void PresetBundle::save_physical_unit(const Preset &source, PhysicalPrinter conn
     if (!staged_machines.save_current_preset(machine_name, false, false, &candidate))
         throw std::runtime_error("The machine profile could not be saved.");
     unbound_machine_file = staged_machines.get_selected_preset().file;
-    if (assign_existing.empty())
+    if (assign_existing.empty()) {
         connection.reset_presets();
-    else
+        // A new record states the same kind of connection as its machine profile.
+        for (const auto &key : candidate.config.keys())
+            if (connection_kind(key) && connection.config.has(key))
+                connection.config.set_key_value(key, candidate.config.option(key)->clone());
+    } else
         connection.preset_names = existing->preset_names; // Keep the printer's existing machine presets.
     connection.add_preset(machine_name);
     staged_connections.save_printer(connection);
