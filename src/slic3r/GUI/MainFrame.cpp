@@ -59,6 +59,7 @@
 #include <wx/panel.h>
 #include <wx/settings.h>
 #include <wx/textentry.h>
+#include <wx/timer.h>
 #include <wx/spinctrl.h>
 #include <wx/notebook.h>
 #include <wx/listbook.h>
@@ -1827,9 +1828,9 @@ void MainFrame::init_tabpanel() {
         //select_tab(MainFrame::tpMonitor);
         m_printer_url     = evt.GetString();
         m_printer_api_key = evt.GetAPIkey();
-        if (PrinterWebView* view = PrinterWebView::if_built())
-            view->load_url(m_printer_url, m_printer_api_key);
+        apply_printer_url();
     });
+    m_printer_url_timer.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { apply_printer_url(); });
 
     m_multi_machine_page = new LazyPage<MultiMachinePage>(m_tabpanel, TAB_ID_MULTI_DEVICE, 40);
     m_lazy_pages.push_back(m_multi_machine_page);
@@ -5150,6 +5151,22 @@ void MainFrame::load_printer_url(wxString url, wxString apikey)
     evt->SetString(url);
     evt->SetAPIkey(apikey);
     wxQueueEvent(this, evt);
+}
+
+void MainFrame::apply_printer_url()
+{
+    PrinterWebView* view = PrinterWebView::if_built();
+    if (view == nullptr || wxGetApp().is_closing())
+        return;
+    // Loading runs a script that waits for WebKit in a yield loop (see in_nested_event_loop()). A dialog
+    // drains its queued events before it notices EndModal(), and a press by the assistant's dialog tool
+    // arrives queued, so a printer change saved from the Connection dialog loaded the page inside the
+    // dialog's ending loop and hung there. Load once the main loop runs again.
+    if (in_nested_event_loop()) {
+        m_printer_url_timer.StartOnce(100);
+        return;
+    }
+    view->load_url(m_printer_url, m_printer_api_key);
 }
 
 void MainFrame::load_printer_url()

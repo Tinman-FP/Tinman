@@ -2,6 +2,7 @@
 #define slic3r_PhysicalPrinterDialog_hpp_
 
 #include "libslic3r/PrintConfig.hpp"
+#include <functional>
 #include <string>
 #include <vector>
 #include <memory>
@@ -54,6 +55,7 @@ class PhysicalPrinterDialog : public DPIDialog
     Button*             m_add_unit_btn                      {nullptr};
     Button*             m_move_profiles_btn                 {nullptr};
     Button*             m_import_profiles_btn               {nullptr};
+    std::function<void()> m_after_close;
 
     void build_printhost_settings(ConfigOptionsGroup* optgroup);
     void OnOK(wxEvent& event);
@@ -65,6 +67,11 @@ class PhysicalPrinterDialog : public DPIDialog
 public:
     PhysicalPrinterDialog(wxWindow* parent);
     ~PhysicalPrinterDialog();
+
+    // Call after ShowModal() returns. Switching printers loads the Device page, whose web view waits
+    // for WebKit in a yield loop; queued from a button, the switch could run in this dialog's ending
+    // modal loop (an assistant's press arrives as a queued event) and the reply never comes.
+    void run_after_close();
 
     enum ValidationType
     {

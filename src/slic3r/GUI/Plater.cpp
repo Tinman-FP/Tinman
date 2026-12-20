@@ -3470,6 +3470,7 @@ Sidebar::Sidebar(Plater *parent)
         p->m_printer_connect->Bind(wxEVT_BUTTON, [this](wxCommandEvent &e) {
             PhysicalPrinterDialog dlg(this->GetParent());
             dlg.ShowModal();
+            dlg.run_after_close();
         });
 
         // ORCA use sync button on titlebar
