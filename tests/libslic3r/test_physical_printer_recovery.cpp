@@ -3,7 +3,9 @@
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include "libslic3r/Config.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/PrinterConnectionUpdate.hpp"
 #include "libslic3r/Utils.hpp"
 
