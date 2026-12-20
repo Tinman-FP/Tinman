@@ -45,16 +45,13 @@ bool input_pending()
 #endif
 }
 
-// True inside a wxYield() or a nested loop such as a modal dialog's, where a slice would build pages in
-// the middle of the code that is waiting. A new web view waits for WebKit in a yield loop; if the dialog
-// closes meanwhile, macOS aborts its modal session, the reply never arrives and the app hangs.
-bool in_nested_loop()
+} // namespace
+
+bool in_nested_event_loop()
 {
     const wxEventLoopBase* loop = wxEventLoopBase::GetActive();
     return loop != nullptr && (loop->IsYielding() || !loop->IsMain());
 }
-
-} // namespace
 
 IdleScheduler::IdleScheduler(std::function<int()> input_idle_ms) : m_input_idle_ms(std::move(input_idle_ms))
 {
@@ -81,7 +78,7 @@ void IdleScheduler::tick()
         stop();
         return;
     }
-    if (m_input_idle_ms() < quiet_ms || input_pending() || in_nested_loop()) {
+    if (m_input_idle_ms() < quiet_ms || input_pending() || in_nested_event_loop()) {
         start();
         return;
     }
