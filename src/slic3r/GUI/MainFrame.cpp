@@ -59,6 +59,7 @@
 #include <wx/panel.h>
 #include <wx/settings.h>
 #include <wx/textentry.h>
+#include <wx/timer.h>
 #include <wx/spinctrl.h>
 #include <wx/notebook.h>
 #include <wx/listbook.h>
