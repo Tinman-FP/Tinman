@@ -20,6 +20,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Widgets/FilamentLoad.hpp
     GUI/AboutDialog.cpp
     GUI/AboutDialog.hpp
+    GUI/AdaptiveLayerHeightDlg.cpp
+    GUI/AdaptiveLayerHeightDlg.hpp
     GUI/AdaptivePaDlg.cpp
     GUI/AdaptivePaDlg.hpp
     GUI/Accessibility.cpp

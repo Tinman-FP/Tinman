@@ -52,6 +52,7 @@
 #include <wx/base64.h>
 #include <ctime>
 #include <boost/filesystem/operations.hpp>
+#include "slic3r/GUI/AdaptiveLayerHeightDlg.hpp"
 #include "slic3r/GUI/AdaptivePaDlg.hpp"
 #include "slic3r/GUI/calib_dlg.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
@@ -4123,6 +4124,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptivePressureAdvance); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
+    // Tinman: Adaptive layer height
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Adaptive layer height"), _L("Find the thinnest and thickest layers that print well, and compare adaptive with fixed layer height"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveLayerHeight); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
     // Flow rate (Wizard Dialog)
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Flow ratio"), _L("Flow Rate Calibration"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::FlowRatio); }, "", nullptr,
@@ -4233,6 +4239,11 @@ void MainFrame::init_menubar_as_editor()
     // Tinman: Adaptive pressure advance
     append_menu_item(calib_menu, wxID_ANY, _L("Adaptive pressure advance"), _L("Measure pressure advance at several flows and accelerations, and check the result"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptivePressureAdvance); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
+    // Tinman: Adaptive layer height
+    append_menu_item(calib_menu, wxID_ANY, _L("Adaptive layer height"), _L("Find the thinnest and thickest layers that print well, and compare adaptive with fixed layer height"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveLayerHeight); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
     // Flowrate (with submenu)
@@ -5286,6 +5297,10 @@ void MainFrame::run_calibration(CalibKind calib_kind)
     }
     case CalibKind::AdaptivePressureAdvance: {
         Adaptive_PA_Dlg(this, m_plater).ShowModal();
+        break;
+    }
+    case CalibKind::AdaptiveLayerHeight: {
+        AdaptiveLayerHeightDlg(this, m_plater).ShowModal();
         break;
     }
     case CalibKind::FlowRatio: {

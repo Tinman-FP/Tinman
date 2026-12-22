@@ -60,6 +60,8 @@ class TextInput;
 
 namespace Slic3r {
 
+struct LayerHeightLimits;
+
 struct PlateData;
 typedef std::vector<PlateData*> PlateDataPtrs;
 struct PublishedMaterialEntry;
@@ -421,6 +423,13 @@ public:
     void calib_pa(const Calib_Params& params);
     // Tinman: a tower whose bands print with the filament's fixed and adaptive pressure advance in turn.
     void calib_adaptive_pa_check();
+    // Tinman: these return whether the test is on the plate. A tower whose bands each print at one of the layer heights from limits.min to limits.max.
+    bool calib_layer_ladder(const LayerHeightLimits& limits);
+    // Tinman: one part with the process's layer height and one with adaptive layer height, side by side.
+    bool calib_layer_height_comparison(float quality);
+    // Tinman: adaptive layer height for the selected objects, as the comparison's part A has it.
+    bool can_adapt_layer_heights() const;
+    void adapt_layer_heights();
     //ORCA: Add pattern parameter to calib_flowrate
     void calib_flowrate(bool is_linear, int pass, InfillPattern pattern = ipArchimedeanChords);
     void calib_temp(const Calib_Params& params);
