@@ -20,6 +20,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Widgets/FilamentLoad.hpp
     GUI/AboutDialog.cpp
     GUI/AboutDialog.hpp
+    GUI/AdaptivePaDlg.cpp
+    GUI/AdaptivePaDlg.hpp
     GUI/Accessibility.cpp
     GUI/Accessibility.hpp
     GUI/AnimatedTexture.cpp
@@ -69,6 +71,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/BuildCommit.hpp
     GUI/CrealityDiscoveryDialog.cpp
     GUI/CrealityDiscoveryDialog.hpp
+    GUI/CalibStepsDlg.cpp
+    GUI/CalibStepsDlg.hpp
     GUI/calib_dlg.cpp
     GUI/calib_dlg.hpp
     GUI/Calibration.cpp

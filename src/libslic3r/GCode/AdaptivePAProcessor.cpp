@@ -128,6 +128,9 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
             wipe_command = false;
         }
         
+        if (line == fixed_pa_tag || line == adaptive_pa_tag)
+            m_fixed_pa = line == fixed_pa_tag;
+
         // Reset next feedrate to zero enable searching for the first encountered
         // feedrate change command after the PA change tag.
         m_next_feedrate = 0;
@@ -264,7 +267,10 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                 double predicted_pa = 0;
                 double adaptive_PA_speed = 0;
             
-                if(!interpolator){ // Tool not found in the interpolator map
+                if (m_fixed_pa) { // Tinman: a fixed band of the adaptive PA check tower
+                    predicted_pa = m_config.enable_pressure_advance.get_at(m_last_config_index) ? m_config.pressure_advance.get_at(m_last_config_index) : 0;
+                    if(m_config.gcode_comments) output << "; APA: Fixed pressure advance\n";
+                } else if(!interpolator){ // Tool not found in the interpolator map
                     // Tool not found in the PA interpolator to tool map
                     predicted_pa = m_config.enable_pressure_advance.get_at(m_last_config_index) ? m_config.pressure_advance.get_at(m_last_config_index) : 0;
                     if(m_config.gcode_comments) output << "; APA: Tool doesnt have APA enabled\n";

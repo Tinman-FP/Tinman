@@ -3,16 +3,22 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cstdio>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "libslic3r/AdaptivePaTest.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/calib.hpp"
 #include "test_helpers.hpp"
 
 using namespace Slic3r;
@@ -141,4 +147,85 @@ TEST_CASE("Slicing accepts an adaptive pressure advance model typed with spaces 
 TEST_CASE("Slicing accepts an adaptive pressure advance model whose flow is below its pressure advance", "[AdaptivePressureAdvance]")
 {
     CHECK(adaptive_pa_model_warnings("0.5,0.2,2000\n0.4,0.1,10000").empty());
+}
+
+// Tinman: the check tower prints the same walls with fixed and adaptive PA in turn, and its upper half at half speed.
+TEST_CASE("The adaptive pressure advance check tower switches between fixed and adaptive bands", "[AdaptivePressureAdvance][Calib]")
+{
+    TriangleMesh tower;
+    REQUIRE(tower.ReadSTLFile((std::string(PROFILES_DIR) + "/../calib/pressure_advance/adaptive_pa_check.stl").c_str()));
+    CHECK_THAT(tower.bounding_box().size().z(), Catch::Matchers::WithinAbs(adaptive_pa_check_bands * adaptive_pa_check_band_height, 1e-3));
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "gcode_flavor",                      "klipper" },
+        { "enable_pressure_advance",           "1" },
+        { "pressure_advance",                  "0.05" },
+        { "adaptive_pressure_advance",         "1" },
+        // Adaptive PA never lands on the fixed 0.05: 0.04 at 2 mm3/s down to 0.02 at 20 mm3/s.
+        { "adaptive_pressure_advance_model",   "0.04,2,1000\n0.02,20,1000\n0.04,2,10000\n0.02,20,10000" },
+        { "layer_height",                      0.2 },
+        { "initial_layer_print_height",        0.2 },
+        { "wall_loops",                        2 },
+        { "top_shell_layers",                  0 },
+        { "bottom_shell_layers",               0 },
+        { "sparse_infill_density",             15 },
+        { "outer_wall_speed",                  100 },
+        { "inner_wall_speed",                  160 },
+        { "filament_max_volumetric_speed",     "50" },
+        { "slow_down_for_layer_cooling",       "0" },
+        { "enable_overhang_speed",             "0" },
+        { "small_perimeter_speed",             "100%" },
+        { "skirt_loops",                       0 },
+        { "brim_type",                         "no_brim" },
+        { "use_relative_e_distances",          "0" },
+    });
+    Print print;
+    Model model;
+    init_print({ tower }, print, model, config);
+    Calib_Params params;
+    params.mode = CalibMode::Calib_Adaptive_PA_Check;
+    params.step = adaptive_pa_check_band_height;
+    print.set_calib_params(params);
+    std::istringstream lines(Test::gcode(print));
+    // Its grooves and labels must not raise the "floating cantilever" warning.
+    CHECK(print.objects().front()->step_state_with_warnings(posSupportMaterial).warnings.empty());
+
+    // The PA in force and the speeds of the outer walls, by layer top.
+    std::map<double, std::set<double>> pa_by_layer, speed_by_layer;
+    double pa = -1., z = 0., speed = 0.;
+    bool   outer_wall = false;
+    for (std::string line; std::getline(lines, line);) {
+        double value = 0.;
+        if (std::sscanf(line.c_str(), ";Z:%lf", &value) == 1)
+            z = value;
+        else if (const size_t at = line.find("SET_PRESSURE_ADVANCE ADVANCE="); at == 0)
+            pa = std::stod(line.substr(std::string("SET_PRESSURE_ADVANCE ADVANCE=").size()));
+        else if (line.rfind(";TYPE:", 0) == 0)
+            outer_wall = line == ";TYPE:Outer wall";
+        else if (line.rfind("G1 ", 0) == 0) {
+            if (const size_t f = line.find(" F"); f != std::string::npos)
+                speed = std::stod(line.substr(f + 2)) / 60.;
+            const bool extrudes = line.find(" E") != std::string::npos && line.find(" E-") == std::string::npos && line.find(" X") != std::string::npos;
+            if (outer_wall && extrudes && z > 0.3) {
+                pa_by_layer[z].insert(pa);
+                speed_by_layer[z].insert(speed);
+            }
+        }
+    }
+    REQUIRE(pa_by_layer.size() > 150);
+    for (const auto &[top, values] : pa_by_layer) {
+        CAPTURE(top);
+        const double mid = top - 0.1;
+        for (const double value : values) {
+            if (adaptive_pa_check_band_is_fixed(mid, adaptive_pa_check_band_height))
+                CHECK_THAT(value, Catch::Matchers::WithinAbs(0.05, 1e-6));
+            else {
+                CHECK(value < 0.0401);
+                CHECK(value > 0.0199);
+            }
+        }
+        for (const double value : speed_by_layer[top])
+            CHECK_THAT(value, Catch::Matchers::WithinAbs(adaptive_pa_check_band_is_slow(mid, adaptive_pa_check_band_height) ? 50. : 100., 0.5));
+    }
 }

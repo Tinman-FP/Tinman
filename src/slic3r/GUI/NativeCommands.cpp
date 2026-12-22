@@ -278,6 +278,8 @@ std::vector<NativeCommand> build_command_catalog()
         [](const std::string&) { return calib_command(CalibKind::MaxVolumetric); });
     add_with_icon("calib_pressure_advance", L("Pressure Advance Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::PressureAdvance); });
+    add_with_icon("calib_adaptive_pressure_advance", L("Adaptive Pressure Advance Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
+        [](const std::string&) { return calib_command(CalibKind::AdaptivePressureAdvance); });
     add_with_icon("calib_flow_ratio", L("Flow Ratio Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::FlowRatio); });
     add_with_icon("calib_retraction", L("Retraction Calibration"), L("Calibration"), "param_retraction",

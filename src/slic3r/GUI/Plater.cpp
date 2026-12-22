@@ -32,7 +32,9 @@
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
+#include "libslic3r/AdaptivePaTest.hpp"
 #include "libslic3r/CommonDefs.hpp"
+#include "libslic3r/GCode/AdaptivePAProcessor.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include <cstdio>
 #include "libslic3r/LocalesUtils.hpp"
@@ -18688,6 +18690,81 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
 
     _calib_apply_belt_mode();
     _calib_pa_select_added_objects();
+}
+
+void Plater::calib_adaptive_pa_check()
+{
+    const auto show = [this](const wxString& text) { MessageDialog(this, text, _L("Adaptive pressure advance"), wxICON_WARNING | wxOK).ShowModal(); };
+    // The filament open for editing, which is the one the tower prints with.
+    const auto has_adaptive_pa = []() {
+        const DynamicPrintConfig& filament = wxGetApp().preset_bundle->filaments.get_edited_preset().config;
+        const auto*               enabled  = filament.option<ConfigOptionBools>("enable_pressure_advance");
+        const auto*               adaptive = filament.option<ConfigOptionBools>("adaptive_pressure_advance");
+        const auto*               pa_model = filament.option<ConfigOptionStrings>("adaptive_pressure_advance_model");
+        if (enabled == nullptr || adaptive == nullptr || pa_model == nullptr || pa_model->empty())
+            return false;
+        for (size_t i = 0; i < pa_model->size(); ++i)
+            if (enabled->get_at(i) && adaptive->get_at(i) && AdaptivePAProcessor::adaptive_pa_model_has_measurements(pa_model->get_at(i)) &&
+                AdaptivePAProcessor::validate_adaptive_pa_model(pa_model->get_at(i)).empty())
+                return true;
+        return false;
+    };
+    const wxString no_readings = _L("This filament has no adaptive pressure advance measurements yet. Print the patterns and save their readings first.");
+    if (!has_adaptive_pa()) {
+        show(no_readings);
+        return;
+    }
+    double angle_rad = 0.;
+    Vec3d  axis      = Vec3d::UnitX();
+    if (belt_calib_rotation_params(angle_rad, axis)) {
+        show(_L("The adaptive pressure advance check is not enabled yet on belt printers."));
+        return;
+    }
+
+    if (new_project(false, false, _L("Adaptive Pressure Advance Check")) == wxID_CANCEL)
+        return;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+    // The new project drops the measurements if the user chose to discard the filament's unsaved changes.
+    if (!has_adaptive_pa()) {
+        show(no_readings);
+        return;
+    }
+    if (!add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/adaptive_pa_check.stl"))
+        return;
+
+    DynamicPrintConfig& print_config    = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    DynamicPrintConfig& filament_config = wxGetApp().preset_bundle->filaments.get_edited_preset().config;
+    print_config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    // The layers are short: slowed for cooling, all the bands would print alike.
+    filament_config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{1.0f});
+
+    // Infill, so that the walls start and end next to another speed, and no solid layers.
+    ModelConfigObject& obj_cfg = model().objects[0]->config;
+    obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    obj_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+    obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(2));
+    obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(15));
+    obj_cfg.set_key_value("fuzzy_skin", new ConfigOptionEnum<FuzzySkinType>(FuzzySkinType::None));
+    set_calibration_brim(obj_cfg, btOuterOnly, 4., print_config);
+
+    disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
+    changed_objects({ 0 });
+    for (const Preset::Type type : {Preset::TYPE_PRINT, Preset::TYPE_FILAMENT}) {
+        wxGetApp().get_tab(type)->update_dirty();
+        wxGetApp().get_tab(type)->reload_config();
+    }
+    _calib_pa_select_added_objects();
+
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_Adaptive_PA_Check;
+    params.start = 0.;
+    params.end   = adaptive_pa_check_bands * adaptive_pa_check_band_height;
+    params.step  = adaptive_pa_check_band_height;
+    p->background_process.fff_print()->set_calib_params(params);
 }
 
 void Plater::_calib_pa_select_added_objects() {

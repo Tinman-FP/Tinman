@@ -419,6 +419,8 @@ public:
 
     // SoftFever
     void calib_pa(const Calib_Params& params);
+    // Tinman: a tower whose bands print with the filament's fixed and adaptive pressure advance in turn.
+    void calib_adaptive_pa_check();
     //ORCA: Add pattern parameter to calib_flowrate
     void calib_flowrate(bool is_linear, int pass, InfillPattern pattern = ipArchimedeanChords);
     void calib_temp(const Calib_Params& params);

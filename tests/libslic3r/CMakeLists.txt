@@ -25,6 +25,8 @@ add_executable(${_TEST_NAME}_tests
     test_bambu_networking.cpp
     test_belt_brim.cpp
     test_buildvolume.cpp
+    # The adaptive pressure advance test: its patterns, its readings and its check tower's bands.
+    test_adaptive_pa_test.cpp
     test_calib.cpp
     test_clipper_offset.cpp
     test_clipper_utils.cpp

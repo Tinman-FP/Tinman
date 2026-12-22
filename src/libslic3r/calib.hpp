@@ -35,7 +35,8 @@ enum class CalibMode : int {
     Calib_Retraction_tower,
     Calib_Input_shaping_freq,
     Calib_Input_shaping_damp,
-    Calib_Cornering
+    Calib_Cornering,
+    Calib_Adaptive_PA_Check // Tinman: bands of fixed and adaptive PA in turn, step mm tall (AdaptivePaTest.hpp)
 };
 
 enum class CalibState { Start = 0, Preset, Calibration, CoarseSave, FineCalibration, Save, Finish };
@@ -503,7 +504,8 @@ private:
 
     double pattern_shift() const;
 
-    const Calib_Params &m_params;
+    // Tinman: a copy. The pattern stays in the model after the dialog that made it changed its values or closed.
+    const Calib_Params m_params;
 
     // Belt printers get belt kinematics installed on it (_refresh_writer);
     // shared_ptr keeps the class copyable — the writer is rebuilt by

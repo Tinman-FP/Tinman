@@ -54,6 +54,13 @@ public:
      * Call this when changing tools or in any other case where the internally assumed last PA value may be incorrect
      */
     void resetPreviousPA(double PA){ m_last_predicted_pa = PA; };
+
+    /**
+     * @brief Tinman: a line of its own in a layer's G-code that turns adaptive PA off, for the fixed PA of the filament,
+     * or on again. The adaptive PA check tower writes one at the start of every layer.
+     */
+    static constexpr const char *fixed_pa_tag    = "; ADAPTIVE_PA: off";
+    static constexpr const char *adaptive_pa_tag = "; ADAPTIVE_PA: on";
     
     /**
      * @brief Validates an adaptive pressure advance model string.
@@ -95,6 +102,7 @@ private:
     double m_current_feedrate; ///< Current, latest feedrate.
     double m_modal_feedrate; ///< Feedrate the last move with an F word set, travels and wipes included: what an extrusion without its own G1 F runs at.
     int m_last_config_index; ///< Filament config index of the last PA_CHANGE tag.
+    bool m_fixed_pa{false}; ///< Tinman: whether fixed_pa_tag came after the last adaptive_pa_tag.
     bool m_enabled{false}; ///< Whether any filament config index has both PA and adaptive PA on, the only ones that emit PA_CHANGE tags.
 
     std::regex m_pa_change_pattern; ///< Regular expression to detect PA_CHANGE pattern.
