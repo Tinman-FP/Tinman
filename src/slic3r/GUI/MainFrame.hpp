@@ -145,6 +145,7 @@ enum class CalibKind : int
     Temperature, 
     MaxVolumetric, 
     PressureAdvance, 
+    AdaptivePressureAdvance,
     FlowRatio, 
     Retraction,
     Cornering, 

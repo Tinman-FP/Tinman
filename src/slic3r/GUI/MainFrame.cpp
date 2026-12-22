@@ -52,6 +52,7 @@
 #include <wx/base64.h>
 #include <ctime>
 #include <boost/filesystem/operations.hpp>
+#include "slic3r/GUI/AdaptivePaDlg.hpp"
 #include "slic3r/GUI/calib_dlg.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
 #include "slic3r/GUI/UnsavedChangesDialog.hpp"
@@ -4117,6 +4118,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::PressureAdvance); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
 
+    // Tinman: Adaptive pressure advance
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Adaptive pressure advance"), _L("Measure pressure advance at several flows and accelerations, and check the result"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptivePressureAdvance); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
     // Flow rate (Wizard Dialog)
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Flow ratio"), _L("Flow Rate Calibration"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::FlowRatio); }, "", nullptr,
@@ -4223,6 +4229,11 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("Pressure advance"), _L("Pressure advance"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::PressureAdvance); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
+
+    // Tinman: Adaptive pressure advance
+    append_menu_item(calib_menu, wxID_ANY, _L("Adaptive pressure advance"), _L("Measure pressure advance at several flows and accelerations, and check the result"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptivePressureAdvance); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
 
     // Flowrate (with submenu)
     // ORCA: Flow rate (Wizard Dialog)
@@ -5271,6 +5282,10 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         if (!m_pa_calib_dlg)
             m_pa_calib_dlg = new PA_Calibration_Dlg((wxWindow*) this, wxID_ANY, m_plater);
         m_pa_calib_dlg->ShowModal();
+        break;
+    }
+    case CalibKind::AdaptivePressureAdvance: {
+        Adaptive_PA_Dlg(this, m_plater).ShowModal();
         break;
     }
     case CalibKind::FlowRatio: {

@@ -56,6 +56,7 @@ inline std::string tuning_guide_url(std::string path)
         {"others_settings_special_mode", "17-others-tab#special-mode"},
         {"preferences_sync_switch", "23-application-and-project-help#profiles-sync-and-preservation"},
         {"pressure_advance_calib", "04-pressure-advance"},
+        {"pressure_advance_calib#adaptive", "04-pressure-advance#adaptive-pa"},
         {"printer_basic_information_accessory", "22-filament-and-printer-settings#accessories-and-tool-changes"},
         {"printer_basic_information_adaptive_bed_mesh", "22-filament-and-printer-settings#bed-mesh-and-first-layer-baseline"},
         {"printer_basic_information_advanced", "22-filament-and-printer-settings#firmware-and-g-code"},

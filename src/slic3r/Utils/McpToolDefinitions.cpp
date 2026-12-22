@@ -182,11 +182,12 @@ json build_definitions()
     tools.push_back(tool("calibrate",
                          "Starts a test from the Calibration menu for the selected printer and filament. Most tests open their "
                          "settings dialog: read it and answer it with the `dialog` tool (fill the fields, press OK). Tuning Guide "
-                         "tests are added to a new project directly.",
+                         "tests are added to a new project directly. \"adaptive_pressure_advance\" has a button for each of its "
+                         "steps: print the patterns, then open it again to save their readings and to print the check tower.",
                          object_schema({{"test",
                                          {{"type", "string"},
                                           {"enum",
-                                           {"temperature", "max_flowrate", "pressure_advance", "flow_ratio", "retraction", "cornering",
+                                           {"temperature", "max_flowrate", "pressure_advance", "adaptive_pressure_advance", "flow_ratio", "retraction", "cornering",
                                             "input_shaping_frequency", "input_shaping_damping", "vfa", "guide_benchy",
                                             "guide_first_layer", "guide_full_bed_first_layer", "guide_bond_check", "guide_cooling",
                                             "guide_cooling_to_65", "guide_dimensional", "guide_seams", "guide_top_surface", "guide_val01"}}}}},

@@ -56,6 +56,7 @@ static const std::pair<CalibMode, const char *> calib_mode_names[] = {
     {CalibMode::Calib_Input_shaping_freq, "input_shaping_frequency"},
     {CalibMode::Calib_Input_shaping_damp, "input_shaping_damping"},
     {CalibMode::Calib_Cornering, "cornering"},
+    {CalibMode::Calib_Adaptive_PA_Check, "adaptive_pa_check"},
 };
 
 std::string calib_params_to_json(const Calib_Params &params)

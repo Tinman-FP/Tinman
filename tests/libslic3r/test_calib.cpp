@@ -6,12 +6,14 @@
 #include <iterator>
 #include "libslic3r/CustomGCode.hpp"
 #include <sstream>
+#include <memory>
 #include <string>
 #include <limits>
 #include <map>
 #include <optional>
 #include <vector>
 
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -1070,4 +1072,36 @@ TEST_CASE("A calibration's settings survive being saved as text", "[Calib][Regre
         CHECK(kept.mode == CalibMode::Calib_PA_Tower);
         CHECK(kept.start == 0.02);
     }
+}
+
+TEST_CASE("A PA pattern keeps the range it was made with", "[Calib]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"gcode_flavor", "klipper"}});
+    Model        model;
+    ModelObject *object = model.add_object("cube", "", make_cube(20, 20, 20));
+    object->add_instance();
+    auto params   = std::make_unique<Calib_Params>();
+    params->mode  = CalibMode::Calib_PA_Pattern;
+    params->start = 0.01;
+    params->end   = 0.03;
+    params->step  = 0.005;
+    CalibPressureAdvancePattern pattern(*params, config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0));
+    const double                width = pattern.print_size_x();
+
+    // The dialog is opened again with another range, then closed.
+    params->start = 1.;
+    params->step  = 0.1;
+    params->end   = 5.;
+    CHECK(pattern.print_size_x() == width);
+    params.reset();
+
+    std::string gcode;
+    for (const CustomGCode::Item &item : pattern.generate_custom_gcodes(config, /* is_bbl_machine */ false, *object, Vec3d(0, 0, 0)).gcodes)
+        gcode += item.extra;
+    for (const char *value : {"ADVANCE=0.01;", "ADVANCE=0.015;", "ADVANCE=0.02;", "ADVANCE=0.025;", "ADVANCE=0.03;"}) {
+        INFO(value);
+        CHECK(gcode.find(value) != std::string::npos);
+    }
+    CHECK(gcode.find("ADVANCE=1") == std::string::npos);
 }

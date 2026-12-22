@@ -12,6 +12,7 @@
 #include "GCode/SmallAreaInfillFlowCompensator.hpp"
 #include "GCode/CoolingBuffer.hpp"
 #include "GCode/AdaptivePAProcessor.hpp"
+#include "AdaptivePaTest.hpp"
 #include "CustomGCode.hpp"
 #include "GCode/TimelapsePosPicker.hpp"
 #include "ExPolygon.hpp"
@@ -7486,6 +7487,24 @@ LayerResult GCode::process_layer(
             gcode += writer().set_pressure_advance(this->interpolate_value_across_layers(static_cast<float>(print.calib_params().start),
                                                                                          static_cast<float>(print.calib_params().end),
                                                                                          static_cast<float>(print.calib_params().step)));
+            break;
+        }
+        case CalibMode::Calib_Adaptive_PA_Check: {
+            // Tinman: bands of fixed and adaptive PA in turn. The band comes from the layer's middle, so a layer whose
+            // top is on a band's edge stays in its band.
+            const double z     = calib_z - 0.5 * layer.height;
+            const double band  = print.calib_params().step;
+            gcode += adaptive_pa_check_band_is_fixed(z, band) ? AdaptivePAProcessor::fixed_pa_tag : AdaptivePAProcessor::adaptive_pa_tag;
+            gcode += '\n';
+            if (adaptive_pa_check_band_is_slow(z, band) && !layer.regions().empty()) {
+                const PrintRegionConfig &region = layer.regions().front()->region().config();
+                for (const auto &[key, speeds] : {std::pair{"outer_wall_speed", &region.outer_wall_speed}, std::pair{"inner_wall_speed", &region.inner_wall_speed}}) {
+                    auto *slow = new ConfigOptionFloatsNullable(speeds->values);
+                    for (double &speed : slow->values)
+                        speed *= 0.5;
+                    m_calib_config.set_key_value(key, slow);
+                }
+            }
             break;
         }
         case CalibMode::Calib_Temp_Tower: {
