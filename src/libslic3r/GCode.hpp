@@ -711,6 +711,8 @@ protected:
 
     // BBS
     LiftType to_lift_type(ZHopType z_hop_types);
+    // The type of the lift written in place at a tool change, for the current filament.
+    LiftType toolchange_lift_type() const;
 
     std::set<ObjectInstanceID>      m_objsWithBrim; // indicates the object instances with brim
     // Cache for custom seam enforcers/blockers for each layer.

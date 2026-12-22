@@ -626,13 +626,19 @@ TEST_CASE("Toolchange gcode is bracketed against FanMover splitting its moves", 
 // spiral, which drew a circle over the part on tool changers set to Normal Lift (the CORE One INDX profiles).
 TEST_CASE("The lift before a direct toolchange follows the filament's Z-hop type", "[MultiFilament][Regression]")
 {
-    const auto [z_hop_type, spiral] = GENERATE(table<std::string, bool>({
-        {"Normal Lift", false},
-        {"Slope Lift", true},
-        {"Spiral Lift", true},
-        {"Auto Lift", true},
+    // Slope Lift has no travel to climb along here. It spirals where the filaments share a nozzle, and lifts straight
+    // up on a tool changer.
+    const auto [z_hop_type, tool_changer, spiral] = GENERATE(table<std::string, bool, bool>({
+        {"Normal Lift", false, false},
+        {"Slope Lift", false, true},
+        {"Spiral Lift", false, true},
+        {"Auto Lift", false, true},
+        {"Normal Lift", true, false},
+        {"Slope Lift", true, false},
+        {"Spiral Lift", true, true},
+        {"Auto Lift", true, true},
     }));
-    CAPTURE(z_hop_type);
+    CAPTURE(z_hop_type, tool_changer);
     const std::string marker = "; change filament here";
     DynamicPrintConfig config = multifilament_config(2, {
         { "skirt_loops",           0 },
@@ -648,6 +654,19 @@ TEST_CASE("The lift before a direct toolchange follows the filament's Z-hop type
         // spiral's circle would leave the bed, so the bed has to take them in.
         { "printable_area",        "-100x-100,100x-100,100x100,-100x100" },
     });
+    if (tool_changer) {
+        config.set_num_extruders(2);
+        config.set_deserialize_strict({
+            { "single_extruder_multi_material", false },
+            { "nozzle_diameter",                "0.4,0.4" },
+            { "printer_extruder_id",            "1,2" },
+            { "printer_extruder_variant",       "Direct Drive Standard,Direct Drive Standard" },
+            { "extruder_printable_height",      "0,0" },
+            { "filament_map_mode",              "Manual" },
+            { "filament_map",                   "1,2" },
+        });
+        size_flush_to_nozzles(config);
+    }
     const std::vector<std::vector<Slic3r::ConfigBase::SetDeserializeItem>> per_object_overrides = {
         {}, { { "outer_wall_filament_id", "2" }, { "inner_wall_filament_id", "2" } }
     };
