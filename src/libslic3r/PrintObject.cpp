@@ -1124,13 +1124,18 @@ void PrintObject::clear_overhangs_for_lift()
     }
 }
 
+double PrintObject::wall_nozzle_diameter() const
+{
+    return nozzle_diameter_for_filament(m_print->config(), this->num_printing_regions() > 0 ? this->printing_region(0).config().outer_wall_filament_id.value : 0,
+                                        m_print->is_BBL_printer());
+}
+
 static const float g_min_overhang_percent_for_lift = 0.3f;
 
 void PrintObject::detect_overhangs_for_lift()
 {
     if (this->set_started(posDetectOverhangsForLift)) {
-        const double nozzle_diameter = m_print->config().nozzle_diameter.get_at(0);
-        const coordf_t line_width = this->config().get_abs_value("line_width", nozzle_diameter);
+        const coordf_t line_width = this->config().get_abs_value("line_width", this->wall_nozzle_diameter());
 
         const float min_overlap = line_width * g_min_overhang_percent_for_lift;
         size_t num_layers = this->layer_count();
@@ -4848,7 +4853,7 @@ static void apply_to_print_region_config(PrintRegionConfig &out, const DynamicPr
     }
 }
 
-PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &default_or_parent_region_config, const DynamicPrintConfig *layer_range_config, const ModelVolume &volume, size_t num_extruders, std::vector<int>& variant_index)
+PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &default_or_parent_region_config, const DynamicPrintConfig *layer_range_config, const ModelVolume &volume, size_t num_extruders, std::vector<int>& variant_index, double line_width_nozzle)
 {
     PrintRegionConfig config = default_or_parent_region_config;
     FeatureFilamentOverrideMask feature_overrides;
@@ -4878,6 +4883,8 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &defau
         assert(volume.is_model_part());
     	apply_to_print_region_config(config, *layer_range_config, feature_overrides, variant_index);
     }
+    // The settings of the object, the part or the height range may bring widths in mm of their own.
+    line_widths_to_nozzle_percent(config, line_width_nozzle);
     // Resolve feature defaults and clamp invalid extruders to index 1.
     clamp_feature_filament_to_valid(config.sparse_infill_filament_id, num_extruders);
     clamp_feature_filament_to_valid(config.outer_wall_filament_id, num_extruders);
@@ -4974,7 +4981,7 @@ SlicingParameters PrintObject::slicing_parameters(const DynamicPrintConfig &full
 		if (model_volume->is_model_part()) {
 			PrintRegion::collect_object_printing_extruders(
 				print_config,
-				region_config_from_model_volume(default_region_config, nullptr, *model_volume, filament_extruders, variant_index),
+				region_config_from_model_volume(default_region_config, nullptr, *model_volume, filament_extruders, variant_index, 0.),
                 object_config.brim_type != btNoBrim && object_config.brim_width > 0.,
 				object_extruders);
 			for (const std::pair<const t_layer_height_range, ModelConfig> &range_and_config : model_object.layer_config_ranges)
@@ -4986,7 +4993,7 @@ SlicingParameters PrintObject::slicing_parameters(const DynamicPrintConfig &full
 					range_and_config.second.has("bottom_surface_filament_id"))
 					PrintRegion::collect_object_printing_extruders(
 						print_config,
-						region_config_from_model_volume(default_region_config, &range_and_config.second.get(), *model_volume, filament_extruders, variant_index),
+						region_config_from_model_volume(default_region_config, &range_and_config.second.get(), *model_volume, filament_extruders, variant_index, 0.),
                         object_config.brim_type != btNoBrim && object_config.brim_width > 0.,
 						object_extruders);
 		}
@@ -5438,10 +5445,18 @@ void PrintObject::combine_infill()
 
         // Limit the number of combined layers to the maximum height allowed by this regions' nozzle.
         //FIXME limit the layer height to max_layer_height
-        double nozzle_diameter = std::min(
-            nozzle_diameter_for_filament(this->print()->config(), region.config().sparse_infill_filament_id.value, this->print()->is_BBL_printer()),
-            nozzle_diameter_for_filament(this->print()->config(), region.config().internal_solid_filament_id.value, this->print()->is_BBL_printer()));
-        
+        const auto nozzle_of = [this](int filament_id) {
+            return nozzle_diameter_for_filament(this->print()->config(), filament_id, this->print()->is_BBL_printer());
+        };
+        const double sparse_nozzle = nozzle_of(region.config().sparse_infill_filament_id.value);
+        const double solid_nozzle  = nozzle_of(region.config().internal_solid_filament_id.value);
+        double nozzle_diameter = std::min(sparse_nozzle, solid_nozzle);
+        // The nozzle that prints the combined infill may be the larger one: let it, as far as its lines are wide.
+        if (const double infill_nozzle = use_solid_infill ? solid_nozzle : sparse_nozzle; infill_nozzle > nozzle_diameter) {
+            const double line_width = region.flow(*this, use_solid_infill ? frSolidInfill : frInfill, m_config.layer_height.value).width();
+            nozzle_diameter = std::clamp(line_width, nozzle_diameter, infill_nozzle);
+        }
+
         //Orca: Limit combination of infill to up to infill_combination_max_layer_height
         const double infill_combination_max_layer_height = region.config().infill_combination_max_layer_height.get_abs_value(nozzle_diameter);
         nozzle_diameter = infill_combination_max_layer_height > 0 ? std::min(infill_combination_max_layer_height, nozzle_diameter) : nozzle_diameter;

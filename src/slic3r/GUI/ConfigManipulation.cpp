@@ -796,6 +796,10 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
         const auto *belt_opt = printer_cfg.option<ConfigOptionBool>("belt_printer");
         if (belt_opt)
             is_belt_printer = belt_opt->value;
+        // Only nozzles of different sizes need line widths that follow the nozzle.
+        const auto *nozzles = printer_cfg.option<ConfigOptionFloats>("nozzle_diameter");
+        toggle_line("line_width_nozzle_diameter", nozzles != nullptr && ! nozzles->values.empty() &&
+            *std::max_element(nozzles->values.begin(), nozzles->values.end()) - *std::min_element(nozzles->values.begin(), nozzles->values.end()) > EPSILON);
         const auto *axis  = printer_cfg.option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation");
         const auto *angle = printer_cfg.option<ConfigOptionFloat>("belt_slice_rotation_angle");
         if (is_belt_printer && axis != nullptr && angle != nullptr) {

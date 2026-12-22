@@ -2411,6 +2411,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInts,               during_print_exhaust_fan_speed))
     ((ConfigOptionInts,               complete_print_exhaust_fan_speed))
     ((ConfigOptionFloatOrPercent,     initial_layer_line_width))
+    ((ConfigOptionFloat,              line_width_nozzle_diameter))
     ((ConfigOptionFloat,              initial_layer_print_height))
     ((ConfigOptionFloatsNullable,     initial_layer_speed))
 
@@ -3195,6 +3196,17 @@ static bool has_zero_flush_volume_for_used_filaments(const std::vector<T> &fv_ma
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id);
 
 double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, bool is_bbl_printer);
+
+// The configured nozzle diameter that a Flow carries as a float; the smallest nozzle when none matches.
+double configured_nozzle_diameter(const PrintConfig &config, float nozzle_diameter);
+
+// Tinman: line widths in mm suit one nozzle size. On a printer whose nozzles differ in size this is the
+// size they were made for (line_width_nozzle_diameter), otherwise 0: use the widths as they are.
+double line_width_reference_nozzle(const ConfigBase &config);
+
+// Turns the line widths in mm into percents of nozzle_diameter, so that each line follows the nozzle that
+// prints it. Widths in percent and automatic widths stay as they are, as does everything when it is 0.
+void line_widths_to_nozzle_percent(ConfigBase &config, double nozzle_diameter);
 
 } // namespace Slic3r
 

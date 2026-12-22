@@ -59,12 +59,36 @@ bool prime_tower_is_printed(const ConfigBase &config, int used_filaments, int nu
     return !((used_filaments == 1 && !has_mixed_filament) || (by_object && num_objects > 1));
 }
 
-WipeTowerType resolve_wipe_tower_type(const ConfigBase &config)
+static bool is_bambu_lab(const ConfigBase &config)
 {
     // printer_model is what the CLI keys its Bambu Lab detection on; the GUI's vendor flag
     // agrees for every shipped profile.
-    if (const auto *model = dynamic_cast<const ConfigOptionString *>(config.option("printer_model"));
-        model != nullptr && model->value.compare(0, 9, "Bambu Lab") == 0)
+    const auto *model = dynamic_cast<const ConfigOptionString *>(config.option("printer_model"));
+    return model != nullptr && model->value.compare(0, 9, "Bambu Lab") == 0;
+}
+
+double wipe_tower_nozzle_diameter(const ConfigBase &config, const std::vector<unsigned int> &filament_ids)
+{
+    const auto *nozzles = dynamic_cast<const ConfigOptionFloats *>(option_of(config, "nozzle_diameter"));
+    if (nozzles == nullptr || nozzles->values.empty())
+        return 0.4;
+    if (filament_ids.empty())
+        return nozzles->values.front();
+    // As in nozzle_diameter_for_filament(): only Bambu Lab printers map filaments to nozzles.
+    const auto *map      = is_bambu_lab(config) ? dynamic_cast<const ConfigOptionInts *>(option_of(config, "filament_map")) : nullptr;
+    double      smallest = std::numeric_limits<double>::max();
+    double      largest  = 0.;
+    for (const unsigned int id : filament_ids) {
+        const double diameter = nozzles->get_at(map != nullptr && id < map->values.size() ? size_t(map->values[id] - 1) : id);
+        smallest = std::min(smallest, diameter);
+        largest  = std::max(largest, diameter);
+    }
+    return largest - smallest < EPSILON ? smallest : std::sqrt(smallest * largest);
+}
+
+WipeTowerType resolve_wipe_tower_type(const ConfigBase &config)
+{
+    if (is_bambu_lab(config))
         return WipeTowerType::Type1;
     // By value, not by concrete type: a static PrintConfig holds ConfigOptionEnum<T>, a
     // DynamicConfig built from presets holds ConfigOptionEnumGeneric, and both answer getInt().
@@ -142,7 +166,7 @@ WipeTowerFootprint estimate_wipe_tower_footprint(const ConfigBase &config, WipeT
     const double rib_width        = opt_float("wipe_tower_rib_width");
     const double extra_rib_length = opt_float("wipe_tower_extra_rib_length");
     const auto  *nozzle_opt       = floats_of("nozzle_diameter");
-    const double nozzle_diameter  = (nozzle_opt != nullptr && !nozzle_opt->values.empty()) ? nozzle_opt->values.front() : 0.4;
+    const double nozzle_diameter  = wipe_tower_nozzle_diameter(config, filament_ids);
     const bool   dual_nozzle      = nozzle_opt != nullptr && nozzle_opt->values.size() == 2;
     const bool   rib_wall         = opt_enum("wipe_tower_wall_type", int(WipeTowerWallType::wtwRectangle)) == int(WipeTowerWallType::wtwRib);
     const bool   smooth_timelapse = opt_enum("timelapse_type", int(TimelapseType::tlTraditional)) == int(TimelapseType::tlSmooth);

@@ -176,6 +176,9 @@ public:
     // If per layer extruder switches are inserted by the G-code preview slider, this value contains the new (1 based) extruder, with which the whole object layer is being printed with.
     // If not overriden, it is set to 0.
     unsigned int 				extruder_override = 0;
+    // The plate prints with nozzles of different sizes. Lines sized for one nozzle must not go to another, so
+    // nothing of the print is offered for purging.
+    bool                        nozzle_sizes_differ = false;
     // Should a skirt be printed at this layer?
     // Layers are marked for infinite skirt aka draft shield. Not all the layers have to be printed.
     bool                        has_skirt = false;

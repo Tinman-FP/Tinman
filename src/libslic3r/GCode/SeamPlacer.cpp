@@ -1905,10 +1905,10 @@ void SeamPlacer::align_seam_points(const PrintObject *po, const SeamPlacerImpl::
 
   //gather vector of all seams on the print_object - pair of layer_index and seam__index within that layer
   const std::vector<PrintObjectSeamData::LayerSeams> &layers = m_seam_per_object[po].layers;
-  // Share the largest nozzle diameter between contour bounds and corner protection.
+  // Share the largest nozzle diameter that prints outer walls between contour bounds and corner protection.
   double max_nozzle_diameter = 0.0;
-  for (double diameter : po->print()->config().nozzle_diameter.values)
-    max_nozzle_diameter = std::max(max_nozzle_diameter, diameter);
+  for (const PrintRegion &region : po->all_regions())
+    max_nozzle_diameter = std::max(max_nozzle_diameter, nozzle_diameter_for_filament(po->print()->config(), region.config().outer_wall_filament_id, po->print()->is_BBL_printer()));
   // Reuse immutable contour geometry across all alternative string starts.
   std::unique_ptr<SeamContour::Resolver> contour_resolver;
   {

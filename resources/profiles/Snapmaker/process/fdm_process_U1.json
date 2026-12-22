@@ -14,6 +14,7 @@
 	"outer_wall_line_width": "0.42",
 	"outer_wall_speed": "120",
 	"line_width": "0.45",
+	"line_width_nozzle_diameter": "0.4",
 	"infill_direction": "45",
 	"sparse_infill_density": "15%",
 	"sparse_infill_pattern": "crosshatch",

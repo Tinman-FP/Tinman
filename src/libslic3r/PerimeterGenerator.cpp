@@ -899,8 +899,9 @@ void PerimeterGenerator::split_top_surfaces(const ExPolygons &orig_polygons, ExP
     // increase by half peri the inner space to fill the frontier between last and stored.
     top_fills = union_ex(top_fills, top_polygons);
     //set the clip to the external wall but go back inside by infill_extrusion_width/2 to be sure the extrusion won't go outside even with a 100% overlap.
-    double infill_spacing_unscaled = this->config->sparse_infill_line_width.get_abs_value(nozzle_diameter);
-    if (infill_spacing_unscaled == 0) infill_spacing_unscaled = Flow::auto_extrusion_width(frInfill, nozzle_diameter);
+    const double infill_nozzle_diameter = this->print_config->nozzle_diameter.get_at(this->config->sparse_infill_filament_id - 1);
+    double infill_spacing_unscaled = this->config->sparse_infill_line_width.get_abs_value(infill_nozzle_diameter);
+    if (infill_spacing_unscaled == 0) infill_spacing_unscaled = Flow::auto_extrusion_width(frInfill, infill_nozzle_diameter);
     fill_clip = offset_ex(orig_polygons, double(ext_perimeter_spacing / 2.) - scale_(infill_spacing_unscaled / 2.));
     // ExPolygons oldLast = last;
 
@@ -3059,7 +3060,10 @@ void PerimeterGenerator::process_arachne()
                            apply_precise_outer_wall? -float(ext_perimeter_width - ext_perimeter_spacing )
                                                      : -float(ext_perimeter_width / 2. - ext_perimeter_spacing / 2.));
         
-            Arachne::WallToolPathsParams input_params = Arachne::make_paths_params(this->layer_id, *object_config, *print_config);
+            // Outer and inner walls come from one set of beads, so the finer of their nozzles sets the limits.
+            const double wall_nozzle_diameter = std::min(configured_nozzle_diameter(*print_config, ext_perimeter_flow.nozzle_diameter()),
+                                                         configured_nozzle_diameter(*print_config, perimeter_flow.nozzle_diameter()));
+            Arachne::WallToolPathsParams input_params = Arachne::make_paths_params(this->layer_id, *object_config, wall_nozzle_diameter);
             // Set params is_top_or_bottom_layer for adjusting short-wall removal sensitivity.
             input_params.is_top_or_bottom_layer = (is_bottom_layer || is_topmost_layer) ? true : false;
 
@@ -3531,10 +3535,11 @@ bool PerimeterGeneratorLoop::is_internal_contour() const
 // ambiguity resolves low: it may keep a sliver that was never printed, but it never drops one that was.
 ExPolygons PerimeterGenerator::printable_slices(const ExPolygons &slices) const
 {
-    double min_width = *std::min_element(print_config->nozzle_diameter.values.begin(),
-                                         print_config->nozzle_diameter.values.end()) / 3.;
+    const double min_nozzle_diameter = *std::min_element(print_config->nozzle_diameter.values.begin(),
+                                                         print_config->nozzle_diameter.values.end());
+    double min_width = min_nozzle_diameter / 3.;
     if (object_config->wall_generator.value == PerimeterGeneratorType::Arachne) {
-        const double min_feature_size = Arachne::make_paths_params(layer_id, *object_config, *print_config).min_feature_size;
+        const double min_feature_size = Arachne::make_paths_params(layer_id, *object_config, min_nozzle_diameter).min_feature_size;
         // Spiral vase can put a classic layer under an Arachne one, so there both limits apply.
         min_width = print_config->spiral_mode ? std::min(min_width, min_feature_size) : min_feature_size;
     }

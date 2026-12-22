@@ -1547,6 +1547,7 @@ static std::vector<std::string> s_Preset_print_options{
     "top_bottom_infill_wall_overlap",
     "bridge_flow",
     "bridge_line_width",
+    "line_width_nozzle_diameter",
     "internal_bridge_flow",
     "elefant_foot_compensation",
     "elefant_foot_compensation_layers",

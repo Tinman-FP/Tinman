@@ -643,6 +643,12 @@ static void apply_first_layer_order(const DynamicPrintConfig* config, std::vecto
     }
 }
 
+// The width of the lines the outer walls of a region are printed with, for a width in mm or in percent.
+static double outer_wall_width(const Print &print, const PrintRegion &region, const ConfigOptionFloatOrPercent &width)
+{
+    return width.get_abs_value(nozzle_diameter_for_filament(print.config(), region.config().outer_wall_filament_id, print.is_BBL_printer()));
+}
+
 // BBS
 std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Print& print)
 {
@@ -655,7 +661,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
         for(auto layer : object->layers()){
             for(auto layerm : layer->regions()){
                 for(auto& expoly : layerm->raw_slices){
-                    if (!offset_ex(expoly, -0.2 * scale_(print.config().initial_layer_line_width)).empty()) {
+                    if (!offset_ex(expoly, -0.2 * scale_(outer_wall_width(print, layerm->region(), print.config().initial_layer_line_width))).empty()) {
                         target_layer = layer;
                         break;
                     }
@@ -674,8 +680,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
             int extruder_id = layerm->region().config().option("outer_wall_filament_id")->getInt();
 
             for (auto expoly : layerm->raw_slices) {
-                const double nozzle_diameter = print.config().nozzle_diameter.get_at(0);
-                const coordf_t initial_layer_line_width = print.config().get_abs_value("initial_layer_line_width", nozzle_diameter);
+                const coordf_t initial_layer_line_width = outer_wall_width(print, layerm->region(), print.config().initial_layer_line_width);
 
                 if (offset_ex(expoly, -0.2 * scale_(initial_layer_line_width)).empty())
                     continue;
@@ -719,7 +724,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
     for(auto layer : object.layers()){
         for(auto layerm : layer->regions()){
             for(auto& expoly : layerm->raw_slices){
-                if (!offset_ex(expoly, -0.2 * scale_(object.config().line_width)).empty()) {
+                if (!offset_ex(expoly, -0.2 * scale_(outer_wall_width(*object.print(), layerm->region(), object.config().line_width))).empty()) {
                     target_layer = layer;
                     break;
                 }
@@ -737,8 +742,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
     for (auto layerm : target_layer->regions()) {
         int extruder_id = layerm->region().config().option("outer_wall_filament_id")->getInt();
         for (auto expoly : layerm->raw_slices) {
-            const double nozzle_diameter = object.print()->config().nozzle_diameter.get_at(0);
-            const coordf_t line_width = object.config().get_abs_value("line_width", nozzle_diameter);
+            const coordf_t line_width = outer_wall_width(*object.print(), layerm->region(), object.config().line_width);
 
             if (offset_ex(expoly, -0.2 * scale_(line_width)).empty())
                 continue;
@@ -832,9 +836,12 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
     std::vector<int> firstLayerExtruders;
     firstLayerExtruders.clear();
 
+    const auto [smallest_nozzle, largest_nozzle] = object.print()->used_nozzle_diameters();
+
     // Collect the object extruders.
     for (auto layer : object.layers()) {
         LayerTools &layer_tools = this->tools_for_layer(layer->print_z);
+        layer_tools.nozzle_sizes_differ = largest_nozzle - smallest_nozzle > EPSILON;
 
         m_object_all_layer_indices[&object].push_back(
             static_cast<size_t>(&layer_tools - m_layer_tools.data()));
@@ -3446,7 +3453,7 @@ int WipingExtrusions::last_nonsoluble_extruder_on_layer(const PrintConfig& print
 // Decides whether this entity could be overridden
 bool WipingExtrusions::is_overriddable(const ExtrusionEntityCollection& eec, const PrintConfig& print_config, const PrintObject& object, const PrintRegion& region) const
 {
-    if (print_config.filament_soluble.get_at(m_layer_tools->extruder(eec, region)))
+    if (m_layer_tools->nozzle_sizes_differ || print_config.filament_soluble.get_at(m_layer_tools->extruder(eec, region)))
         return false;
 
     if (object.config().flush_into_objects)

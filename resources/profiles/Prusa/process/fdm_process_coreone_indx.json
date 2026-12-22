@@ -4,6 +4,7 @@
 	"inherits": "0.20mm SPEED @CORE One HF 0.4",
 	"from": "system",
 	"instantiation": "false",
+	"line_width_nozzle_diameter": "0.4",
 	"bridge_speed": [
 		"50"
 	],
