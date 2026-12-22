@@ -146,6 +146,7 @@ enum class CalibKind : int
     MaxVolumetric, 
     PressureAdvance, 
     AdaptivePressureAdvance,
+    AdaptiveLayerHeight,
     FlowRatio, 
     Retraction,
     Cornering, 

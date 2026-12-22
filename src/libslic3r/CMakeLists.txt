@@ -38,6 +38,8 @@ set(lisbslic3r_sources
     AABBMesh.hpp
     AABBTreeIndirect.hpp
     AABBTreeLines.hpp
+    AdaptiveLayerHeightTest.cpp
+    AdaptiveLayerHeightTest.hpp
     AdaptivePaTest.cpp
     AdaptivePaTest.hpp
     Algorithm/LineSplit.cpp

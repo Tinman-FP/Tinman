@@ -1015,6 +1015,7 @@ McpToolOutcome calibrate(const json& args)
         {"max_flowrate", "calib_max_volumetric"},
         {"pressure_advance", "calib_pressure_advance"},
         {"adaptive_pressure_advance", "calib_adaptive_pressure_advance"},
+        {"adaptive_layer_height", "calib_adaptive_layer_height"},
         {"flow_ratio", "calib_flow_ratio"},
         {"retraction", "calib_retraction"},
         {"cornering", "calib_cornering"},

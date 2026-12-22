@@ -23,6 +23,7 @@ inline std::string tuning_guide_url(std::string path)
     if (slash != std::string::npos) path.erase(0, slash + 1);
     static const std::map<std::string, std::string> routes = {
         {"", "Home"},
+        {"adaptive_layer_height_calib", "12-quality-tab#adaptive-layer-height"},
         {"calibration_guide", "Home#start-here"},
         {"cornering_calib", "19-motion-diagnostics"},
         {"flow_ratio_calib", "05-flow-ratio"},

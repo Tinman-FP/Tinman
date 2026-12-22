@@ -32,6 +32,7 @@
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
+#include "libslic3r/AdaptiveLayerHeightTest.hpp"
 #include "libslic3r/AdaptivePaTest.hpp"
 #include "libslic3r/CommonDefs.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
@@ -97,6 +98,7 @@
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <tuple>
 #include <vector>
 #include <string>
 #include <regex>
@@ -18765,6 +18767,102 @@ void Plater::calib_adaptive_pa_check()
     params.end   = adaptive_pa_check_bands * adaptive_pa_check_band_height;
     params.step  = adaptive_pa_check_band_height;
     p->background_process.fff_print()->set_calib_params(params);
+}
+
+// The layer height tests start upright on the bed and keep the process's own settings but for what the test compares.
+static bool edited_printer_has_belt()
+{
+    const auto* belt = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionBool>("belt_printer");
+    return belt != nullptr && belt->value;
+}
+
+static bool layer_height_test_is_possible(Plater* plater)
+{
+    if (!edited_printer_has_belt())
+        return true;
+    MessageDialog(plater, _L("The layer height tests are not enabled yet on belt printers."), _L("Adaptive layer height"), wxICON_WARNING | wxOK).ShowModal();
+    return false;
+}
+
+bool Plater::calib_layer_ladder(const LayerHeightLimits& limits)
+{
+    if (!layer_height_test_is_possible(this) || new_project(false, false, _L("Layer Height Ladder")) == wxID_CANCEL)
+        return false;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+    if (!add_model(false, Slic3r::resources_dir() + "/calib/layer_height/layer_ladder.stl"))
+        return false;
+
+    ModelObject* object = model().objects[0];
+    object->config.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    object->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(15));
+    object->config.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+    set_calibration_brim(object->config, btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config);
+    disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
+
+    ObjectList*               list    = sidebar().obj_list();
+    const std::vector<double> heights = layer_ladder_heights(limits);
+    const auto                ranges  = layer_ladder_ranges();
+    for (size_t band = 0; band < ranges.size(); ++band) {
+        DynamicPrintConfig range_config = list->get_default_layer_config(0);
+        range_config.set_key_value("layer_height", new ConfigOptionFloat(heights[band]));
+        object->layer_config_ranges[ranges[band]].assign_config(std::move(range_config));
+    }
+    list->add_layer_root_item(list->GetModel()->GetItemById(0));
+    changed_objects({0});
+    return true;
+}
+
+bool Plater::calib_layer_height_comparison(float quality)
+{
+    if (!layer_height_test_is_possible(this) || new_project(false, false, _L("Adaptive Layer Height Comparison")) == wxID_CANCEL)
+        return false;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    const BoundingBoxf   bed    = get_extents(wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionPoints>("printable_area")->values);
+    const Vec3d          origin = p->partplate_list.get_curr_plate()->get_origin();
+    ObjectDataViewModel* list   = sidebar().obj_list()->GetModel();
+    for (const auto& [file, name, y] : {std::tuple{"layer_height_fixed.stl", "F fixed layer height", -19.}, std::tuple{"layer_height_adaptive.stl", "A adaptive layer height", 19.}}) {
+        const size_t idx = model().objects.size();
+        if (!add_model(false, Slic3r::resources_dir() + "/calib/layer_height/" + file) || model().objects.size() != idx + 1)
+            return false;
+        ModelObject* object = model().objects[idx];
+        object->name        = name;
+        list->SetName(from_u8(name), list->GetItemById(int(idx)));
+        // Move the part to its place, whatever place loading gave it.
+        const Vec3d center = object->instance_bounding_box(0).center();
+        object->instances.front()->set_offset(object->instances.front()->get_offset() +
+                                              Vec3d(origin.x() + bed.center().x() - center.x(), origin.y() + bed.center().y() + y - center.y(), 0.));
+        p->partplate_list.notify_instance_update(int(idx), 0);
+    }
+    disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
+    apply_adaptive_layer_height(wxGetApp().preset_bundle->full_config(), *model().objects[1], quality);
+    sidebar().obj_list()->update_info_items(1);
+    changed_objects({0, 1});
+    return true;
+}
+
+bool Plater::can_adapt_layer_heights() const
+{
+    return !get_selection().is_empty() && !edited_printer_has_belt();
+}
+
+void Plater::adapt_layer_heights()
+{
+    if (!can_adapt_layer_heights())
+        return;
+    take_snapshot(_u8L("Adaptive layer height"));
+    const DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
+    std::vector<size_t>      changed;
+    for (const auto& [idx, instances] : get_selection().get_content()) {
+        if (idx < 0 || size_t(idx) >= model().objects.size())
+            continue;
+        apply_adaptive_layer_height(full_config, *model().objects[idx]);
+        sidebar().obj_list()->update_info_items(size_t(idx));
+        changed.push_back(size_t(idx));
+    }
+    changed_objects(changed);
 }
 
 void Plater::_calib_pa_select_added_objects() {

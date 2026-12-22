@@ -280,6 +280,8 @@ std::vector<NativeCommand> build_command_catalog()
         [](const std::string&) { return calib_command(CalibKind::PressureAdvance); });
     add_with_icon("calib_adaptive_pressure_advance", L("Adaptive Pressure Advance Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::AdaptivePressureAdvance); });
+    add_with_icon("calib_adaptive_layer_height", L("Adaptive Layer Height Calibration"), L("Calibration"), "param_layer_height",
+        [](const std::string&) { return calib_command(CalibKind::AdaptiveLayerHeight); });
     add_with_icon("calib_flow_ratio", L("Flow Ratio Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::FlowRatio); });
     add_with_icon("calib_retraction", L("Retraction Calibration"), L("Calibration"), "param_retraction",
@@ -379,6 +381,10 @@ std::vector<NativeCommand> build_command_catalog()
     });
     add_with_icon("obj_orient", L("Auto-Orient"), L("Object"), "toolbar_orient", [](const std::string&) {
         return object_op(wxGetApp().plater(), [](Plater* p) { return p->can_arrange(); }, [](Plater* p) { p->orient(); });
+    });
+
+    add_with_icon("obj_adaptive_layer_height", L("Adaptive Layer Height for Selected"), L("Object"), "param_layer_height", [](const std::string&) {
+        return object_op(wxGetApp().plater(), [](Plater* p) { return p->can_adapt_layer_heights(); }, [](Plater* p) { p->adapt_layer_heights(); });
     });
 
     // ---- Add Primitive ---- (the Add > Add Primitive submenu; creates a new object)
