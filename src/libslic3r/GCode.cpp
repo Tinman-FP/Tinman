@@ -163,7 +163,8 @@ namespace Slic3r {
 namespace {
 
 // The lift written in place, with no travel to climb along: before a tool change and before a timelapse photo. A
-// spiral, except for Normal Lift, which lifts straight up. A slope needs a travel, so it spirals too.
+// spiral, except for Normal Lift, which lifts straight up. A slope needs a travel, so it spirals too, except at the
+// tool changes of a tool changer: see GCode::toolchange_lift_type().
 LiftType in_place_lift_type(ZHopType z_hop_type)
 {
     return z_hop_type == ZHopType::zhtAuto || z_hop_type == ZHopType::zhtSpiral || z_hop_type == ZHopType::zhtSlope ?
@@ -1534,8 +1535,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
 
         std::string toolchange_gcode_str;
 
-        const LiftType auto_lift_type = in_place_lift_type(
-            ZHopType(gcodegen.config().z_hop_types.get_at(gcodegen.get_filament_config_index((int) gcodegen.writer().filament()->id()))));
+        const LiftType auto_lift_type = gcodegen.toolchange_lift_type();
 
         // BBS: should be placed before toolchange parsing
         std::string toolchange_retract_str = gcodegen.retract(tcr.is_tool_change && !is_nozzle_change, false, auto_lift_type, true);
@@ -12495,6 +12495,17 @@ LiftType GCode::to_lift_type(ZHopType z_hop_types) {
     }
 };
 
+LiftType GCode::toolchange_lift_type() const
+{
+    const ZHopType z_hop_type = ZHopType(FILAMENT_CONFIG(z_hop_types));
+    // On a tool changer Slope Lift goes straight up, as Normal Lift does. A spiral as shallow as the travel slope is a
+    // circle z_hop / tan(travel_slope) long, driven at the Z speed: 57 mm and 5 s for 1 mm at 1 degree and 12 mm/s, on
+    // every tool change. Printers that share a nozzle and Bambu Lab ones keep the spiral.
+    const bool is_tool_changer = m_config.nozzle_diameter.size() > 1 && !m_config.single_extruder_multi_material &&
+                                 !m_print->is_BBL_printer();
+    return is_tool_changer && z_hop_type == ZHopType::zhtSlope ? LiftType::NormalLift : in_place_lift_type(z_hop_type);
+}
+
 bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftType& lift_type)
 {
     if (travel.length() < scale_(FILAMENT_CONFIG(retraction_minimum_travel))) {
@@ -13148,12 +13159,10 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
     std::string change_filament_gcode = m_config.change_filament_gcode.value;
 
     // Move the lift gcode here which is in the change_filament_gcode originally
-    // The outgoing filament's Z-hop type sets the lift, as on the prime tower. It was always a spiral, which drew a
-    // circle up to about 18 mm across over the part on tool changers set to Normal Lift. Loading the first filament
-    // has no outgoing one, and retract() writes nothing then.
+    // The outgoing filament's Z-hop type sets the lift. Loading the first filament has no outgoing one, and retract()
+    // writes nothing then.
     if (m_writer.filament() != nullptr)
-        change_filament_gcode = this->retract(false, false, in_place_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types))), true) +
-                                change_filament_gcode;
+        change_filament_gcode = this->retract(false, false, this->toolchange_lift_type(), true) + change_filament_gcode;
 
     std::string toolchange_gcode_parsed;
     //Orca: Ignore change_filament_gcode if is the first call for a tool change and manual_filament_change is enabled

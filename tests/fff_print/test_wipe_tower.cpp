@@ -1186,3 +1186,113 @@ TEST_CASE("Single extruder multi-material printers keep the tower's standing de-
     CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("Travel in the wipe tower"));
     CHECK_THAT(gcode, !Catch::Matchers::ContainsSubstring("_GCODE_WIPE_TOWER_"));
 }
+
+// The rise of the nozzle between the last extrusion before a filament change and that change.
+struct ToolchangeLift
+{
+    double height = 0.;    // Z climbed
+    double xy     = 0.;    // XY path of the climbing G1 moves: a spiral written without arcs, or a slope
+    bool   arc    = false; // a climbing G2 / G3: a spiral written with arcs
+};
+
+struct ToolchangeLifts
+{
+    std::vector<ToolchangeLift> lifts;      // one per filament change, except the loading of the first filament
+    size_t                      slopes = 0; // G1 moves anywhere that climb along XY without extruding
+    size_t                      arcs   = 0; // G2 / G3 moves anywhere that climb without extruding
+};
+
+// The lifts of `gcode`, whose change filament G-code is the line `marker`.
+static ToolchangeLifts toolchange_lifts(const std::string &gcode, const std::string &marker)
+{
+    ToolchangeLifts result;
+    ToolchangeLift  lift;
+    bool            extruded = false;
+    GCodeReader     reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.extruding(self)) {
+            lift     = {};
+            extruded = true;
+        } else if (line.dist_Z(self) > 0.f) {
+            lift.height += line.dist_Z(self);
+            if (line.cmd_is("G2") || line.cmd_is("G3")) {
+                lift.arc = true;
+                ++result.arcs;
+            } else if (line.dist_XY(self) > 0.f) {
+                lift.xy += line.dist_XY(self);
+                ++result.slopes;
+            }
+        } else if (extruded && line.raw() == marker)
+            result.lifts.push_back(lift);
+    });
+    return result;
+}
+
+TEST_CASE("The lift before a prime tower filament change follows the Z-hop type, straight up for Slope Lift on a tool changer",
+          "[WipeTower][Regression]")
+{
+    // Slope Lift needs a travel to climb along, and there is none before a filament change. Printers that share a
+    // nozzle, and Bambu Lab ones, spiral instead. On a tool changer that circle, tens of millimetres long at a small
+    // travel slope and at the Z speed, was drawn before every tool change.
+    enum class Machine { ToolChanger, SharedNozzle, OneNozzlePerFilamentBambu };
+    const Machine     machine     = GENERATE(Machine::ToolChanger, Machine::SharedNozzle, Machine::OneNozzlePerFilamentBambu);
+    const std::string tower_type  = GENERATE("type1", "type2");
+    const std::string arc_fitting = GENERATE("disabled", "enabled");
+    const std::string z_hop_type  = GENERATE("Normal Lift", "Slope Lift", "Spiral Lift", "Auto Lift");
+    CAPTURE(int(machine), tower_type, arc_fitting, z_hop_type);
+
+    const std::string  marker = "; change filament here";
+    const double       z_hop  = 0.4;
+    DynamicPrintConfig config = wipe_tower_toolchange_config("marlin2");
+    config.set_deserialize_strict({
+        { "wipe_tower_type",       tower_type },
+        { "change_filament_gcode", marker },
+        { "enable_arc_fitting",    arc_fitting },
+        { "z_hop",                 z_hop },
+        { "z_hop_types",           z_hop_type },
+        { "travel_slope",          3 },
+        { "retract_lift_enforce",  "All Surfaces" },
+        { "retract_lift_above",    0 },
+        { "retract_lift_below",    0 },
+        { "timelapse_type",        "0" },
+        // The object sits around the origin. A spiral whose circle would leave the bed becomes a normal lift, so the bed
+        // has to take it in.
+        { "printable_area",        "-100x-100,200x-100,200x200,-100x200" },
+    });
+    if (machine != Machine::SharedNozzle) {
+        config.set_num_extruders(2);
+        config.set_deserialize_strict({
+            { "single_extruder_multi_material", false },
+            { "nozzle_diameter",                "0.4,0.4" },
+            { "printer_extruder_id",            "1,2" },
+            { "printer_extruder_variant",       "Direct Drive Standard,Direct Drive Standard" },
+            { "extruder_printable_height",      "0,0" },
+            { "filament_map_mode",              "Manual" },
+            { "filament_map",                   "1,2" },
+        });
+        size_flush_to_nozzles(config);
+    }
+    Print print;
+    Model model;
+    print.is_BBL_printer() = machine == Machine::OneNozzlePerFilamentBambu;
+    init_print({ cube(10) }, print, model, config);
+    print.apply(model, config); // see slice_with_prime_tower
+    const std::string gcode = Slic3r::Test::gcode(print);
+    REQUIRE_FALSE(wipe_tower_regions(gcode).empty());
+
+    const ToolchangeLifts result = toolchange_lifts(gcode, marker);
+    // 10 mm at a 0.3 mm layer height is over 30 layers, each with a filament change.
+    REQUIRE(result.lifts.size() > 30);
+    const bool straight_slope = machine == Machine::ToolChanger && z_hop_type == "Slope Lift";
+    const bool spiral         = z_hop_type != "Normal Lift" && !straight_slope;
+    for (const ToolchangeLift &lift : result.lifts) {
+        CHECK(lift.height > z_hop - EPSILON);
+        CHECK((lift.arc || lift.xy > z_hop) == spiral);
+    }
+    // The ordinary travels still climb along the travel.
+    if (z_hop_type == "Slope Lift")
+        CHECK(result.slopes > 0);
+    // Nor does a circle follow the tool change, where the nozzle leaves the tower.
+    if (straight_slope)
+        CHECK(result.arcs == 0);
+}
