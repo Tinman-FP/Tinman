@@ -282,6 +282,19 @@ json plate_result(PartPlate& plate, int index)
         }
         if (layers > 0 && plate.is_slice_result_valid())
             result["layers"] = layers;
+        // The warnings about settings that the notifications show, such as line widths that do not suit the nozzles.
+        std::vector<StringObjectException> setting_warnings;
+        print->validate(&setting_warnings);
+        for (const StringObjectException& warning : setting_warnings) {
+            if (warning.string.empty())
+                continue;
+            json entry = {{"level", "warning"}, {"message", warning.string}};
+            if (!warning.opt_key.empty())
+                entry["setting"] = warning.opt_key;
+            if (const auto* object = dynamic_cast<const PrintObject*>(warning.object))
+                entry["object"] = object->model_object()->name;
+            warnings.push_back(entry);
+        }
     }
     if (plate.is_slice_result_valid())
         if (const GCodeProcessorResult* gcode = plate.get_slice_result(); gcode != nullptr && gcode->conflict_result)
