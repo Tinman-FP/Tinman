@@ -29,6 +29,10 @@ struct WipeTowerFootprint
 // the GUI and CLI placement can resolve it without a Print.
 WipeTowerType resolve_wipe_tower_type(const ConfigBase &config);
 
+// The nozzle diameter the lines of the tower are sized for. All tools print them at one width, so between nozzles
+// of different sizes it is the geometric mean of the smallest and the largest that the filaments (0-based) use.
+double wipe_tower_nozzle_diameter(const ConfigBase &config, const std::vector<unsigned int> &filament_ids);
+
 // First-layer outline of an estimated tower in tower-local scaled coordinates, brim excluded:
 // the body box, or for a Type2 cone wall the box unioned with the cone's base. The preview,
 // the placement margin and validation all take the outline from here so they cannot disagree

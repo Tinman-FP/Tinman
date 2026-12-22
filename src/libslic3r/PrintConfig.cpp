@@ -154,6 +154,36 @@ double nozzle_diameter_for_filament(const PrintConfig& config, int filament_id, 
     return config.nozzle_diameter.get_at(extruder - 1);
 }
 
+double configured_nozzle_diameter(const PrintConfig &config, float nozzle_diameter)
+{
+    const std::vector<double> &nozzles = config.nozzle_diameter.values;
+    for (double nozzle : nozzles)
+        if (std::abs(nozzle - nozzle_diameter) < EPSILON)
+            return nozzle;
+    return *std::min_element(nozzles.begin(), nozzles.end());
+}
+
+double line_width_reference_nozzle(const ConfigBase &config)
+{
+    const auto *reference = config.option<ConfigOptionFloat>("line_width_nozzle_diameter");
+    const auto *nozzles   = config.option<ConfigOptionFloats>("nozzle_diameter");
+    if (reference == nullptr || reference->value <= 0. || nozzles == nullptr || nozzles->values.empty())
+        return 0.;
+    const auto [smallest, largest] = std::minmax_element(nozzles->values.begin(), nozzles->values.end());
+    return *largest - *smallest > EPSILON ? reference->value : 0.;
+}
+
+void line_widths_to_nozzle_percent(ConfigBase &config, double nozzle_diameter)
+{
+    if (nozzle_diameter <= 0.)
+        return;
+    for (const char *key : { "line_width", "initial_layer_line_width", "outer_wall_line_width", "inner_wall_line_width", "top_surface_line_width",
+                             "sparse_infill_line_width", "internal_solid_infill_line_width", "skin_infill_line_width", "skeleton_infill_line_width",
+                             "support_line_width", "bridge_line_width" })
+        if (auto *width = config.option<ConfigOptionFloatOrPercent>(key); width != nullptr && ! width->percent && width->value > 0.)
+            *width = ConfigOptionFloatOrPercent(100. * width->value / nozzle_diameter, true);
+}
+
 
 // Orca: input shaping values types by flavor
 std::vector<std::string> get_shaper_type_values_for_flavor(GCodeFlavor flavor)
@@ -3220,6 +3250,21 @@ void PrintConfigDef::init_fff_params()
     def->max_literal = 10;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
+
+    def = this->add("line_width_nozzle_diameter", coFloat);
+    def->label = L("Widths made for nozzle");
+    def->category = L("Quality");
+    def->tooltip = L("For printers with nozzles of different sizes: the nozzle diameter that the line widths in mm were chosen for.\n\n"
+                     "When the printer's nozzles are not all the same size, every width in mm is scaled to the nozzle that prints the line. "
+                     "For example, 0.45 mm made for a 0.4 mm nozzle becomes 0.9 mm on a 0.8 mm nozzle. "
+                     "Support left on the default filament is then printed with the filament of the object's outer walls, so that its lines fit the nozzle.\n\n"
+                     "Widths in % follow the nozzle by themselves and do not change. "
+                     "Set to 0 to print the widths in mm as they are with every nozzle.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("reduce_fan_stop_start_freq", coBools);
     def->label = L("Keep fan always on");

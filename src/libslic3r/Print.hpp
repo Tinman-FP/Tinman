@@ -172,7 +172,8 @@ public:
     ObjectID                    gradient_volume_id() const throw() { return m_gradient_volume_id; }
 	// 1-based extruder identifier for this region and role.
 	unsigned int 				extruder(FlowRole role) const;
-    Flow                        flow(const PrintObject &object, FlowRole role, double layer_height, bool first_layer = false) const;
+    // Sized for the nozzle of the role's filament, or of the given 1-based filament.
+    Flow                        flow(const PrintObject &object, FlowRole role, double layer_height, bool first_layer = false, unsigned int filament = 0) const;
     // Average diameter of nozzles participating on extruding this region.
     coordf_t                    nozzle_dmr_avg(const PrintConfig &print_config) const;
     // Average diameter of nozzles participating on extruding this region.
@@ -526,6 +527,8 @@ public:
 
     // returns 0-based indices of extruders used to print the object (without brim, support and other helper extrusions)
     std::vector<unsigned int>   object_extruders() const;
+    // Diameter of the nozzle that prints the outer walls of the object.
+    double                      wall_nozzle_diameter() const;
     std::vector<unsigned int>   printing_extruders() const;
 
     // Called by make_perimeters()
@@ -1160,6 +1163,8 @@ public:
     std::vector<unsigned int> support_material_extruders() const;
     std::vector<unsigned int> extruders(bool conside_custom_gcode = false) const;
     double              max_allowed_layer_height() const;
+    // Diameters of the smallest and the largest nozzle that the plate prints with.
+    std::pair<double, double> used_nozzle_diameters() const;
     bool                has_support_material() const;
     // Make sure the background processing has no access to this model_object during this call!
     void                auto_assign_extruders(ModelObject* model_object) const;
@@ -1544,6 +1549,8 @@ private:
     void        append_tool_change_extruders(std::vector<unsigned int> &extruders) const;
     void        append_wipe_tower_extruder(std::vector<unsigned int> &extruders) const;
     void        update_shrinkage_compensation(size_t num_extruders, std::vector<int> &variant_index);
+    // The settings a new or changed object prints with, fitted to nozzles of different sizes (see line_width_reference_nozzle()).
+    PrintObjectConfig object_config_for_model_object(const ModelObject &model_object, size_t num_extruders, std::vector<int> &variant_index) const;
 
     PrintConfig                             m_config;
     PrintObjectConfig                       m_default_object_config;

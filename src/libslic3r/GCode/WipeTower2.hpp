@@ -75,6 +75,9 @@ public:
 	// Set the extruder properties.
     void set_extruder(size_t idx, const PrintConfig& config);
 
+    // All tools print the tower at one line width, sized for this nozzle (see wipe_tower_nozzle_diameter()).
+    void set_line_nozzle_diameter(float nozzle_diameter) { m_perimeter_width = nozzle_diameter * Width_To_Nozzle_Ratio; }
+
 	// Appends into internal structure m_plan containing info about the future wipe tower
 	// to be used before building begins. The entries must be added ordered in z.
     void plan_toolchange(float z_par, float layer_height_par, unsigned int old_tool, unsigned int new_tool, float wipe_volume = 0.f);

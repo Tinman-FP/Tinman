@@ -8,6 +8,7 @@
 	"initial_layer_print_height": "0.4",
 	"bridge_flow": "1",
 	"line_width": "0.82",
+	"line_width_nozzle_diameter": "0.8",
 	"outer_wall_line_width": "0.82",
 	"initial_layer_line_width": "0.82",
 	"sparse_infill_line_width": "0.82",

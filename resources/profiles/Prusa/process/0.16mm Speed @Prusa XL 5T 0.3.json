@@ -49,6 +49,7 @@
 	"initial_layer_acceleration": "500",
 	"travel_acceleration": "5000",
 	"line_width": "0.34",
+	"line_width_nozzle_diameter": "0.3",
 	"initial_layer_line_width": "0.4",
 	"inner_wall_line_width": "0.34",
 	"outer_wall_line_width": "0.34",

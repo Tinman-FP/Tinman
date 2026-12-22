@@ -836,7 +836,7 @@ PrintObjectRegions::BoundingBox find_modifier_volume_extents(const PrintObjectRe
     return out;
 }
 
-PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &default_or_parent_region_config, const DynamicPrintConfig *layer_range_config, const ModelVolume &volume, size_t num_extruders, std::vector<int>& variant_index);
+PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &default_or_parent_region_config, const DynamicPrintConfig *layer_range_config, const ModelVolume &volume, size_t num_extruders, std::vector<int>& variant_index, double line_width_nozzle);
 
 void print_region_ref_inc(PrintRegion &r) { ++ r.m_ref_cnt; }
 void print_region_ref_reset(PrintRegion &r) { r.m_ref_cnt = 0; }
@@ -851,7 +851,8 @@ bool verify_update_print_object_regions(
     size_t                              num_extruders,
     PrintObjectRegions                 &print_object_regions,
     const std::function<void(const PrintRegionConfig&, const PrintRegionConfig&, const t_config_option_keys&)> &callback_invalidate,
-    std::vector<int>& variant_index)
+    std::vector<int>& variant_index,
+    double line_width_nozzle)
 {
     // Sort by ModelVolume ID.
     model_volumes_sort_by_id(model_volumes);
@@ -896,7 +897,7 @@ bool verify_update_print_object_regions(
                             } else if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox))
                                 // Such parent region does not exist. If it is needed, then we need to reslice.
                                 // Only create new region for a modifier, which actually modifies config of it's parent.
-                                if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_extruders, variant_index);
+                                if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_extruders, variant_index, line_width_nozzle);
                                     config != parent_region.region->config())
                                     // This modifier newly overrides a region, which it did not before. We need to reslice.
                                     return false;
@@ -904,8 +905,8 @@ bool verify_update_print_object_regions(
                     }
                 }
                 PrintRegionConfig cfg = region.parent == -1 ?
-                    region_config_from_model_volume(default_region_config, layer_range.config, **it_model_volume, num_extruders, variant_index) :
-                    region_config_from_model_volume(layer_range.volume_regions[region.parent].region->config(), nullptr, **it_model_volume, num_extruders, variant_index);
+                    region_config_from_model_volume(default_region_config, layer_range.config, **it_model_volume, num_extruders, variant_index, line_width_nozzle) :
+                    region_config_from_model_volume(layer_range.volume_regions[region.parent].region->config(), nullptr, **it_model_volume, num_extruders, variant_index, line_width_nozzle);
                 if (cfg != region.region->config()) {
                     // Region configuration changed.
                     if (print_region_ref_cnt(*region.region) == 0) {
@@ -1083,6 +1084,8 @@ static PrintObjectRegions* generate_print_object_regions(
     const float                                  xy_contour_compensation,
     const std::vector<unsigned int>             &painting_extruders,
     std::vector<int>                            &variant_index,
+    // See line_width_reference_nozzle().
+    const double                                 line_width_nozzle,
     const bool                                   has_painted_fuzzy_skin,
     // Per-part gradient: slot_per_part_enabled[s-1] is true when mixed slot s has
     // filament_mixed_gradient_per_part on. Empty / all-false preserves legacy behavior.
@@ -1158,7 +1161,7 @@ static PrintObjectRegions* generate_print_object_regions(
             if (! mv->is_model_part())
                 continue;
             const DynamicPrintConfig *range_cfg = layer_ranges_regions.empty() ? nullptr : layer_ranges_regions.front().config;
-            PrintRegionConfig vol_cfg = region_config_from_model_volume(default_region_config, range_cfg, *mv, num_extruders, variant_index);
+            PrintRegionConfig vol_cfg = region_config_from_model_volume(default_region_config, range_cfg, *mv, num_extruders, variant_index, line_width_nozzle);
             for (unsigned int s_1based : { (unsigned int)vol_cfg.outer_wall_filament_id.value,
                                            (unsigned int)vol_cfg.inner_wall_filament_id.value,
                                            (unsigned int)vol_cfg.sparse_infill_filament_id.value,
@@ -1200,7 +1203,7 @@ static PrintObjectRegions* generate_print_object_regions(
                 if (const PrintObjectRegions::BoundingBox *bbox = find_volume_extents(layer_range, volume); bbox) {
                     if (volume.is_model_part()) {
                         // Add a model volume, assign an existing region or generate a new one.
-                        PrintRegionConfig vol_cfg = region_config_from_model_volume(default_region_config, layer_range.config, volume, num_extruders, variant_index);
+                        PrintRegionConfig vol_cfg = region_config_from_model_volume(default_region_config, layer_range.config, volume, num_extruders, variant_index, line_width_nozzle);
                         ObjectID volume_tag = compute_volume_tag(vol_cfg, volume);
                         layer_range.volume_regions.push_back({
                             &volume, -1,
@@ -1221,7 +1224,7 @@ static PrintObjectRegions* generate_print_object_regions(
                             if (parent_volume.is_model_part() || parent_volume.is_modifier())
                                 if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox)) {
                                     // Only create new region for a modifier, which actually modifies config of it's parent.
-                                    if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, volume, num_extruders, variant_index);
+                                    if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, volume, num_extruders, variant_index, line_width_nozzle);
                                         config != parent_region.region->config()) {
                                         added = true;
                                         layer_range.volume_regions.push_back({ &volume, parent_region_id, get_create_region(std::move(config)), bbox });
@@ -1334,6 +1337,7 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
         return;
     }
 
+    const double line_width_nozzle = line_width_reference_nozzle(m_config);
     std::vector<unsigned int> extruders;
     const auto append_feature_extruders = [num_extruders, &extruders](const PrintRegionConfig &config) {
         for (int id : { config.outer_wall_filament_id.value, config.inner_wall_filament_id.value, config.sparse_infill_filament_id.value,
@@ -1350,17 +1354,17 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
         for (const ModelVolume *part : model_object->volumes) {
             if (! part->is_model_part())
                 continue;
-            std::vector<PrintRegionConfig> parents { region_config_from_model_volume(m_default_region_config, nullptr, *part, num_extruders, variant_index) };
+            std::vector<PrintRegionConfig> parents { region_config_from_model_volume(m_default_region_config, nullptr, *part, num_extruders, variant_index, line_width_nozzle) };
             for (const auto &[range, range_config] : model_object->layer_config_ranges)
-                parents.emplace_back(region_config_from_model_volume(m_default_region_config, &range_config.get(), *part, num_extruders, variant_index));
+                parents.emplace_back(region_config_from_model_volume(m_default_region_config, &range_config.get(), *part, num_extruders, variant_index, line_width_nozzle));
             for (const PrintRegionConfig &parent : parents) {
                 append_feature_extruders(parent);
                 for (const ModelVolume *modifier : modifiers)
-                    append_feature_extruders(region_config_from_model_volume(parent, nullptr, *modifier, num_extruders, variant_index));
+                    append_feature_extruders(region_config_from_model_volume(parent, nullptr, *modifier, num_extruders, variant_index, line_width_nozzle));
             }
         }
         append_model_object_extruders(*model_object, extruders);
-        const PrintObjectConfig object_config = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, variant_index);
+        const PrintObjectConfig object_config = this->object_config_for_model_object(*model_object, num_extruders, variant_index);
         if (may_print_support_material(object_config, *model_object))
             append_support_extruders(object_config, (unsigned int)num_extruders, extruders);
     }
@@ -1381,6 +1385,35 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
         set_compensation(extruders.front());
     else
         m_shrinkage_filaments = std::move(extruders);
+}
+
+PrintObjectConfig Print::object_config_for_model_object(const ModelObject &model_object, size_t num_extruders, std::vector<int> &variant_index) const
+{
+    PrintObjectConfig config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_extruders, variant_index);
+    const double      line_width_nozzle = line_width_reference_nozzle(m_config);
+    if (line_width_nozzle <= 0.)
+        return config;
+    line_widths_to_nozzle_percent(config, line_width_nozzle);
+    // Support on the "default" filament is printed by whichever tool is active, while its lines are sized for one
+    // nozzle. With nozzles of different sizes it takes the filament of the object's outer walls instead.
+    if (config.support_filament.value == 0 || config.support_interface_filament.value == 0) {
+        const auto part = std::find_if(model_object.volumes.begin(), model_object.volumes.end(), [](const ModelVolume *volume) { return volume->is_model_part(); });
+        if (part != model_object.volumes.end()) {
+            const int wall_filament = region_config_from_model_volume(m_default_region_config, nullptr, **part, num_extruders, variant_index, line_width_nozzle).outer_wall_filament_id.value;
+            // A mixed slot is printed by its components.
+            const int filament = 1 + int(expand_mixed_filaments({ (unsigned int)(wall_filament - 1) }, m_config.filament_is_mixed.values, m_config.filament_mixed_components.values).front());
+            if (config.support_filament.value == 0)
+                config.support_filament.value = filament;
+            if (config.support_interface_filament.value == 0)
+                config.support_interface_filament.value = filament;
+        }
+    }
+    // Organic branches may not be thinner than their lines, which a larger nozzle has made wider.
+    const ConfigOptionFloatOrPercent &width = config.support_line_width.value > 0. ? config.support_line_width : config.line_width;
+    const double support_width = width.get_abs_value(nozzle_diameter_for_filament(m_config, config.support_filament, this->is_BBL_printer()));
+    config.tree_support_tip_diameter.value            = std::max(config.tree_support_tip_diameter.value, support_width);
+    config.tree_support_branch_diameter_organic.value = std::max(config.tree_support_branch_diameter_organic.value, 2. * support_width);
+    return config;
 }
 
 Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_config, bool extruder_applied)
@@ -1573,10 +1606,21 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     auto opt_filament_map = new_full_config.option<ConfigOptionInts>("filament_map");
     std::vector<int> filament_maps = opt_filament_map ? opt_filament_map->values : std::vector<int>();
 
+    // Tinman: with nozzles of different sizes the print works with line widths that follow the nozzle. The full config,
+    // and with it the placeholders and the G-code config block, keeps the widths as they were set.
+    const double line_width_nozzle = line_width_reference_nozzle(new_full_config);
+    DynamicPrintConfig scaled_widths_config;
+    if (line_width_nozzle > 0.) {
+        scaled_widths_config = new_full_config;
+        line_widths_to_nozzle_percent(scaled_widths_config, line_width_nozzle);
+    }
+    const DynamicPrintConfig &print_config = line_width_nozzle > 0. ? scaled_widths_config : new_full_config;
+    const bool                fits_nozzles = line_width_nozzle > 0. || line_width_reference_nozzle(m_config) > 0.;
+
     // Find modified keys of the various configs. Resolve overrides extruder retract values by filament profiles.
     DynamicPrintConfig   filament_overrides;
     //BBS: add plate index
-    t_config_option_keys print_diff       = print_config_diffs(m_config, new_full_config, filament_overrides, this->m_plate_index, filament_maps,
+    t_config_option_keys print_diff       = print_config_diffs(m_config, print_config, filament_overrides, this->m_plate_index, filament_maps,
                                                                 dynamic_slot_indices.empty() ? nullptr : &dynamic_slot_indices);
     // Orca: filament_map_2 is engine-derived state, never a user input: the rebuild below
     // recomputes it from filament_map/filament_volume_map/the variant slots on every apply
@@ -1587,8 +1631,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     print_diff.erase(std::remove(print_diff.begin(), print_diff.end(), "filament_map_2"), print_diff.end());
     t_config_option_keys full_config_diff = full_print_config_diffs(m_full_print_config, new_full_config, this->m_plate_index);
     // Collect changes to object and region configs.
-    t_config_option_keys object_diff      = m_default_object_config.diff(new_full_config);
-    t_config_option_keys region_diff      = m_default_region_config.diff(new_full_config);
+    t_config_option_keys object_diff      = m_default_object_config.diff(print_config);
+    t_config_option_keys region_diff      = m_default_region_config.diff(print_config);
 
     //BBS: process the filament_map related logic
     std::unordered_set<std::string> print_diff_set(print_diff.begin(), print_diff.end());
@@ -1719,7 +1763,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 
     // The following call may stop the background processing.
     if (! print_diff.empty())
-        update_apply_status(this->invalidate_state_by_config_options(new_full_config, print_diff));
+        update_apply_status(this->invalidate_state_by_config_options(print_config, print_diff));
 
     // Apply variables to placeholder parser. The placeholder parser is used by G-code export,
     // which should be stopped if print_diff is not empty.
@@ -1764,15 +1808,15 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 		// see "Placeholders do not respect filament overrides." GH issue #3649
 		m_placeholder_parser.apply_config(filament_overrides);
 	    // It is also safe to change m_config now after this->invalidate_state_by_config_options() call.
-	    m_config.apply_only(new_full_config, print_diff, true);
+	    m_config.apply_only(print_config, print_diff, true);
 	    //FIXME use move semantics once ConfigBase supports it.
         // Some filament_overrides may contain values different from new_full_config, but equal to m_config.
         // As long as these config options don't reallocate memory when copying, we are safe overriding a value, which is in use by a worker thread.
 	    m_config.apply(filament_overrides);
 	    // Handle changes to object config defaults
-	    m_default_object_config.apply_only(new_full_config, object_diff, true);
+	    m_default_object_config.apply_only(print_config, object_diff, true);
 	    // Handle changes to regions config defaults
-	    m_default_region_config.apply_only(new_full_config, region_diff, true);
+	    m_default_region_config.apply_only(print_config, region_diff, true);
         //m_full_print_config = std::move(new_full_config);
         m_full_print_config = new_full_config;
         update_filament_self_index_cache();
@@ -1788,7 +1832,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         // otherwise the divergence is never corrected and every subsequent apply of the same
         // config invalidates the result again, forever.
         m_placeholder_parser.apply_config(filament_overrides);
-        m_config.apply_only(new_full_config, print_diff, true);
+        m_config.apply_only(print_config, print_diff, true);
         m_config.apply(filament_overrides);
     }
 
@@ -1995,7 +2039,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 			if (object_config_changed)
 				model_object.config.assign_config(model_object_new.config);
             if (! object_diff.empty() || object_config_changed || num_extruders_changed ) {
-                PrintObjectConfig new_config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_extruders, print_variant_index);
+                PrintObjectConfig new_config = this->object_config_for_model_object(model_object_new, num_extruders, print_variant_index);
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
                     t_config_option_keys diff = print_object_status.print_object->config().diff(new_config);
                     if (! diff.empty()) {
@@ -2071,7 +2115,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             auto print_object_apply_config = [this, &print_object_last, model_object, num_extruders, &print_variant_index](PrintObject *print_object) {
                 print_object->config_apply(print_object_last ?
                     print_object_last->config() :
-                    PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index));
+                    this->object_config_for_model_object(*model_object, num_extruders, print_variant_index));
                 print_object_last = print_object;
             };
             if (old.empty()) {
@@ -2243,7 +2287,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                             if ((*it)->m_shared_regions != nullptr)
                                 update_apply_status((*it)->invalidate_state_by_config_options(old_config, new_config, diff_keys));
                     },
-                    print_variant_index)) {
+                    print_variant_index,
+                    line_width_nozzle)) {
                 // Per-part gradient: PrintRegionConfig alone cannot reveal a change in which slots
                 // have per-part enabled, so compare against the snapshot taken when these regions
                 // were generated and regenerate on any difference (slot toggled, per-part moved
@@ -2277,6 +2322,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 print_object.is_mm_painted() ? 0.f : float(print_object.config().xy_contour_compensation.value),
                 painting_extruders,
                 print_variant_index,
+                line_width_nozzle,
                 print_object.is_fuzzy_skin_painted(),
                 slot_per_part_enabled);
         }
@@ -2309,6 +2355,21 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     }
             }
     }
+
+    // Bring the existing objects up to date with their defaults and with the filaments of their parts.
+    const auto update_object_configs = [&]() {
+        for (PrintObject *object : m_objects) {
+            const PrintObjectConfig resolved = this->object_config_for_model_object(*object->model_object(), num_extruders, print_variant_index);
+            const t_config_option_keys diff = object->config().diff(resolved);
+            if (!diff.empty()) {
+                update_apply_status(object->invalidate_state_by_config_options(object->config(), resolved, diff));
+                object->config_apply_only(resolved, diff, true);
+            }
+        }
+    };
+    // Tinman: the support filament may follow that of the outer walls (see object_config_for_model_object()).
+    if (fits_nozzles)
+        update_object_configs();
 
     //BBS: check the config again
     int new_used_filaments = this->extruders(true).size();
@@ -2370,14 +2431,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             m_ori_full_print_config.apply_only(new_full_config, new_changed_keys, true);
         // Tinman: independent_support_layer_height is a per-object option, so the existing objects
         // pick up what this pass decided from the updated object defaults.
-        for (PrintObject *object : m_objects) {
-            const PrintObjectConfig resolved = PrintObject::object_config_from_model_object(m_default_object_config, *object->model_object(), num_extruders, print_variant_index);
-            const t_config_option_keys diff = object->config().diff(resolved);
-            if (!diff.empty()) {
-                update_apply_status(object->invalidate_state_by_config_options(object->config(), resolved, diff));
-                object->config_apply_only(resolved, diff, true);
-            }
-        }
+        update_object_configs();
         m_full_print_config = std::move(new_full_config);
         update_filament_self_index_cache();
     }

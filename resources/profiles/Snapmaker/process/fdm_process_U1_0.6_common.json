@@ -5,6 +5,7 @@
 	"from": "system",
 	"instantiation": "false",
 	"line_width": "0.62",
+	"line_width_nozzle_diameter": "0.6",
 	"outer_wall_line_width": "0.62",
 	"inner_wall_line_width": "0.62",
 	"initial_layer_line_width": "0.62",

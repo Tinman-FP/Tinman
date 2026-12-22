@@ -13,6 +13,7 @@
 	"top_color_penetration_layers": "5",
 	"bridge_flow": "1",
 	"line_width": "0.22",
+	"line_width_nozzle_diameter": "0.2",
 	"outer_wall_line_width": "0.22",
 	"initial_layer_line_width": "0.25",
 	"sparse_infill_line_width": "0.22",

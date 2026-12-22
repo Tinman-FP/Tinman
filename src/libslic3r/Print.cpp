@@ -852,7 +852,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "filament_printer_type",
         "process_notes",
         "printer_notes",
-        "use_3mf"
+        "use_3mf",
+        // The line widths it scales start the steps that depend on them.
+        "line_width_nozzle_diameter"
     };
 
     static std::unordered_set<std::string> steps_ignore;
@@ -1235,6 +1237,18 @@ unsigned int Print::num_object_instances() const
     for (const PrintObject *print_object : m_objects)
         instances += (unsigned int)print_object->instances().size();
     return instances;
+}
+
+std::pair<double, double> Print::used_nozzle_diameters() const
+{
+    double smallest = std::numeric_limits<double>::max();
+    double largest  = 0.;
+    for (const unsigned int filament : expand_mixed_filaments(this->extruders(), m_config.filament_is_mixed.values, m_config.filament_mixed_components.values)) {
+        const double diameter = nozzle_diameter_for_filament(m_config, int(filament) + 1, this->is_BBL_printer());
+        smallest = std::min(smallest, diameter);
+        largest  = std::max(largest, diameter);
+    }
+    return largest > 0. ? std::make_pair(smallest, largest) : std::make_pair(m_config.nozzle_diameter.get_at(0), m_config.nozzle_diameter.get_at(0));
 }
 
 double Print::max_allowed_layer_height() const
@@ -1656,7 +1670,7 @@ double compacted_tower_footprint_padding(const PrintConfig &config, double brim_
     // lines, so the deposited material reaches half a line width further still. Allowing a line width
     // per side covers both, which is what keeps an estimated footprint enclosing the real one and the
     // pre-slice check stricter than the precise one.
-    return std::max(0., brim_width) + 2. * config.nozzle_diameter.get_at(0);
+    return std::max(0., brim_width) + 2. * *std::max_element(config.nozzle_diameter.values.begin(), config.nozzle_diameter.values.end());
 }
 
 Polygons compacted_wipe_tower_rings(const CompactedTowerZone &zone, bool any_body_tier)
@@ -3063,6 +3077,33 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 return {L("One or more object were assigned an extruder that the printer does not have.")};
 #endif
 
+        // Tinman: nozzles of different sizes on one plate.
+        if (max_nozzle_diameter - min_nozzle_diameter > EPSILON && ! fibreseek_plastic_extruder(m_full_print_config)) {
+            const bool scales_widths = line_width_reference_nozzle(m_config) > 0.;
+            const auto in_mm         = [](const ConfigOptionFloatOrPercent &width) { return ! width.percent && width.value > 0.; };
+            bool       widths_in_mm  = in_mm(m_config.initial_layer_line_width);
+            bool       shares_support = false, purges_into_objects = false;
+            for (const PrintObject *object : m_objects) {
+                widths_in_mm |= in_mm(object->config().line_width);
+                shares_support |= object->has_support_material() && (object->config().support_filament == 0 || object->config().support_interface_filament == 0);
+                purges_into_objects |= object->config().flush_into_infill || object->config().flush_into_objects;
+                for (const PrintRegion &region : object->all_regions())
+                    widths_in_mm |= in_mm(region.config().outer_wall_line_width) || in_mm(region.config().inner_wall_line_width) ||
+                                    in_mm(region.config().sparse_infill_line_width) || in_mm(region.config().internal_solid_infill_line_width) ||
+                                    in_mm(region.config().top_surface_line_width);
+            }
+            if (! scales_widths && widths_in_mm)
+                warn(L("This plate prints with nozzles of different sizes, but the line widths in mm are the same for all of them. "
+                       "Set \"Widths made for nozzle\" to the nozzle size the widths were chosen for, so that each line fits the nozzle that prints it."),
+                     "line_width_nozzle_diameter");
+            else if (! scales_widths && shares_support)
+                warn(L("This plate prints with nozzles of different sizes, and support on the default filament is printed with any of them. "
+                       "Set \"Widths made for nozzle\", or choose the filament for support, so that its lines fit the nozzle that prints them."),
+                     "line_width_nozzle_diameter");
+            if (purges_into_objects && this->has_wipe_tower())
+                warn(L("Flushing into infill or objects is skipped, because this plate prints with nozzles of different sizes."), "flush_into_infill");
+        }
+
         auto validate_extrusion_width = [min_nozzle_diameter, max_nozzle_diameter](const ConfigBase &config, const char *opt_key, double layer_height, std::string &err_msg) -> bool {
             double extrusion_width_min = config.get_abs_value(opt_key, min_nozzle_diameter);
             double extrusion_width_max = config.get_abs_value(opt_key, max_nozzle_diameter);
@@ -3160,6 +3201,22 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
             double layer_height = object->config().layer_height.value;
             if (layer_height > min_nozzle_diameter)
                 return {L("Layer height cannot exceed nozzle diameter."), object, "layer_height"};
+            // Tinman: all tools print the same layers, so with nozzles of different sizes the height has to suit each of them.
+            if (max_nozzle_diameter - min_nozzle_diameter > EPSILON)
+                for (const unsigned int filament : object->object_extruders()) {
+                    const size_t tool       = this->is_BBL_printer() ? get_extruder_index(m_config, filament) : filament;
+                    const double nozzle     = m_config.nozzle_diameter.get_at(tool);
+                    const double configured = m_config.max_layer_height.get_at(tool);
+                    const double max_height = configured > 0. ? configured : 0.75 * nozzle;
+                    const double min_height = m_config.min_layer_height.get_at(tool);
+                    if (layer_height > max_height + EPSILON || layer_height < min_height - EPSILON) {
+                        warn(Slic3r::format(_u8L("The layer height of %1% mm is outside the range of the %2% mm nozzle (%3% to %4% mm). All nozzles print the same layers, so choose a height that suits each of them."),
+                                            float_to_string_decimal_point(layer_height, 2), float_to_string_decimal_point(nozzle, 1),
+                                            float_to_string_decimal_point(min_height, 2), float_to_string_decimal_point(max_height, 2)),
+                             "layer_height", object);
+                        break;
+                    }
+                }
 
             // Validate extrusion widths.
             std::string err_msg;
@@ -3585,17 +3642,12 @@ Flow Print::skirt_flow() const
     if (width.value <= 0)
         width = m_objects.empty() ? m_config.initial_layer_line_width : m_objects.front()->config().line_width;
 
-    /* We currently use a random object's support material extruder.
-       While this works for most cases, we should probably consider all of the support material
-       extruders and take the one with, say, the smallest index;
-       The same logic should be applied to the code that selects the extruder during G-code
-       generation as well. */
     return Flow::new_from_config_width(
         frPerimeter,
         // Flow::new_from_config_width takes care of the percent to value substitution
         width,
-        // ORCA: resolve the actual nozzle the support filament is printed with (dual-nozzle printers).
-        (float)nozzle_diameter_for_filament(m_config, m_objects.empty() ? 0 : m_objects.front()->config().support_filament, this->is_BBL_printer()),
+        // Every tool of the first layer may print skirt loops, so they fit the smallest nozzle in use.
+        (float)this->used_nozzle_diameters().first,
         (float)this->skirt_first_layer_height());
 }
 
@@ -5894,6 +5946,7 @@ void Print::_make_wipe_tower()
         // Set the extruder & material properties at the wipe tower object.
         for (size_t i = 0; i < number_of_extruders; ++i)
             wipe_tower.set_extruder(i, m_config);
+        wipe_tower.set_line_nozzle_diameter(float(wipe_tower_nozzle_diameter(m_config, m_wipe_tower_data.tool_ordering.all_extruders())));
 
         // BBS: remove priming logic
         // m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
@@ -6085,6 +6138,7 @@ void Print::_make_wipe_tower()
         // Set the extruder & material properties at the wipe tower object.
         for (size_t i = 0; i < number_of_extruders; ++i)
             wipe_tower.set_extruder(i, m_config);
+        wipe_tower.set_line_nozzle_diameter(float(wipe_tower_nozzle_diameter(m_config, m_wipe_tower_data.tool_ordering.all_extruders())));
 
         m_wipe_tower_data.priming = Slic3r::make_unique<std::vector<WipeTower::ToolChangeResult>>(
             wipe_tower.prime((float)this->skirt_first_layer_height(), m_wipe_tower_data.tool_ordering.all_extruders(), false));
