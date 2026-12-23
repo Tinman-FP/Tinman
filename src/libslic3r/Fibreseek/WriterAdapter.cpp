@@ -3,6 +3,7 @@
 #include "../ClipperUtils.hpp"
 #include "../ExPolygon.hpp"
 #include "../Polyline.hpp"
+#include "RouteGeometry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,14 @@ Polyline to_polyline(const Path2d &path)
 double polyline_length_mm(const Polyline &pl) { return pl.length() * SCALING_FACTOR; }
 
 } // namespace
+
+double CurveSpeed::at(double radius_mm) const
+{
+    if (!(at_min_radius > 0.) || !(min_radius_mm > 0.))
+        return straight;
+    const double slowest = std::min(floor > 0. ? floor : at_min_radius, straight);
+    return std::clamp(at_min_radius * radius_mm / min_radius_mm, slowest, straight);
+}
 
 WriterRouteShape writer_shape(const Route &route)
 {
@@ -85,6 +94,7 @@ WriterLayerRoutes to_writer_routes(const LayerPlan &plan, size_t region_id, doub
         }
         for (const WriterRouteSegment &seg : wr.planned_segments)
             wr.length_mm += seg.length_mm;
+        wr.radius_spans = radius_spans(path);
         wr.fiber_positive_length_mm  = wr.length_mm;
         wr.matrix_positive_length_mm = wr.length_mm;
         if (route.tail.size() >= 2) {

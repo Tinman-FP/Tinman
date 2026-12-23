@@ -777,6 +777,89 @@ TEST_CASE("Each fibre route runs at the start speed for exactly Fiber slow lengt
         CHECK(std::abs(mm - 3.) < 0.01);
 }
 
+TEST_CASE("Fibre slows down on curves when a min speed is set", "[Fibreseek][FibreseekSlicing]")
+{
+    // The plate's wall loops have 12 mm corners at most, its infill has tight U-turns.
+    struct Move { double x0, y0, x, y, speed; bool feeds_fibre; };
+    struct Laid { std::vector<std::vector<Move>> routes; double fibre_mm { 0. }, matrix { 0. }; };
+    const auto lay = [](const char *normal_min, const char *finish_min) {
+        DynamicPrintConfig config = composite_only_config();
+        config.set_deserialize_strict({
+            { "fiber_min_radius", "12" }, { "fiber_slow_length", "0" }, { "fiber_normal_max_speed", "30" }, { "fiber_finish_max_speed", "10" },
+            { "fiber_normal_min_speed", normal_min }, { "fiber_normal_min_limit_speed", "2" },
+            { "fiber_finish_min_speed", finish_min }, { "fiber_finish_min_limit_speed", "2" },
+        });
+        Print print;
+        Model model;
+        init_plate(print, model, config);
+        Laid   laid;
+        double x = 0., y = 0., feed = 0.;
+        bool   in_route = false;
+        std::istringstream stream(Test::gcode(print));
+        for (std::string line; std::getline(stream, line);) {
+            if (line.rfind("; ORCA_CODEX_FIBER_ROUTE_START", 0) == 0) {
+                laid.routes.emplace_back();
+                in_route = true;
+            } else if (line.rfind("; ORCA_CODEX_FIBER_ROUTE_END", 0) == 0)
+                in_route = false;
+            if (line.rfind("G0 ", 0) != 0 && line.rfind("G1 ", 0) != 0)
+                continue;
+            const std::string move = line.substr(0, line.find(';'));
+            double nx = x, ny = y, u = 0., v = 0.;
+            axis_value(move, 'F', feed);
+            const bool to_x = axis_value(move, 'X', nx);
+            const bool to_y = axis_value(move, 'Y', ny);
+            const bool feeds_fibre = axis_value(move, 'U', u);
+            if (in_route && (to_x || to_y) && axis_value(move, 'V', v) && v > 0.) {
+                laid.routes.back().push_back({ x, y, nx, ny, feed / 60., feeds_fibre });
+                laid.fibre_mm += u;
+                laid.matrix += v;
+            }
+            x = nx;
+            y = ny;
+        }
+        return laid;
+    };
+
+    const Laid even = lay("0", "0");
+    REQUIRE(!even.routes.empty());
+    for (const std::vector<Move> &route : even.routes)
+        for (const Move &move : route)
+            CHECK(std::abs(move.speed - (move.feeds_fibre ? 30. : 10.)) < 0.01);
+
+    const Laid slowed = lay("5", "3");
+    REQUIRE(slowed.routes.size() == even.routes.size());
+    // The same fibre and plastic on the same path: only the speed changes.
+    CHECK(std::abs(slowed.fibre_mm - even.fibre_mm) < 1e-4 * even.fibre_mm);
+    CHECK(std::abs(slowed.matrix - even.matrix) < 1e-3 * even.matrix);
+    bool slow_curve = false, full_straight = false, slow_tail = false;
+    for (const std::vector<Move> &route : slowed.routes)
+        for (size_t i = 0; i < route.size(); ++i) {
+            const Move &move   = route[i];
+            const double length = std::hypot(move.x - move.x0, move.y - move.y0);
+            CHECK(move.speed >= 2. - 0.01);
+            CHECK(move.speed <= (move.feeds_fibre ? 30. : 10.) + 0.01);
+            if (length > 10. && move.feeds_fibre) {
+                CHECK(std::abs(move.speed - 30.) < 0.01);
+                full_straight = true;
+            }
+            // A move that turns 5 degrees or more within 1 mm is on a curve of 12 mm or less.
+            if (i > 0 && length < 1.) {
+                const Move &prev = route[i - 1];
+                const double turn = std::abs(std::remainder(std::atan2(move.y - move.y0, move.x - move.x0) -
+                                                            std::atan2(prev.y - prev.y0, prev.x - prev.x0), 2. * PI));
+                if (turn > 5. * PI / 180. && length > 0.1) {
+                    CHECK(move.speed < 15.);
+                    slow_curve = slow_curve || (move.feeds_fibre && move.speed < 5.1);
+                    slow_tail  = slow_tail || (!move.feeds_fibre && move.speed < 3.1);
+                }
+            }
+        }
+    CHECK(slow_curve);
+    CHECK(full_straight);
+    CHECK(slow_tail);
+}
+
 TEST_CASE("A fibre setting change redoes the infill only while composite-only fibre is on", "[Fibreseek][FibreseekSlicing]")
 {
     const bool fibre_on = GENERATE(false, true);

@@ -63,6 +63,17 @@ struct RadiusSample
 // 8 mm arc drawn as 0.8 mm chords reads as 5 mm. Closed loops wrap around.
 std::vector<RadiusSample> radius_profile(const Path2d &path, double spacing, bool closed = false, double half_window = 2.);
 double min_radius(const std::vector<RadiusSample> &profile);
+
+// Part of a path with about one curve radius: from the end of the span before it to `to`.
+struct RadiusSpan
+{
+    double to;     // arc length where the span ends
+    double radius; // smallest local radius in the span (mm), +infinity on a straight
+};
+// The radius profile of an open path as consecutive spans that cover it from 0 to its end.
+// The radii in a span lie within 10% of each other, except that no span is shorter than
+// 1 mm (the last one may be). A path too short to measure is one straight span.
+std::vector<RadiusSpan> radius_spans(const Path2d &path);
 // Smallest radius among samples with s in [from, to]. On a closed loop of perimeter
 // `perimeter` the range may wrap past the end.
 double min_radius_in(const std::vector<RadiusSample> &profile, double from, double to, double perimeter = 0.);

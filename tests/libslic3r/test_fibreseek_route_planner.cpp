@@ -11,6 +11,7 @@
 #include "libslic3r/PrintConfig.hpp"
 
 #include <cmath>
+#include <limits>
 #include <random>
 
 using namespace Slic3r;
@@ -161,6 +162,60 @@ TEST_CASE("Curvature and path helpers", "[Fibreseek][Geometry]")
     CHECK(index.distance({ 5., 3. }, 10., 7) == Approx(10.)); // owner 7 ignored
     CHECK(index.crosses({ 5., -1. }, { 5., 1. }));
     CHECK_FALSE(index.crosses({ 5., 1. }, { 6., 2. }));
+}
+
+TEST_CASE("Radius spans split a path where its curve radius changes", "[Fibreseek][Geometry]")
+{
+    // 30 mm straight, a half circle of 6 mm, 30 mm back.
+    Path2d path { { 0., 0. } };
+    for (int deg = -90; deg <= 90; deg += 5)
+        path.push_back({ 30. + 6. * std::cos(deg * M_PI / 180.), 6. + 6. * std::sin(deg * M_PI / 180.) });
+    path.push_back({ 0., 12. });
+    const double                  arc_end = 30. + M_PI * 6.;
+    const std::vector<RadiusSpan> spans   = radius_spans(path);
+    REQUIRE(spans.size() >= 3);
+    CHECK(spans.back().to == Approx(path_length(path)));
+
+    const auto radius_at = [&spans](double s) {
+        for (const RadiusSpan &span : spans)
+            if (s <= span.to)
+                return span.radius;
+        return 0.;
+    };
+    CHECK(std::isinf(radius_at(10.)));
+    CHECK(radius_at(30. + M_PI * 3.) == Approx(6.).epsilon(0.05));
+    CHECK(std::isinf(radius_at(arc_end + 20.)));
+    // The curve reads as a curve to its ends, and not much beyond the 2 mm the radius looks ahead.
+    CHECK(radius_at(30.5) < 20.);
+    CHECK(radius_at(arc_end - 0.5) < 20.);
+    CHECK(std::isinf(radius_at(26.)));
+    CHECK(std::isinf(radius_at(arc_end + 4.)));
+    double from = 0.;
+    for (size_t i = 0; i + 1 < spans.size(); ++i) {
+        CHECK(spans[i].to - from >= 1. - 1e-6);
+        from = spans[i].to;
+    }
+
+    const std::vector<RadiusSpan> straight = radius_spans({ { 0., 0. }, { 80., 0. } });
+    REQUIRE(straight.size() == 1);
+    CHECK(straight.front().to == Approx(80.));
+    CHECK(std::isinf(straight.front().radius));
+}
+
+TEST_CASE("Fibre speed on a curve is proportional to its radius, within the floor and the straight speed", "[Fibreseek][Writer]")
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const CurveSpeed speed { 30., 5., 2., 12. };
+    CHECK(speed.at(inf) == 30.);
+    CHECK(speed.at(12.) == Approx(5.));
+    CHECK(speed.at(36.) == Approx(15.));
+    CHECK(speed.at(200.) == 30.);
+    CHECK(speed.at(6.) == Approx(2.5));
+    CHECK(speed.at(1.) == 2.);
+    CHECK(CurveSpeed { 30., 5., 0., 12. }.at(1.) == 5.);  // no floor: the min speed is the slowest
+    CHECK(CurveSpeed { 30., 0., 2., 12. }.at(1.) == 30.); // no min speed: no slowing
+    CHECK(CurveSpeed { 30., 5., 2., 0. }.at(1.) == 30.);  // no minimum radius to go by
+    CHECK(CurveSpeed { 4., 5., 8., 12. }.at(1.) == 4.);   // never faster than on a straight
 }
 
 TEST_CASE("Derived settings follow the cut and bend physics", "[Fibreseek][Settings]")

@@ -238,6 +238,7 @@ The planner swap (PR #25) changes what the printer receives. Old → new:
 - **`;CUT DISTANCE` line:** 54.8 → 58. The cut position (L − 58) and `M1001 L` are unchanged.
 - **Prime at each route start:** V0 → Fiber start length × P (15 mm × P, V0.589 for the test strand); replaced again by the Rocket-parity changes below.
 - **Slow start:** none → the first Fiber slow length (10 mm) of each route at Fiber start speed (5 mm/s), split mid-move where needed so it is exactly that length. Before, the whole route ran at print speed (30 mm/s).
+- **Curves:** straight-line speed everywhere → slower on curves, in proportion to their radius, wherever the matching min speed is set (Fiber start / normal / finish min speed and speed floor). The shipped Seeker 3 profiles set all three, so walls around holes, corners and U-turns now take longer.
 - **After the cut:** the tail runs at Fiber finish max speed, 3 → 15 mm/s. Its matrix V is multiplied by the after-cut multiplier, 1.0 → 0.72.
 - **Finish ironing:** skipped on every route → 8 mm of V-only ironing at 10 mm/s (the mean of finish max and min speed). It runs back along the route's end, or over a loop's start.
 - **Restart `U`:** unchanged (55, from the profile). A restart length of 0 now stops the slice; before, 60 was used.

@@ -4534,7 +4534,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_start_min_speed", coFloat);
     def->label = L("Fiber start min speed");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Minimum curved-segment speed target for the initial part of a fiber route.");
+    def->tooltip = L("Speed on a curve of the Fiber minimum radius in the slow start of a fiber route. Gentler curves run faster and tighter ones slower, in proportion to their radius. Set to 0 to lay curves as fast as straights. Used by fiber-owned composite roads.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;
@@ -4543,7 +4543,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_start_min_limit_speed", coFloat);
     def->label = L("Fiber start speed floor");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Lowest allowed speed target for the initial part of a fiber route.");
+    def->tooltip = L("Slowest speed on tight curves in the initial part of a fiber route. Set to 0 to use the min speed.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;
@@ -4561,7 +4561,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_normal_min_speed", coFloat);
     def->label = L("Fiber normal min speed");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Minimum curved-segment speed target for the middle of a fiber route.");
+    def->tooltip = L("Speed on a curve of the Fiber minimum radius in the middle of a fiber route. Gentler curves run faster and tighter ones slower, in proportion to their radius. Set to 0 to lay curves as fast as straights. Used by fiber-owned composite roads.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;
@@ -4570,7 +4570,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_normal_min_limit_speed", coFloat);
     def->label = L("Fiber normal speed floor");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Lowest allowed speed target for the middle of a fiber route.");
+    def->tooltip = L("Slowest speed on tight curves in the middle of a fiber route. Set to 0 to use the min speed.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;
@@ -4588,7 +4588,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_finish_min_speed", coFloat);
     def->label = L("Fiber finish min speed");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Minimum curved-segment speed target for the last section after cut.");
+    def->tooltip = L("Speed on a curve of the Fiber minimum radius after the fiber cut. Gentler curves run faster and tighter ones slower, in proportion to their radius. Set to 0 to lay curves as fast as straights. Used by fiber-owned composite roads.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;
@@ -4597,7 +4597,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_finish_min_limit_speed", coFloat);
     def->label = L("Fiber finish speed floor");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Lowest allowed speed target for the last section after cut.");
+    def->tooltip = L("Slowest speed on tight curves in the last section after the cut. Set to 0 to use the min speed.");
     def->sidetext = L("mm/s");
     def->min = 0;
     def->mode = comExpert;

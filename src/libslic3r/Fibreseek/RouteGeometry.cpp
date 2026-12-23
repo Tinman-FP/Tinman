@@ -229,6 +229,33 @@ std::vector<RadiusSample> radius_profile(const Path2d &path, double spacing, boo
     return out;
 }
 
+std::vector<RadiusSpan> radius_spans(const Path2d &path)
+{
+    static constexpr double sample_mm = 0.5, shortest_mm = 1., same_radius = 1.1, straight_mm = 1000.;
+    const double                    length  = path_length(path);
+    const std::vector<RadiusSample> profile = radius_profile(path, sample_mm);
+    if (profile.empty())
+        return { { length, kInf } };
+    std::vector<RadiusSpan> spans;
+    double from = 0., tightest = kInf, gentlest = 0.; // the open span
+    for (size_t i = 0; i < profile.size(); ++i) {
+        // Each sample stands for the path between the midpoints to its neighbours.
+        const double begin  = i == 0 ? 0. : 0.5 * (profile[i - 1].s + profile[i].s);
+        const double radius = profile[i].radius < straight_mm ? profile[i].radius : kInf;
+        const bool   same   = std::max(gentlest, radius) <= same_radius * std::min(tightest, radius);
+        if (i > 0 && !same && begin - from >= shortest_mm - 1e-9) {
+            spans.push_back({ begin, tightest });
+            from     = begin;
+            tightest = kInf;
+            gentlest = 0.;
+        }
+        tightest = std::min(tightest, radius);
+        gentlest = std::max(gentlest, radius);
+    }
+    spans.push_back({ length, tightest });
+    return spans;
+}
+
 double min_radius(const std::vector<RadiusSample> &profile)
 {
     double r = kInf;

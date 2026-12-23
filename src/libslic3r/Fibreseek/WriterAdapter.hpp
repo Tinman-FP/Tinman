@@ -10,6 +10,7 @@
 
 #include "../ExPolygon.hpp"
 #include "../Polyline.hpp"
+#include "RouteGeometry.hpp"
 #include "RoutePlanner.hpp"
 
 #include <string>
@@ -32,6 +33,19 @@ struct WriterRouteSegment
     WriterRoutePhase phase { WriterRoutePhase::Normal };
 };
 
+// How fast fibre is laid on a curve (spec sec. 3.6). The strand is turned at a constant rate,
+// so the speed is proportional to the radius: `at_min_radius` on a curve of `min_radius_mm`,
+// faster on gentler curves up to `straight`, slower on tighter ones down to `floor`.
+struct CurveSpeed
+{
+    double straight { 0. };      // mm/s
+    double at_min_radius { 0. }; // mm/s; 0 = curves are laid as fast as straights
+    double floor { 0. };         // mm/s; 0 = at_min_radius
+    double min_radius_mm { 0. }; // fiber_min_radius
+
+    double at(double radius_mm) const;
+};
+
 struct WriterRoute
 {
     size_t                          id { 0 };
@@ -39,6 +53,7 @@ struct WriterRoute
     WriterRouteShape                shape { WriterRouteShape::Unknown };
     std::vector<Polyline>           ordered_segments;  // one per planner piece
     std::vector<WriterRouteSegment> planned_segments;  // pieces split at phase boundaries
+    std::vector<RadiusSpan>         radius_spans;      // curve radius along planned_segments
     std::vector<Polyline>           tail_segments;     // after-cut ironing, from the route end
     std::vector<size_t>             candidate_ids;
     std::vector<std::string>        warnings;
