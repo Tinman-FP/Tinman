@@ -10,7 +10,8 @@
 // (print_task_config's extruder_map_table) gives, identity unless set, and resets the map when a print ends.
 // Upload and Print therefore picks a head for each tool and sets the map with SET_PRINT_EXTRUDER_MAP just before it
 // starts the print, as Snapmaker's own slicer does (filament sync plan, 2026-12-17). What a head holds comes from
-// print_task_config only: the saved u1_tN_filament variables echo the slicer, not what is loaded.
+// print_task_config only: the saved u1_tN_filament variables echo the slicer, not what is loaded. That is what was set
+// for the head, though, and it stays when the filament is gone, so the feeders (filament_feed) say whether any is there.
 
 namespace Slic3r {
 
@@ -18,13 +19,14 @@ namespace Slic3r {
 // "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<tool> MAP_EXTRUDER=<head>" line per tool.
 inline constexpr char SNAPMAKER_EXTRUDER_MAP_KEY[] = "snapmaker_extruder_map";
 
-// One print head as print_task_config reports it.
+// One print head as print_task_config and its feeder report it.
 struct SnapmakerHead
 {
-    int         index  = 0;     // 0-based; the printer's screen numbers heads from 1
-    bool        loaded = false; // filament_exist
-    std::string type;           // filament_type with its sub type ("PLA", "HT-PLA-GF"); empty if not known
-    std::string color;          // "#RRGGBB"; empty if not known
+    int         index  = 0;           // 0-based; the printer's screen numbers heads from 1
+    bool        loaded = false;       // filament_exist
+    bool        feeder_empty = false; // Its feeder detects no filament. Only a warning: a spool may bypass the feeder.
+    std::string type;                 // filament_type with its sub type ("PLA", "HT-PLA-GF"); empty if not known
+    std::string color;                // "#RRGGBB"; empty if not known
 };
 
 struct SnapmakerHeadState
@@ -33,7 +35,7 @@ struct SnapmakerHeadState
     std::vector<int>           extruder_map; // The head each tool runs on, by tool
 };
 
-// The Moonraker query for the heads and the map.
+// The Moonraker query for the heads, their feeders and the map.
 std::string snapmaker_heads_query_path();
 // Reads a reply to snapmaker_heads_query_path(). False with `error` set when it isn't one.
 bool parse_snapmaker_heads(const std::string& reply, SnapmakerHeadState& state, std::string& error);
