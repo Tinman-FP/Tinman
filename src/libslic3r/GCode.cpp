@@ -3903,6 +3903,43 @@ static BoundingBoxf pa_pattern_area(const Print &print)
     return area;
 }
 
+std::string nozzle_layer_height_warning(const Print &print)
+{
+    const auto [smallest_nozzle, largest_nozzle] = print.used_nozzle_diameters();
+    if (largest_nozzle - smallest_nozzle <= EPSILON)
+        return {};
+    std::string warning;
+    for (const PrintObject *object : print.objects()) {
+        if (! object->model_object()->has_custom_layering())
+            continue;
+        std::set<unsigned int> named; // filaments
+        for (const Layer *layer : object->layers()) {
+            if (layer->lower_layer == nullptr)
+                continue; // the first layer has a height of its own
+            std::vector<unsigned int> filaments;
+            for (const LayerRegion *layerm : layer->regions()) {
+                const PrintRegionConfig &config = layerm->region().config();
+                for (const ExtrusionEntity *island : layerm->perimeters.entities)
+                    for (const ExtrusionEntity *wall : static_cast<const ExtrusionEntityCollection*>(island)->entities)
+                        filaments.emplace_back((is_inner_wall(*wall) ? config.inner_wall_filament_id.value : config.outer_wall_filament_id.value) - 1);
+                for (const ExtrusionEntity *fill : layerm->fills.entities)
+                    filaments.emplace_back(LayerTools(layer->print_z).extruder(*static_cast<const ExtrusionEntityCollection*>(fill), layerm->region()));
+            }
+            sort_remove_duplicates(filaments);
+            for (const unsigned int filament : expand_mixed_filaments(filaments, print.config().filament_is_mixed.values, print.config().filament_mixed_components.values))
+                if (const NozzleLayerHeights nozzle = print.nozzle_layer_heights(filament); ! nozzle.suits(layer->height) && named.insert(filament).second) {
+                    const std::string line = Slic3r::format(_(L("%1%: the %2% mm nozzle prints layers outside its range (%3% to %4% mm), the first at Z %5% mm (%6% mm high). Change the layer height there, or print that part with another nozzle.")),
+                                                            object->model_object()->name, float_to_string_decimal_point(nozzle.diameter),
+                                                            float_to_string_decimal_point(nozzle.min, 2), float_to_string_decimal_point(nozzle.max, 2),
+                                                            float_to_string_decimal_point(layer->print_z, 2), float_to_string_decimal_point(layer->height, 2));
+                    if (warning.find(line) == std::string::npos) // copies of an object say the same
+                        warning += (warning.empty() ? "" : "\n") + line;
+                }
+        }
+    }
+    return warning;
+}
+
 std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &layers)
 {
     const std::vector<CoolingBuffer::LongLayer> long_layers = CoolingBuffer::find_long_layers(layers);
@@ -5490,6 +5527,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     if (m_export_step_started) {
         if (const std::string warning = long_layer_warning(m_cooling_buffer->layer_times()); ! warning.empty())
             print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning, PrintStateBase::SlicingLongLayerWarning);
+        if (const std::string warning = nozzle_layer_height_warning(print); ! warning.empty())
+            print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning, PrintStateBase::SlicingNozzleLayerHeightWarning);
     }
     //BBS: the last retraction
     // Write end commands to file.

@@ -1088,6 +1088,17 @@ enum FilamentCompatibilityType {
     InvalidTemperatureRange
 };
 
+// Tinman: a nozzle and the range of layer heights that suits it.
+struct NozzleLayerHeights
+{
+    double diameter;
+    double min;
+    double max;
+
+    // To the precision that the warnings print, so that none says 0.15 mm is outside of 0.05 to 0.15 mm.
+    bool suits(double layer_height) const { return layer_height > min - 0.005 && layer_height < max + 0.005; }
+};
+
 // The complete print tray with possibly multiple objects.
 class Print : public PrintBaseWithState<PrintStep, psCount>
 {
@@ -1165,6 +1176,8 @@ public:
     double              max_allowed_layer_height() const;
     // Diameters of the smallest and the largest nozzle that the plate prints with.
     std::pair<double, double> used_nozzle_diameters() const;
+    // The layer heights that suit the nozzle printing a filament (0 based).
+    NozzleLayerHeights  nozzle_layer_heights(unsigned int filament) const;
     bool                has_support_material() const;
     // Make sure the background processing has no access to this model_object during this call!
     void                auto_assign_extruders(ModelObject* model_object) const;

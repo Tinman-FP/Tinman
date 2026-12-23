@@ -852,9 +852,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "filament_printer_type",
         "process_notes",
         "printer_notes",
-        "use_3mf",
-        // The line widths it scales start the steps that depend on them.
-        "line_width_nozzle_diameter"
+        "use_3mf"
     };
 
     static std::unordered_set<std::string> steps_ignore;
@@ -953,6 +951,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "filament_multitool_ramming"
             || opt_key == "filament_multitool_ramming_volume"
             || opt_key == "filament_multitool_ramming_flow"
+            // Limits the ramming flow. The line widths it scales start the steps that depend on them.
+            || opt_key == "line_width_nozzle_diameter"
             || opt_key == "filament_max_volumetric_speed"
             || opt_key == "gcode_flavor"
             || opt_key == "single_extruder_multi_material"
@@ -1249,6 +1249,14 @@ std::pair<double, double> Print::used_nozzle_diameters() const
         largest  = std::max(largest, diameter);
     }
     return largest > 0. ? std::make_pair(smallest, largest) : std::make_pair(m_config.nozzle_diameter.get_at(0), m_config.nozzle_diameter.get_at(0));
+}
+
+NozzleLayerHeights Print::nozzle_layer_heights(unsigned int filament) const
+{
+    const size_t tool       = this->is_BBL_printer() ? get_extruder_index(m_config, filament) : filament;
+    const double diameter   = m_config.nozzle_diameter.get_at(tool);
+    const double configured = m_config.max_layer_height.get_at(tool);
+    return { diameter, m_config.min_layer_height.get_at(tool), configured > 0. ? configured : 0.75 * diameter };
 }
 
 double Print::max_allowed_layer_height() const
@@ -3202,21 +3210,16 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
             if (layer_height > min_nozzle_diameter)
                 return {L("Layer height cannot exceed nozzle diameter."), object, "layer_height"};
             // Tinman: all tools print the same layers, so with nozzles of different sizes the height has to suit each of them.
-            if (max_nozzle_diameter - min_nozzle_diameter > EPSILON)
-                for (const unsigned int filament : object->object_extruders()) {
-                    const size_t tool       = this->is_BBL_printer() ? get_extruder_index(m_config, filament) : filament;
-                    const double nozzle     = m_config.nozzle_diameter.get_at(tool);
-                    const double configured = m_config.max_layer_height.get_at(tool);
-                    const double max_height = configured > 0. ? configured : 0.75 * nozzle;
-                    const double min_height = m_config.min_layer_height.get_at(tool);
-                    if (layer_height > max_height + EPSILON || layer_height < min_height - EPSILON) {
+            // Where the height varies, the export checks the sliced layers instead (nozzle_layer_height_warning()).
+            if (max_nozzle_diameter - min_nozzle_diameter > EPSILON && ! object->model_object()->has_custom_layering())
+                for (const unsigned int filament : object->object_extruders())
+                    if (const NozzleLayerHeights nozzle = this->nozzle_layer_heights(filament); ! nozzle.suits(layer_height)) {
                         warn(Slic3r::format(_u8L("The layer height of %1% mm is outside the range of the %2% mm nozzle (%3% to %4% mm). All nozzles print the same layers, so choose a height that suits each of them."),
-                                            float_to_string_decimal_point(layer_height, 2), float_to_string_decimal_point(nozzle, 1),
-                                            float_to_string_decimal_point(min_height, 2), float_to_string_decimal_point(max_height, 2)),
+                                            float_to_string_decimal_point(layer_height, 2), float_to_string_decimal_point(nozzle.diameter),
+                                            float_to_string_decimal_point(nozzle.min, 2), float_to_string_decimal_point(nozzle.max, 2)),
                              "layer_height", object);
                         break;
                     }
-                }
 
             // Validate extrusion widths.
             std::string err_msg;
