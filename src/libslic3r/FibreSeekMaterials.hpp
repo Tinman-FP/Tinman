@@ -111,11 +111,16 @@ bool continuous_fiber_requested(const ConfigBase &config);
 // set the two apart), the plastic nozzle's 0-based extruder; nothing for another printer. Fiber
 // enabled doesn't matter: it turns fibre planning on, and the firmware's tools stay the same.
 std::optional<size_t> fibreseek_plastic_extruder(const ConfigBase &config);
-// In a plastic-only job on such a printer no fibre writer manages the tools, so the G-code writer
-// selects the plastic tool with the firmware's "T1 ; switch extruder type to:PLASTIC". For the G-code
-// processor, the filament that T1 prints: the only one filament_map puts on the plastic nozzle.
-// Nothing for a job that asks for fibre, another printer, or none or several on that nozzle.
-std::optional<size_t> fibreseek_plastic_only_filament(const ConfigBase &config);
+// For the G-code processor, the filaments that such a printer's tools print; -1 for a tool whose number is
+// read as a filament's, as on any other printer. T1 prints the only plastic that filament_map puts on the
+// plastic nozzle. T0 prints the composite, and only in a job that asks for fibre. Both are -1 when none or
+// several plastics are on that nozzle, or when a fibre job has no composite.
+struct FibreseekToolFilaments
+{
+    int fiber {-1};   // T0
+    int plastic {-1}; // T1
+};
+FibreseekToolFilaments fibreseek_tool_filaments(const ConfigBase &config);
 
 // The firmware fan that cools a filament's nozzle with fibre on: the composite
 // extruder's fan for the CFC slot, the plastic extruder's for any other. -1 when

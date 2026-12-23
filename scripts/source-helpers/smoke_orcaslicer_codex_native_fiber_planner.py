@@ -828,6 +828,8 @@ def synthetic_fan_schedule_gcode() -> str:
                 f";Z:{z}",
                 ";HEIGHT:0.2",
                 "G0 X0 Y0 F9000",
+                # The plastic nozzle's fan: off for the first layers, then 40%.
+                *(["M106 P1 S102"] if z == 0.6 else []),
                 ";TYPE:Outer wall",
             ]
         )
@@ -836,6 +838,9 @@ def synthetic_fan_schedule_gcode() -> str:
             lines.append(f"G1 X{x} Y{y} E{e_value:.4f} F1800")
     lines.extend(
         [
+            "; print_settings_id = 0.20mm Plastic + Continuous Fiber Heavy @FibreSeek Seeker 3 0.4+0.7 nozzle",
+            "; filament_type = PETG;CFC",
+            "; fan_min_speed = 0,80",
             "; fiber_generate_perimeters = 1",
             "; fiber_generate_infill = 0",
             "; fiber_reinforcement_mode = heavy",
@@ -843,9 +848,9 @@ def synthetic_fan_schedule_gcode() -> str:
             "; fiber_restart_length = 55",
             "; fiber_start_length = 15",
             "; fiber_slow_length = 10",
-            "; fiber_diameter = 0.25",
-            "; fiber_feed_factor = 0.8",
-            "; fiber_linear_density = 102",
+            "; fiber_diameter = 0,0.25",
+            "; fiber_feed_factor = 0,0.8",
+            "; fiber_linear_density = 0,102",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -1958,6 +1963,24 @@ def main() -> int:
             "M106 P5 S255",
         ],
     )
+    # The composite's fan runs at its own material's fan speed, and the plastic nozzle's fan is back at
+    # the speed its layer asked for when the plastic goes on.
+    if "\nM106 P2 S204\n" not in fan_schedule_merged or "\nM106 P2 S63\n" in fan_schedule_merged:
+        raise SystemExit("The composite's fan does not run at the composite's fan_min_speed.")
+    fan, fan_before_block, plastic_fans_after_block, to_plastic = "0", None, [], False
+    for line in fan_schedule_merged.splitlines():
+        if line == "; Start change extruder" and fan_before_block is None:
+            fan_before_block = fan
+        elif line.startswith("M106 P1 S"):
+            fan = line[len("M106 P1 S"):]
+        elif line == "; End change extruder" and to_plastic:
+            if fan != fan_before_block:
+                raise SystemExit(f"The plastic nozzle's fan is at {fan} after a fibre block, not {fan_before_block}.")
+            plastic_fans_after_block.append(fan)
+            fan_before_block = None
+        to_plastic = line.startswith("T1 ;") if line.startswith("T") else (line != "; End change extruder" and to_plastic)
+    if not {"0", "102"} <= set(plastic_fans_after_block):
+        raise SystemExit(f"The fan schedule fixture did not cover the fan off and on: {plastic_fans_after_block}")
     # Rocket's machine protocol. The cut G-code is written as the profile gives it, with no marker of
     # Tinman's own, and fires when cut distance - extended contact radius (58 - 1.8) of path is left.
     cut_count = contract_merged.count("\nM2800\n")

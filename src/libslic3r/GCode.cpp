@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
@@ -106,6 +107,7 @@
 #include <boost/log/trivial.hpp>
 #include <boost/beast/core/detail/base64.hpp>
 
+#include <boost/nowide/fstream.hpp>
 #include <boost/nowide/iostream.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/nowide/cstdlib.hpp>
@@ -428,10 +430,11 @@ static double tinman_route_positive_matrix_path_mm(const Fibreseek::WriterRoute 
 static TinmanNativeFiberGCodeSummary tinman_native_fiber_gcode_summary(const Print &print)
 {
     TinmanNativeFiberGCodeSummary summary;
-    std::set<std::pair<ObjectID, size_t>> layers;
+    std::set<coord_t> layer_heights; // objects share the fibre block of a height
     for (const PrintObject *object : print.objects()) {
         if (object == nullptr)
             continue;
+        const size_t copies = object->instances().size();
         for (const Layer *layer : object->layers()) {
             if (layer == nullptr)
                 continue;
@@ -444,17 +447,17 @@ static TinmanNativeFiberGCodeSummary tinman_native_fiber_gcode_summary(const Pri
                     const double fiber_length_mm = route.is_release_safe() ? tinman_route_positive_fiber_length_mm(route) : 0.0;
                     if (fiber_length_mm <= EPSILON)
                         continue;
-                    ++summary.route_count;
-                    summary.fiber_length_mm += fiber_length_mm;
-                    summary.matrix_path_mm += tinman_route_positive_matrix_path_mm(route);
+                    summary.route_count += copies;
+                    summary.fiber_length_mm += copies * fiber_length_mm;
+                    summary.matrix_path_mm += copies * tinman_route_positive_matrix_path_mm(route);
                     layer_has_routes = true;
                 }
             }
             if (layer_has_routes)
-                layers.emplace(object->id(), layer->id());
+                layer_heights.insert(coord_t(std::llround(scale_(layer->print_z))));
         }
     }
-    summary.layer_count = layers.size();
+    summary.layer_count = layer_heights.size();
     return summary;
 }
 
@@ -3454,6 +3457,20 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
     }
 #endif
 
+    try {
+        this->plan_native_fiber_overlay(*print, path_tmp, path);
+    } catch (std::exception &ex) {
+        boost::nowide::remove(path_tmp.c_str());
+        LifecycleEventContext ctx;
+        ctx.id = std::to_string(print->model().id().id);
+        ctx.name = print->get_model_name();
+        ctx.code = LifecycleEvtCode::Error;
+        ctx.msg  = std::string(path) + "\n" + ex.what();
+        ctx.cancellation_check = [print]() { return print->canceled(); };
+        fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, ctx);
+        throw;
+    }
+
     BOOST_LOG_TRIVIAL(debug) << "Start processing gcode, " << log_memory_info();
     // Post-process the G-code to update time stamps.
 
@@ -3575,7 +3592,7 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
     }
 
     BOOST_LOG_TRIVIAL(info) << "Exporting G-code finished" << log_memory_info();
-    // Print::export_gcode() marks psGCodeExport done once the native fibre planner has run.
+    // Print::export_gcode() marks psGCodeExport done.
 
     {
         LifecycleEventContext ctx;
@@ -4003,6 +4020,51 @@ static std::string printer_filament_types(const PrintConfig &config)
     return any ? ConfigOptionStrings(names).serialize() : std::string();
 }
 
+void GCode::plan_native_fiber_overlay(Print &print, const std::string &gcode_path, const std::string &final_path)
+{
+    std::vector<std::string> warnings;
+    if (!print.plan_native_fiber_overlay(gcode_path, final_path + ".native_fiber.summary.json", warnings))
+        return;
+
+    // Within the export step, the planner's warnings land in it like the writer's own. A repeat export to another
+    // path, after the step is done, has them go to the status callback only.
+    if (!warnings.empty()) {
+        const std::string warning = boost::algorithm::join(warnings, "\n");
+        if (m_export_step_started)
+            print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warning, PrintStateBase::SlicingContinuousFiberWarning);
+        else
+            print.status_update_warnings(int(psGCodeExport), PrintStateBase::WarningLevel::NON_CRITICAL, warning, nullptr,
+                                         PrintStateBase::SlicingContinuousFiberWarning);
+    }
+
+    // The processor has read the plastic alone. Start it over on the planned file, so that the print time, the
+    // filament totals and the checks that follow count the fibre too. The writer measured the seams itself.
+    PrintEstimatedStatistics &statistics          = m_processor.result().print_statistics;
+    const float               seam_gap_distance   = statistics.total_seam_gap_distance;
+    const float               seam_scarf_distance = statistics.total_seam_scarf_distance;
+    DoExport::init_gcode_processor(print.config(), m_processor, print.get_layered_nozzle_group_result());
+    set_mass_locator(m_processor, print);
+    m_processor.set_fibreseek_tool_filaments(fibreseek_tool_filaments(print.full_print_config()));
+    statistics.reset();
+    statistics.total_seam_gap_distance   = seam_gap_distance;
+    statistics.total_seam_scarf_distance = seam_scarf_distance;
+
+    boost::nowide::ifstream file(gcode_path, std::ios::binary);
+    std::string             lines;
+    for (std::string line; std::getline(file, line);) {
+        lines += line;
+        lines += '\n';
+        if (lines.size() >= 1024 * 1024) {
+            print.throw_if_canceled();
+            m_processor.process_buffer(lines);
+            lines.clear();
+        }
+    }
+    if (!file.eof())
+        throw Slic3r::RuntimeError("Could not read the G-code that the FibreSeek native planner wrote: " + gcode_path);
+    m_processor.process_buffer(lines);
+}
+
 void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
 {
     PROFILE_FUNC();
@@ -4314,7 +4376,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     // nozzle temperature, and the processor reads that T1 as its filament.
     m_tinman_fiberseek_plastic_filament = tinman_fiberseek_plastic_only_filament(print, m_writer.extruder_ids());
     m_writer.set_fixed_heater_tool(m_tinman_fiberseek_plastic_filament ? 1 : -1);
-    m_processor.set_fibreseek_plastic_tool_filament(m_tinman_fiberseek_plastic_filament ? int(*m_tinman_fiberseek_plastic_filament) : -1);
+    if (tinman_native_composite_only_export_requested(print.full_print_config()))
+        m_processor.set_fibreseek_tool_filaments(fibreseek_tool_filaments(print.full_print_config()));
+    else if (m_tinman_fiberseek_plastic_filament)
+        m_processor.set_fibreseek_tool_filaments({ -1, int(*m_tinman_fiberseek_plastic_filament) });
 
     print.throw_if_canceled();
 
@@ -8939,34 +9004,22 @@ LayerResult GCode::process_layer(
     }
 
         if (tinman_native_composite_only_export_requested(print.full_print_config())) {
-            std::set<std::pair<const Layer *, size_t>> emitted_native_fiber_instances;
+            // The instances with fibre on this print layer. Their routes are printed one after another, with a
+            // single change to the fibre tool and back for the layer, as Rocket does.
+            struct NativeFiberInstance { const LayerToPrint *layer; const PrintObject *object; size_t instance_id; };
+            std::vector<NativeFiberInstance> fiber_instances;
 
-            auto emit_native_fiber_instance = [&](const LayerToPrint &layer_to_print,
-                                                  const PrintObject &print_object,
-                                                  size_t instance_id) {
+            auto add_native_fiber_instance = [&fiber_instances](const LayerToPrint &layer_to_print,
+                                                                const PrintObject &print_object,
+                                                                size_t instance_id) {
                 if (layer_to_print.object_layer == nullptr || instance_id >= print_object.instances().size())
                     return;
-                bool has_native_fiber_routes = false;
-                for (const LayerRegion *region : layer_to_print.object_layer->regions()) {
-                    if (region != nullptr && region->has_fibreseek_routes()) {
-                        has_native_fiber_routes = true;
-                        break;
-                    }
-                }
-                if (!has_native_fiber_routes)
+                const LayerRegionPtrs &regions = layer_to_print.object_layer->regions();
+                if (std::none_of(regions.begin(), regions.end(), [](const LayerRegion *region) { return region != nullptr && region->has_fibreseek_routes(); }))
                     return;
-                const auto key = std::make_pair(layer_to_print.object_layer, instance_id);
-                if (!emitted_native_fiber_instances.insert(key).second)
-                    return;
-
-                m_config.apply(print.default_region_config());
-                m_config.apply(print_object.config(), true);
-                m_layer = layer_to_print.layer();
-                m_object_layer_over_raft = layer_to_print.object_layer &&
-                    layer_to_print.object_layer->id() > 0 &&
-                    print_object.slicing_parameters().raft_layers() == layer_to_print.object_layer->id();
-                this->set_origin(unscale(print_object.instances()[instance_id].shift));
-                gcode += this->extrude_fiberseek_composite_routes_for_layer(layer_to_print);
+                if (std::none_of(fiber_instances.begin(), fiber_instances.end(), [&](const NativeFiberInstance &added) {
+                        return added.layer->object_layer == layer_to_print.object_layer && added.instance_id == instance_id; }))
+                    fiber_instances.push_back({ &layer_to_print, &print_object, instance_id });
             };
 
             auto instance_index_for_print_instance = [](const PrintObject &print_object,
@@ -8986,19 +9039,29 @@ LayerResult GCode::process_layer(
                     continue;
 
                 if (single_object_instance_idx != size_t(-1)) {
-                    emit_native_fiber_instance(layer_to_print, *print_object, single_object_instance_idx);
+                    add_native_fiber_instance(layer_to_print, *print_object, single_object_instance_idx);
                 } else if (ordering != nullptr) {
                     for (const PrintInstance *print_instance : *ordering) {
                         if (print_instance == nullptr || print_instance->print_object != print_object)
                             continue;
                         const size_t instance_id = instance_index_for_print_instance(*print_object, *print_instance);
                         if (instance_id != size_t(-1))
-                            emit_native_fiber_instance(layer_to_print, *print_object, instance_id);
+                            add_native_fiber_instance(layer_to_print, *print_object, instance_id);
                     }
                 } else {
                     for (size_t instance_id = 0; instance_id < print_object->instances().size(); ++instance_id)
-                        emit_native_fiber_instance(layer_to_print, *print_object, instance_id);
+                        add_native_fiber_instance(layer_to_print, *print_object, instance_id);
                 }
+            }
+
+            for (const NativeFiberInstance &fiber : fiber_instances) {
+                const Layer &object_layer = *fiber.layer->object_layer;
+                m_config.apply(print.default_region_config());
+                m_config.apply(fiber.object->config(), true);
+                m_layer = fiber.layer->layer();
+                m_object_layer_over_raft = object_layer.id() > 0 && fiber.object->slicing_parameters().raft_layers() == object_layer.id();
+                this->set_origin(unscale(fiber.object->instances()[fiber.instance_id].shift));
+                gcode += this->extrude_fiberseek_composite_routes_for_layer(*fiber.layer, &fiber == &fiber_instances.front(), &fiber == &fiber_instances.back());
             }
         }
 
@@ -9949,7 +10012,27 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
     return gcode;
 }
 
-std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPrint &layer_to_print)
+std::string GCode::end_fan_requests()
+{
+    std::string gcode;
+    for (const auto &[role, marker] : { std::pair{ erOverhangPerimeter, ";_OVERHANG_FAN_END\n" },
+                                        std::pair{ erInternalBridgeInfill, ";_INTERNAL_BRIDGE_FAN_END\n" },
+                                        std::pair{ erSupportMaterialInterface, ";_SUPP_INTERFACE_FAN_END\n" },
+                                        std::pair{ erIroning, ";_IRONING_FAN_END\n" } })
+        // The cooling buffer forgets a request at the end of its layer.
+        if (m_is_role_based_fan_on[role] && m_role_based_fan_marker_layer[role] == m_layer_index) {
+            gcode += marker;
+            m_is_role_based_fan_on[role]        = false;
+            m_role_based_fan_marker_layer[role] = -1;
+        }
+    if (m_graded_fan_speed > 0 && m_graded_fan_marker_layer == m_layer_index) {
+        gcode += ";_GRADED_FAN_END\n";
+        m_graded_fan_speed = 0;
+    }
+    return gcode;
+}
+
+std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPrint &layer_to_print, bool change_to_fiber, bool change_to_plastic)
 {
     std::string gcode;
     if (layer_to_print.object_layer == nullptr)
@@ -10061,7 +10144,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
     const double toolchange_retract_mm = std::max(travel_retract_mm, m_config.retract_length_toolchange.get_at(fiber_filament_id));
     const double travel_prime_mm = std::max(0., travel_retract_mm + m_config.retract_restart_extra.get_at(fiber_filament_id));
     const double toolchange_prime_mm = std::max(0., toolchange_retract_mm + m_config.retract_restart_extra_toolchange.get_at(fiber_filament_id));
-    double next_prime_mm = toolchange_prime_mm;
+    double next_prime_mm = change_to_fiber ? toolchange_prime_mm : travel_prime_mm;
     // The lines that move only U, V or E put F last: the cooling buffer drops a repeated F, and with
     // F first it drops the "G1" with it, leaving a bare " V-1" the printer does not run.
     auto emit_retract = [retract_feedrate](std::string &out, double length_mm) {
@@ -10080,6 +10163,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
     // has no setting for it.
     // The lift stays within the printer's printable height.
     static constexpr double toolchange_z_lift_mm = 5.;
+    static constexpr double route_travel_lift_mm = 1.;
     static constexpr double z_feedrate = 600.;
     const double toolchange_z_mm = m_config.printable_height.value > 0. ?
         std::max(layer_z, std::min(layer_z + toolchange_z_lift_mm, m_config.printable_height.value)) : layer_z + toolchange_z_lift_mm;
@@ -10152,7 +10236,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
 
     auto emit_fiber_cut = [&fiber_cut_gcode](std::string &out) { out += fiber_cut_gcode; };
 
-    const bool first_fiber_block = !m_tinman_native_fiber_planner_started;
+    const bool first_fiber_block = change_to_fiber && !m_tinman_native_fiber_planner_started;
     if (first_fiber_block) {
         gcode += "; ORCA_CODEX_NATIVE_FIBER_PLANNER_START\n";
         gcode += "; Generated with Tinman native FibreSeek composite-road planner\n";
@@ -10161,21 +10245,26 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
         gcode += "M83 ; use relative distances for extrusion\n";
         m_tinman_native_fiber_planner_started = true;
     }
-    gcode += "; Start change extruder\n";
-    gcode += "M400\n";
-    gcode += Slic3r::format("M104 S%d T0\n", fiber_temperature);
-    gcode += "G1 E-15 F1800 ; Retract\n";
-    emit_z(gcode, lift_z_mm());
-    gcode += Slic3r::format("M104 S%d T1\n", plastic_standby_temperature);
-    gcode += Slic3r::format("M106 P%d S%d\n", plastic_fan_index, plastic_transition_fan_speed);
-    gcode += "MOVE_TO_BRUSH_STATION\n";
-    gcode += "CLEAN_NOZZLE\n";
-    gcode += "MOVE_OUT_BRUSH_STATION\n";
-    gcode += "T0 R ; switch extruder type to:FIBER\n";
-    gcode += Slic3r::format("M106 P%d S%d\n", composite_fan_index, composite_laydown_fan_speed);
-    gcode += Slic3r::format("M109 S%d T0\n", fiber_temperature);
-    gcode += Slic3r::format("M106 P%d S0\n", plastic_fan_index);
-    gcode += "; End change extruder\n";
+    if (change_to_fiber) {
+        // The block sets both fans itself, so the plastic's last role asks nothing of the fan any more. Otherwise
+        // the cooling buffer would not take the fan back after the block.
+        gcode += this->end_fan_requests();
+        gcode += "; Start change extruder\n";
+        gcode += "M400\n";
+        gcode += Slic3r::format("M104 S%d T0\n", fiber_temperature);
+        gcode += "G1 E-15 F1800 ; Retract\n";
+        emit_z(gcode, lift_z_mm());
+        gcode += Slic3r::format("M104 S%d T1\n", plastic_standby_temperature);
+        gcode += Slic3r::format("M106 P%d S%d\n", plastic_fan_index, plastic_transition_fan_speed);
+        gcode += "MOVE_TO_BRUSH_STATION\n";
+        gcode += "CLEAN_NOZZLE\n";
+        gcode += "MOVE_OUT_BRUSH_STATION\n";
+        gcode += "T0 R ; switch extruder type to:FIBER\n";
+        gcode += Slic3r::format("M106 P%d S%d\n", composite_fan_index, composite_laydown_fan_speed);
+        gcode += Slic3r::format("M109 S%d T0\n", fiber_temperature);
+        gcode += Slic3r::format("M106 P%d S0\n", plastic_fan_index);
+        gcode += "; End change extruder\n";
+    }
 
     // One fibre priming line per print, before the first route, as Rocket lays it and as the Python
     // planner does (emit_fiber_prime_line): 90 mm along X centred at FibreSeek's X 152.5, at Fiber
@@ -10324,6 +10413,9 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
         gcode += ";TYPE:Continuous fiber\n";
         gcode += Slic3r::format(";WIDTH:%.3f\n", line_width_mm);
         gcode += Slic3r::format(";HEIGHT:%.3f\n", height_mm);
+        // Between routes the nozzle travels 1 mm above the layer, as Rocket's does. After a tool change it is higher already.
+        if (const double travel_z = std::min(layer_z + route_travel_lift_mm, toolchange_z_mm); m_writer.get_position().z() < travel_z - EPSILON)
+            emit_z(gcode, travel_z);
         gcode += m_writer.travel_to_xy(this->point_to_gcode(route_start), "move to first FibreSeek composite route point");
         gcode += m_writer.travel_to_z(layer_z, "FibreSeek composite route Z", true);
         this->set_last_pos(route_start);
@@ -10493,20 +10585,25 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
         gcode += Slic3r::format("; ORCA_CODEX_FIBER_ROUTE_END layer=%zu route=%zu\n", route.layer_id, route.id);
     }
 
-    gcode += "; Start change extruder\n";
-    gcode += "M400\n";
-    gcode += Slic3r::format("M104 S%d T1\n", plastic_temperature);
-    emit_retract(gcode, toolchange_retract_mm - travel_retract_mm);
-    emit_z(gcode, lift_z_mm());
-    gcode += Slic3r::format("M104 S%d T0\n", fiber_standby_temperature);
-    gcode += "T1 ; switch extruder type to:PLASTIC\n";
-    gcode += Slic3r::format("M106 P%d S255\n", plastic_fan_index);
-    gcode += "MOVE_TO_BRUSH_STATION\n";
-    gcode += Slic3r::format("M109 S%d T1\n", plastic_temperature);
-    gcode += "CLEAN_NOZZLE\n";
-    gcode += "MOVE_OUT_BRUSH_STATION\n";
-    gcode += Slic3r::format("M106 P%d S0\n", composite_fan_index);
-    gcode += "; End change extruder\n";
+    if (change_to_plastic) {
+        gcode += "; Start change extruder\n";
+        gcode += "M400\n";
+        gcode += Slic3r::format("M104 S%d T1\n", plastic_temperature);
+        emit_retract(gcode, toolchange_retract_mm - travel_retract_mm);
+        emit_z(gcode, lift_z_mm());
+        gcode += Slic3r::format("M104 S%d T0\n", fiber_standby_temperature);
+        gcode += "T1 ; switch extruder type to:PLASTIC\n";
+        gcode += Slic3r::format("M106 P%d S255\n", plastic_fan_index);
+        gcode += "MOVE_TO_BRUSH_STATION\n";
+        gcode += Slic3r::format("M109 S%d T1\n", plastic_temperature);
+        gcode += "CLEAN_NOZZLE\n";
+        gcode += "MOVE_OUT_BRUSH_STATION\n";
+        gcode += Slic3r::format("M106 P%d S0\n", composite_fan_index);
+        // The plastic nozzle's fan ran at full speed for the wipe: back to the speed its layer asked for.
+        if (m_enable_cooling_markers)
+            gcode += ";_FORCE_RESUME_FAN_SPEED\n";
+        gcode += "; End change extruder\n";
+    }
     return gcode;
 }
 

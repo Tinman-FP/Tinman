@@ -1348,6 +1348,10 @@ def planner_config(parsed: ParsedGCode, args: argparse.Namespace) -> PlannerConf
         or slot_float(comments, "fiber_linear_density", slot))
     cfg.fiber_feed_factor = slot_float(comments, "fiber_feed_factor", slot)
     cfg.fiber_plastic_multiplier = slot_float(comments, "fiber_composite_plastic_multiplier", slot)
+    # The composite's own fan speed, as the C++ writer takes it.
+    laydown_fan_percent = config_value_at(comments.get("fan_min_speed"), slot) if slot is not None else None
+    if laydown_fan_percent is not None:
+        cfg.fiber_laydown_fan_speed = round(min(max(laydown_fan_percent, 0.0), 100.0) * 255.0 / 100.0)
     cfg.after_cut_plastic_extrusion_multiplier = parse_first_positive_float(
         comments.get("fiber_after_cut_plastic_extrusion_multiplier"), cfg.after_cut_plastic_extrusion_multiplier)
     cfg.fiber_width = parse_first_positive_float(comments.get("fiber_line_width"), cfg.fiber_width)
@@ -3815,7 +3819,9 @@ def emit_fiber_prime_line(cfg: PlannerConfig, z: float) -> list[str]:
     return lines
 
 
-def emit_change_to_plastic(cfg: PlannerConfig, z: float) -> list[str]:
+def emit_change_to_plastic(cfg: PlannerConfig, z: float, plastic_fan_speed: str = "0") -> list[str]:
+    """Back to the plastic tool. Its fan runs at full speed for the wipe, then returns to
+    `plastic_fan_speed`, the speed the plastic G-code last asked for."""
     safe_z = toolchange_z(cfg, z)
     lines = ["; Start change extruder", "M400", f"M104 S{fmt_temp(cfg.plastic_nozzle_temperature)} T1"]
     # Top the travel retraction after the last cut up to the tool-change retraction.
@@ -3830,6 +3836,7 @@ def emit_change_to_plastic(cfg: PlannerConfig, z: float) -> list[str]:
         "MOVE_OUT_BRUSH_STATION",
         f"M104 S{fmt_temp(cfg.fiber_standby_temperature)} T0",
         "M106 P2 S0",
+        f"M106 P1 S{plastic_fan_speed}",
         "; End change extruder",
     ]
 
@@ -3856,6 +3863,7 @@ def emit_fiber_block(
     include_footer: bool,
     managed_toolchanges: bool = False,
     prime_before_routes: bool = False,
+    plastic_fan_speed: str = "0",
 ) -> list[str]:
     lines: list[str] = []
     if not routes:
@@ -3904,7 +3912,7 @@ def emit_fiber_block(
     if current_layer_routes:
         lines.extend(emit_layer_routes(current_layer_routes, cfg, first_prime_length))
     if managed_toolchanges:
-        lines.extend(emit_change_to_plastic(cfg, routes[-1].z))
+        lines.extend(emit_change_to_plastic(cfg, routes[-1].z, plastic_fan_speed))
     else:
         lines.append(cfg.plastic_tool_command)
     if include_footer:
@@ -3971,6 +3979,14 @@ def normalize_metadata_line(raw_line: str, cfg: PlannerConfig) -> str:
     return f"{match.group(1)}{key}{match.group(3)}{replacements[key]}"
 
 
+def part_fan_speed(line: str, current: str) -> str:
+    """The plastic nozzle's fan speed after `line`: M106 with P1 or without P sets it, M107 stops it."""
+    match = re.match(r"^\s*(?:M106(?:\s+P1)?\s+S([0-9.]+)|(M107)(?:\s+P1)?)\s*(?:;|$)", line)
+    if not match:
+        return current
+    return "0" if match.group(2) else match.group(1)
+
+
 def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], cfg: PlannerConfig) -> str:
     by_layer: dict[int, list[FiberRoute]] = {}
     for route in routes:
@@ -4003,6 +4019,7 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
     pending_layer_stats: str | None = None
     auxiliary_fans_off_inserted = False
     auxiliary_fans_full_inserted = False
+    plastic_fan_speed = "0"
 
     end_insert_index = len(parsed.lines)
     for index, raw_line in enumerate(parsed.lines):
@@ -4042,6 +4059,7 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
                 include_footer=False,
                 managed_toolchanges=True,
                 prime_before_routes=prime_before_routes,
+                plastic_fan_speed=plastic_fan_speed,
             )
         )
         if prime_before_routes:
@@ -4083,6 +4101,7 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
         for normalized_line in normalize_polymer_start_line(metadata_line, cfg, current_layer is None):
             output.append(normalized_line)
             maybe_insert_fiberseek_layer_fans(normalized_line)
+            plastic_fan_speed = part_fan_speed(normalized_line, plastic_fan_speed)
         if pending_layer_stats is not None:
             output.append(pending_layer_stats)
             maybe_insert_fiberseek_layer_fans(pending_layer_stats)
@@ -4134,7 +4153,7 @@ def fiber_mass_g(total_length_mm: float, cfg: PlannerConfig) -> float:
 
 def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False, dir=str(path.parent)) as tmp:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="\n", delete=False, dir=str(path.parent)) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
     tmp_path.replace(path)
