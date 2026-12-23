@@ -76,7 +76,9 @@ public:
         // post-processes the exported G-code, and the composite writer's.
         SlicingContinuousFiberWarning,
         // The G-code export's list of layers that take far longer than the layers around them.
-        SlicingLongLayerWarning
+        SlicingLongLayerWarning,
+        // The G-code export's list of objects with layers that do not suit the nozzle printing them.
+        SlicingNozzleLayerHeightWarning
     };
 
     typedef size_t TimeStamp;

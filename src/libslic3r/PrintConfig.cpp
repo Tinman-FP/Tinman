@@ -3257,7 +3257,8 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("For printers with nozzles of different sizes: the nozzle diameter that the line widths in mm were chosen for.\n\n"
                      "When the printer's nozzles are not all the same size, every width in mm is scaled to the nozzle that prints the line. "
                      "For example, 0.45 mm made for a 0.4 mm nozzle becomes 0.9 mm on a 0.8 mm nozzle. "
-                     "Support left on the default filament is then printed with the filament of the object's outer walls, so that its lines fit the nozzle.\n\n"
+                     "Support left on the default filament is then printed with the filament of the object's outer walls, so that its lines fit the nozzle. "
+                     "A smaller nozzle than this also rams on the prime tower no faster than its filament's max volumetric speed.\n\n"
                      "Widths in % follow the nozzle by themselves and do not change. "
                      "Set to 0 to print the widths in mm as they are with every nozzle.");
     def->sidetext = L("mm");

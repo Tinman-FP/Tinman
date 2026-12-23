@@ -1228,6 +1228,10 @@ void WipeTower2::set_extruder(size_t idx, const PrintConfig& config)
         // We will use the same variables internally, but the correspondence to the configuration options will be different.
         float vol  = config.filament_multitool_ramming_volume.get_at(idx);
         float flow = config.filament_multitool_ramming_flow.get_at(idx);
+        // Tinman: profiles ram well above the volumetric limit, as suits the nozzle they are made for. On a printer with
+        // nozzles of different sizes a smaller one rams at the limit instead.
+        if (max_vol_speed > 0.f && nozzle_diameter < line_width_reference_nozzle(config) - EPSILON)
+            flow = std::min(flow, max_vol_speed);
         m_filpar[idx].multitool_ramming = config.filament_multitool_ramming.get_at(idx) && vol > 0.f && flow > 0.f;
         m_filpar[idx].ramming_line_width_multiplicator = 2.;
         m_filpar[idx].ramming_step_multiplicator = 1.;

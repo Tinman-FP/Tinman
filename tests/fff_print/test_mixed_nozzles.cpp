@@ -443,3 +443,91 @@ TEST_CASE("Validation says what does not suit nozzles of different sizes", "[Mix
     CHECK_FALSE(check({ { "sparse_infill_filament_id", 2 }, { "min_layer_height", "0.08,0.15" }, { "max_layer_height", "0.3,0.6" } }, "layer_height"));
     CHECK_FALSE(check({ { "min_layer_height", "0.08,0.25" }, { "max_layer_height", "0.3,0.6" } }, "layer_height"));
 }
+
+TEST_CASE("Only a nozzle smaller than the widths were made for rams no faster than its volumetric limit", "[MixedNozzles][WipeTower]")
+{
+    // The Prusa INDX figures of 2026-12-23: a profile that rams at 30 mm3/s, with its limit lowered to 8 for a 0.25 nozzle.
+    const auto [second_nozzle, made_for, second_flow] = GENERATE(table<double, double, double>({
+        { 0.25, 0.4, 8. },
+        { 0.25, 0., 30. },  // the widths are not scaled
+        { 0.4, 0.4, 30. },  // all nozzles are the same size
+        { 0.6, 0.4, 30. },
+    }));
+    CAPTURE(second_nozzle, made_for);
+    Sliced sliced;
+    slice_twice_applied(tool_changer_config({ 0.4, second_nozzle }, {
+        { "line_width_nozzle_diameter",        made_for },
+        { "layer_height",                      0.15 },
+        { "enable_prime_tower",                true },
+        { "sparse_infill_filament_id",         2 },
+        { "filament_multitool_ramming",        "1,1" },
+        { "filament_multitool_ramming_volume", "18,18" },
+        { "filament_multitool_ramming_flow",   "30,30" },
+        { "filament_max_volumetric_speed",     "8,8" },
+    }), cube(20), sliced);
+
+    // The fastest that each tool extrudes on the tower: its ramming.
+    std::map<int, double> fastest;
+    for (const auto &move : sliced.result.moves)
+        if (move.type == EMoveType::Extrude && move.extrusion_role == erWipeTower)
+            fastest[int(move.extruder_id)] = std::max(fastest[int(move.extruder_id)], double(move.volumetric_rate()));
+    REQUIRE(fastest.size() == 2);
+    CHECK_THAT(fastest[0], Catch::Matchers::WithinRel(30., 0.03));
+    CHECK_THAT(fastest[1], Catch::Matchers::WithinRel(second_flow, 0.03));
+}
+
+TEST_CASE("The layer height warning names the nozzle's size in full", "[MixedNozzles]")
+{
+    const DynamicPrintConfig config = tool_changer_config({ 0.4, 0.25 }, {
+        { "line_width_nozzle_diameter", 0.4 },
+        { "sparse_infill_filament_id",  2 },
+        { "min_layer_height",           "0.08,0.05" },
+        { "max_layer_height",           "0.3,0.15" },
+    });
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    std::vector<StringObjectException> warnings;
+    CHECK(print.validate(&warnings).string == "");
+    const auto it = std::find_if(warnings.begin(), warnings.end(), [](const StringObjectException &warning) { return warning.opt_key == "layer_height"; });
+    REQUIRE(it != warnings.end());
+    CHECK_THAT(it->string, Catch::Matchers::ContainsSubstring("0.20 mm is outside the range of the 0.25 mm nozzle (0.05 to 0.15 mm)"));
+}
+
+TEST_CASE("With layers of varying height, the warning is about the layers a nozzle really prints", "[MixedNozzles]")
+{
+    // The lower half has layers of 0.12 mm and the upper half has the process' 0.2 mm. The 0.25 nozzle prints the walls of one.
+    const bool upper = GENERATE(false, true);
+    CAPTURE(upper);
+    const DynamicPrintConfig config = tool_changer_config({ 0.4, 0.25 }, {
+        { "line_width_nozzle_diameter", 0.4 },
+        { "min_layer_height",           "0.08,0.05" },
+        { "max_layer_height",           "0.3,0.15" },
+    });
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    ModelObject *object = model.objects.front();
+    object->name = "Figure";
+    DynamicPrintConfig thin, thick;
+    thin.set_deserialize_strict({ { "layer_height", 0.12 }, { "outer_wall_filament_id", upper ? 1 : 2 } });
+    thick.set_deserialize_strict({ { "layer_height", 0.2 }, { "outer_wall_filament_id", upper ? 2 : 1 } });
+    object->layer_config_ranges[{ 0., 10. }].assign_config(std::move(thin));
+    object->layer_config_ranges[{ 10., 20. }].assign_config(std::move(thick));
+    print.apply(model, config);
+    CHECK_FALSE(warns(print, "layer_height"));
+
+    Sliced sliced;
+    sliced.gcode = gcode(print, &sliced.result);
+    CHECK(sliced.tools(erExternalPerimeter) == std::set<int>{ 0, 1 });
+    std::string warning;
+    for (const PrintStateBase::Warning &w : print.step_state_with_warnings(psGCodeExport).warnings)
+        if (w.message_id == PrintStateBase::SlicingNozzleLayerHeightWarning)
+            warning = w.message;
+    if (upper) {
+        CHECK_THAT(warning, Catch::Matchers::StartsWith("Figure: the 0.25 mm nozzle prints layers outside its range (0.05 to 0.15 mm), the first at Z 10."));
+        CHECK_THAT(warning, Catch::Matchers::ContainsSubstring("(0.20 mm high)"));
+        CHECK(std::count(warning.begin(), warning.end(), '\n') == 0);
+    } else
+        CHECK(warning == "");
+}

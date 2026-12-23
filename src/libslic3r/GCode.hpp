@@ -245,6 +245,10 @@ struct LayerResult {
 // (CoolingBuffer::find_long_layers()), or an empty string. It states what the G-code does; the G-code stays as it is.
 std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &layers);
 
+// Tinman: the G-code export's warning for objects with layers of varying height, when a nozzle of a plate with nozzles
+// of different sizes prints a layer that does not suit it, or an empty string. Print::validate() checks the other objects.
+std::string nozzle_layer_height_warning(const Print &print);
+
 class GCode {
 
 public:
