@@ -353,20 +353,26 @@ std::optional<size_t> fibreseek_plastic_extruder(const ConfigBase &config)
     return size_t(plastic - 1);
 }
 
-std::optional<size_t> fibreseek_plastic_only_filament(const ConfigBase &config)
+FibreseekToolFilaments fibreseek_tool_filaments(const ConfigBase &config)
 {
     const std::optional<size_t> plastic = fibreseek_plastic_extruder(config);
     const auto *map = config.option<ConfigOptionInts>("filament_map");
-    if (!plastic || map == nullptr || continuous_fiber_requested(config))
-        return std::nullopt;
-    std::optional<size_t> found;
-    for (size_t filament = 0; filament < map->values.size(); ++filament)
-        if (map->values[filament] == int(*plastic) + 1) {
-            if (found)
-                return std::nullopt;
-            found = filament;
+    if (!plastic || map == nullptr)
+        return {};
+    FibreseekToolFilaments tools;
+    if (continuous_fiber_requested(config)) {
+        const std::optional<size_t> composite = continuous_fiber_composite_slot(config);
+        if (!composite)
+            return {};
+        tools.fiber = int(*composite);
+    }
+    for (int filament = 0; filament < int(map->values.size()); ++filament)
+        if (filament != tools.fiber && map->values[filament] == int(*plastic) + 1) {
+            if (tools.plastic >= 0)
+                return {};
+            tools.plastic = filament;
         }
-    return found;
+    return tools.plastic >= 0 ? tools : FibreseekToolFilaments{};
 }
 
 int continuous_fiber_part_cooling_fan_index(const PrintConfig &config, size_t filament_id)

@@ -504,7 +504,17 @@ def audit_gcode(gcode_path: Path, summary_path: Path | None, require_alternation
         if line.strip() in {"T0 ; switch extruder type to:FIBER", "T0 R ; switch extruder type to:FIBER"}
     ]
     t1_switches = [index for index, line in enumerate(lines) if line.strip() == "T1 ; switch extruder type to:PLASTIC"]
-    fiber_layers = [index for index, line in enumerate(lines) if line.strip().startswith("; ORCA_CODEX_FIBER_LAYER ")]
+    fiber_layers: list[int] = []
+    previous_marker, previous_z = 0, None
+    for index, line in enumerate(lines):
+        if not line.strip().startswith("; ORCA_CODEX_FIBER_LAYER "):
+            continue
+        z_match = re.search(r"\bz=?([0-9.]+)", line, flags=re.IGNORECASE)
+        z = float(z_match.group(1)) if z_match else None
+        # Objects of one height share one change to the fibre tool and back: their markers count once.
+        if z is None or z != previous_z or any(previous_marker < switch < index for switch in t1_switches):
+            fiber_layers.append(index)
+        previous_marker, previous_z = index, z
     if not fiber_layers:
         fiber_layers = route_layer_boundary_indexes(routes)
     if len(t0_switches) != len(fiber_layers):

@@ -479,6 +479,9 @@ protected:
         { return ! m_writer.kinematics().supports_arc_moves(); }
 
     void            _do_export(Print &print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb);
+    // Merges the overlay fibre into the finished plastic G-code at gcode_path, for a print that asks for it, and
+    // has the processor read the result. The planner's summary is written next to final_path.
+    void            plan_native_fiber_overlay(Print &print, const std::string &gcode_path, const std::string &final_path);
 
     static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object, bool skip_empty_first_layer = false);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);
@@ -689,7 +692,11 @@ protected:
 
     std::string     extrude_perimeters(const Print& print, const std::vector<ObjectByExtruder::Island::Region>& by_region, bool is_first_layer, bool is_infill_first, bool unsupported_loops_only = false);
     std::string     extrude_infill(const Print& print, const std::vector<ObjectByExtruder::Island::Region>& by_region, bool ironing);
-    std::string     extrude_fiberseek_composite_routes_for_layer(const LayerToPrint &layer_to_print);
+    // The markers that end the fan speeds this layer's extrusion roles still ask the cooling buffer for.
+    std::string     end_fan_requests();
+    // The fibre routes of one object on a print layer. The layer's first object changes to the fibre tool
+    // and its last one back to the plastic tool.
+    std::string     extrude_fiberseek_composite_routes_for_layer(const LayerToPrint &layer_to_print, bool change_to_fiber, bool change_to_plastic);
     std::string     extrude_support(const ExtrusionEntityCollection& support_fills, const ExtrusionRole support_extrusion_role);
 
     bool            m_tinman_native_fiber_planner_started { false };

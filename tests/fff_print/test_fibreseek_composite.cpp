@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <iterator>
 #include <map>
@@ -325,6 +326,129 @@ TEST_CASE("Each composite tool change lifts Z 5 mm above its layer before the br
         CHECK(std::any_of(lifts.begin(), lifts.end(), [](double z) { return std::abs(z - 6.) < 0.001; }));
 }
 
+TEST_CASE("Objects on a layer share one change to the fibre tool and back", "[Fibreseek][FibreseekSlicing]")
+{
+    // Two plates of the same height, so every fibre layer has the routes of both.
+    DynamicPrintConfig config = seeker3_config();
+    Print print;
+    Model model;
+    Test::init_print({ TriangleMesh(its_make_cube(60., 40., 4.)), TriangleMesh(its_make_cube(60., 40., 4.)) }, print, model, config);
+    const std::string gcode = Test::gcode(print);
+
+    static const std::regex layer_marker(R"(^; ORCA_CODEX_FIBER_LAYER layer=\d+ z=(\S+) )");
+    static const std::regex unretract(R"(^G1 V(\S+) F600 ; Extrude restart)");
+    std::map<std::string, size_t> objects_per_height;
+    std::vector<double> unretracts; // of the current block's routes
+    double z = 0., layer_z = 0.;
+    size_t blocks = 0, routes_in_block = 0;
+    bool   after_retract = false, prime = false;
+    std::istringstream stream(gcode);
+    for (std::string line; std::getline(stream, line);) {
+        std::smatch match;
+        prime = prime ? line != "; ORCA_CODEX_FIBER_PRIME_END" : line == "; ORCA_CODEX_FIBER_PRIME_START";
+        if (line.rfind("T0 R ;", 0) == 0) {
+            ++blocks;
+            routes_in_block = 0;
+            unretracts.clear();
+        } else if (std::regex_search(line, match, layer_marker)) {
+            ++objects_per_height[match[1].str()];
+            layer_z = std::stod(match[1].str());
+        } else if (line.rfind("; ORCA_CODEX_FIBER_ROUTE_START", 0) == 0) {
+            ++routes_in_block;
+            after_retract = true;
+        } else if (!prime && std::regex_search(line, match, unretract)) {
+            unretracts.push_back(std::stod(match[1].str()));
+        } else if (line.rfind("G0 ", 0) == 0 || line.rfind("G1 ", 0) == 0) {
+            const std::string move = line.substr(0, line.find(';'));
+            double x = 0.;
+            axis_value(move, 'Z', z);
+            // The travel to a route's start is 1 mm or more above the layer, also after another route.
+            if (after_retract && axis_value(move, 'X', x)) {
+                CHECK(z > layer_z + 0.999);
+                after_retract = false;
+            }
+        } else if (line.rfind("T1 ;", 0) == 0 && routes_in_block > 0) {
+            // Only the first route (or the priming line) after the tool change takes the tool-change unretraction.
+            REQUIRE(unretracts.size() == routes_in_block);
+            for (size_t i = 1; i < unretracts.size(); ++i)
+                CHECK(std::abs(unretracts[i]) < 1e-9);
+            routes_in_block = 0;
+        }
+    }
+    REQUIRE(!objects_per_height.empty());
+    for (const auto &[height, objects] : objects_per_height)
+        CHECK(objects == 2);
+    CHECK(blocks == objects_per_height.size());
+    CHECK(count(gcode, "; continuous_fiber_layers = " + std::to_string(objects_per_height.size()) + "\n") == 1);
+    CHECK(count(gcode, "; continuous_fiber_route_count = " + std::to_string(count(gcode, "; ORCA_CODEX_FIBER_ROUTE_START")) + "\n") == 1);
+}
+
+TEST_CASE("The plastic nozzle's fan returns to its layer's speed after a fibre block", "[Fibreseek][FibreseekSlicing]")
+{
+    // The change back to plastic runs that fan at full speed for the wipe.
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict({
+        { "fiber_plastic_extruder_has_fan", "1" },
+        { "fiber_composite_extruder_has_fan", "1" },
+        { "fiber_plastic_extruder_fan_index", "1" },
+        { "fiber_composite_extruder_fan_index", "2" },
+        { "close_fan_the_first_x_layers", "1,1" },
+        { "reduce_fan_stop_start_freq", "1,1" },
+        { "fan_min_speed", "40,60" },
+        { "fan_max_speed", "40,60" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    const std::string gcode = Test::gcode(print);
+
+    std::string fan, before_block;
+    size_t      blocks = 0;
+    bool        to_plastic = false;
+    std::istringstream stream(gcode);
+    for (std::string line; std::getline(stream, line);) {
+        if (line == "; Start change extruder" && !to_plastic && before_block.empty())
+            before_block = fan;
+        else if (line.rfind("T1 ;", 0) == 0 && !before_block.empty())
+            to_plastic = true;
+        else if (line.rfind("M106 P1 S", 0) == 0)
+            fan = line.substr(9);
+        else if (line == "; End change extruder" && to_plastic) {
+            CHECK(std::stod(fan) == std::stod(before_block));
+            CHECK(std::stod(fan) < 255.);
+            ++blocks;
+            to_plastic = false;
+            before_block.clear();
+        }
+    }
+    CHECK(blocks > 0);
+    CHECK(blocks == count(gcode, "T0 R ; switch extruder type to:FIBER"));
+    // No marker meant for the cooling buffer is left. The one per layer change always stays.
+    CHECK(count(gcode, ";_") == count(gcode, ";_SET_FAN_SPEED_CHANGING_LAYER\n"));
+}
+
+TEST_CASE("A fibre job books its plastic to material 1, in the export and from the file", "[Fibreseek][FibreseekSlicing]")
+{
+    // The firmware's T1 is the plastic tool, which prints material 1, and T0 the fibre tool, which prints material 2.
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict({ { "plastic_nozzle_diameter", "0.4" }, { "composite_nozzle_diameter", "0.7" } });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    GCodeProcessorResult result;
+    const std::string    gcode = Test::gcode(print, &result);
+    ScopedTemporaryFile  file(".gcode");
+    std::ofstream(file.string()) << gcode;
+    GCodeProcessor processor;
+    processor.process_file(file.string());
+    for (const GCodeProcessorResult *read : std::initializer_list<const GCodeProcessorResult *>{ &result, &processor.get_result() }) {
+        const std::map<size_t, double> &volumes = read->print_statistics.total_volumes_per_extruder;
+        REQUIRE(volumes.count(0) == 1);
+        CHECK(volumes.at(0) > 1000.);
+        CHECK((volumes.count(1) == 0 || volumes.at(1) == 0.));
+    }
+}
+
 TEST_CASE("Each route start unretracts the composite's retraction plus extra length", "[Fibreseek][FibreseekSlicing]")
 {
     Print print;
@@ -526,6 +650,67 @@ TEST_CASE("A warning of the native fibre planner is a slicing warning of the G-c
     print.export_gcode(second.string(), nullptr);
     CHECK(count(read(second.string()), "; STAND_IN_PLANNED") == 1);
     CHECK(print.is_step_done(psGCodeExport));
+}
+
+TEST_CASE("The print time and the plate check of an overlay job count the planned fibre", "[Fibreseek][FibreseekSlicing]")
+{
+    // A stand-in planner that adds an hour's wait and, off the plate, a move that extrudes.
+    const bool off_plate = GENERATE(false, true);
+    ScopedTemporaryFile script(".sh");
+    std::ofstream(script.string()) << "awk '{ print } /^;TYPE:Outer wall/ && !done { print \"G4 S3600\"; "
+                                   << (off_plate ? "print \"G1 X5000 Y5000 E5 F6000\"; " : "")
+                                   << "done = 1 }' \"$2\" > \"$2.planned\" && mv \"$2.planned\" \"$2\"\n";
+    ScopedEnvVar planner_script("ORCASLICER_CODEX_NATIVE_FIBER_PLANNER_SCRIPT", script.string());
+    ScopedEnvVar python("ORCASLICER_CODEX_PYTHON", "/bin/sh");
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict({
+        { "fiber_manufacturing_mode", "plastic_plus_fiber_overlay" },
+        { "printable_area", "-100x-100,200x-100,200x200,-100x200" }, // the test part sits around the origin
+    });
+    const auto slice = [&config](const char *planned, GCodeProcessorResult &result) {
+        ScopedEnvVar planner("ORCASLICER_CODEX_NATIVE_FIBER_PLANNER", planned);
+        Print print;
+        Model model;
+        init_plate(print, model, config);
+        return Test::gcode(print, &result);
+    };
+    GCodeProcessorResult plastic, planned;
+    slice("0", plastic);
+    const std::string gcode = slice("1", planned);
+    REQUIRE(count(gcode, "\nG4 S3600\n") == 1);
+
+    const auto time = [](const GCodeProcessorResult &result) {
+        return result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    };
+    CHECK(time(planned) > time(plastic) + 3599.);
+    CHECK_THAT(gcode, ContainsSubstring("; estimated printing time (normal mode) = 1h"));
+    CHECK(plastic.gcode_check_result.error_code == 0);
+    CHECK((planned.gcode_check_result.error_code != 0) == off_plate);
+    // What the first reading counted is not counted twice.
+    CHECK(planned.print_statistics.total_filament_changes == plastic.print_statistics.total_filament_changes);
+    CHECK(planned.print_statistics.total_travel_moves == plastic.print_statistics.total_travel_moves);
+    CHECK(planned.print_statistics.total_seam_gap_distance == plastic.print_statistics.total_seam_gap_distance);
+}
+
+TEST_CASE("A failed overlay planner leaves no G-code behind", "[Fibreseek][FibreseekSlicing]")
+{
+    // The plastic alone would look like the whole job.
+    ScopedTemporaryFile script(".sh");
+    std::ofstream(script.string()) << "echo 'no fibre data' >&2\nexit 3\n";
+    ScopedEnvVar planner("ORCASLICER_CODEX_NATIVE_FIBER_PLANNER", "1");
+    ScopedEnvVar planner_script("ORCASLICER_CODEX_NATIVE_FIBER_PLANNER_SCRIPT", script.string());
+    ScopedEnvVar python("ORCASLICER_CODEX_PYTHON", "/bin/sh");
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict("fiber_manufacturing_mode", "plastic_plus_fiber_overlay");
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    print.process();
+    ScopedTemporaryFile file(".gcode");
+    CHECK_THROWS_WITH(print.export_gcode(file.string(), nullptr), ContainsSubstring("no fibre data"));
+    CHECK(!boost::filesystem::exists(file.string()));
+    CHECK(!boost::filesystem::exists(file.string() + ".tmp"));
+    CHECK(!print.is_step_done(psGCodeExport));
 }
 
 TEST_CASE("A plastic-only process on a fibre printer runs no fibre planner", "[Fibreseek][FibreseekSlicing]")
