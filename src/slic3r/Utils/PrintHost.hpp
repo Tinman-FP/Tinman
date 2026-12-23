@@ -1,6 +1,7 @@
 #ifndef slic3r_PrintHost_hpp_
 #define slic3r_PrintHost_hpp_
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <set>
@@ -188,6 +189,10 @@ public:
     // A job that is still waiting is dropped at once and reports Canceled: it never starts.
     // The running job stops at its next progress callback.
     void cancel(size_t id);
+    // Drops the waiting jobs, asks the running one to stop and waits for it, but no longer than `wait`.
+    // No event is reported from then on, and no job is taken. The destructor calls it too; call it
+    // yourself while whatever receives the events still exists.
+    void stop(std::chrono::milliseconds wait = std::chrono::seconds(5));
 
     // Uploads the job, firing UploadStarted and a matching UploadFinished. An exception thrown by
     // the upload is reported through error_fn and makes the upload fail.
