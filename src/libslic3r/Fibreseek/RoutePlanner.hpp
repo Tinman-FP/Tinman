@@ -62,7 +62,7 @@ struct PlannerSettings
     ReinforcementMode   mode    { ReinforcementMode::Light };
     RibPattern       pattern { RibPattern::Solid };
     std::vector<double> infill_angles_deg;            // empty = pattern defaults
-    double              infill_spacing_mm      { 0. }; // 0 = derived
+    double              infill_spacing_mm      { 0. }; // 0 = derived; used only without a density
     double              infill_density_percent { 0. }; // 0 = derived
     double              nozzle_contact_radius_mm { 0. };
 

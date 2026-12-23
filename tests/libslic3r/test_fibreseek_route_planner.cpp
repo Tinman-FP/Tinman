@@ -4,6 +4,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Config.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Fibreseek/RouteGeometry.hpp"
 #include "libslic3r/Fibreseek/RoutePlanner.hpp"
@@ -181,10 +182,10 @@ TEST_CASE("Derived settings follow the cut and bend physics", "[Fibreseek][Setti
     d.pattern = RibPattern::Isogrid;
     d.mode    = ReinforcementMode::Medium;
     CHECK(d.spacing_mm() == Approx(2.0));
-    d.infill_density_percent = 50.;
-    CHECK(d.spacing_mm() == Approx(1.6));
     d.infill_spacing_mm = 3.;
     CHECK(d.spacing_mm() == Approx(3.));
+    d.infill_density_percent = 50.;
+    CHECK(d.spacing_mm() == Approx(1.6)); // the density wins over the spacing
     CHECK(d.angles_deg() == std::vector<double>{ 0., 60., 120. });
     CHECK(d.turn_radius_mm() == Approx(3.2)); // min(r_t, 4w) since s/2 is smaller
 }
@@ -200,9 +201,12 @@ TEST_CASE("Settings and schedule are read from a print config by key", "[Fibrese
     config.set_key_value("fiber_infill_pattern", new ConfigOptionEnum<FiberInfillPattern>(FiberInfillPattern::Tetragrid));
     config.set_key_value("fiber_reinforcement_mode", new ConfigOptionEnum<FiberReinforcementMode>(FiberReinforcementMode::Heavy));
     config.set_key_value("fiber_start_layer", new ConfigOptionInt(4));
+    config.set_key_value("fiber_infill_spacing", new ConfigOptionFloat(1.0)); // as the shipped processes set one
+    config.set_key_value("fiber_infill_density", new ConfigOptionPercent(25));
 
     const PlannerSettings s = settings_from_config(config, 0.5);
     CHECK(s.fibre_width_mm == Approx(1.0));
+    CHECK(s.spacing_mm() == Approx(4.0)); // 1.0 mm at 25%
     CHECK(s.matrix_width_mm == Approx(0.5));
     CHECK(s.cut_distance_mm == Approx(60.));
     CHECK(s.bend_radius_mm == Approx(6.));

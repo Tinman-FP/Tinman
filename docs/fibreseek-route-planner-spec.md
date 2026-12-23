@@ -264,8 +264,8 @@ fibre on fibre. The direction is `angles[ordinal mod n]`. The angles come from
 | anisogrid | 30, 150, 90 | by mode |
 | tetragrid | 0, 45, 90, 135 | by mode |
 
-Spacing `s`: `fiber_infill_spacing` if above 0; otherwise `w / density` if
-`fiber_infill_density` is above 0; otherwise the pattern default, or by mode: light
+Spacing `s`: `w / density` if `fiber_infill_density` is above 0; otherwise
+`fiber_infill_spacing` if above 0; otherwise the pattern default, or by mode: light
 4·`w`, medium 2.5·`w`, heavy 1.5·`w`. Rib lines lie on a grid fixed to the bed origin.
 Each time an angle comes round again in the cycle, its grid moves by `s/2`, so ribs at
 the same angle on different layers sit between each other. Lines are clipped to `R`,
