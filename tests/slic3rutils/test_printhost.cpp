@@ -245,6 +245,31 @@ private:
     std::shared_ptr<QueueLog> m_log;
 };
 
+// Reports progress until the queue asks it to stop, then takes a moment to close its connection.
+class SlowToStopHost : public TestPrintHost
+{
+public:
+    explicit SlowToStopHost(std::shared_ptr<QueueLog> log) : m_log(std::move(log)) {}
+
+    bool upload(PrintHostUpload, ProgressFn progress_fn, ErrorFn, InfoFn) const override
+    {
+        const std::string none;
+        bool              cancel = false;
+        progress_fn(Http::Progress(0, 0, 1000, 0, none), cancel);
+        m_log->add("uploading");
+        for (int i = 0; i < 1000 && !cancel; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            progress_fn(Http::Progress(0, 0, 1000, 0, none), cancel);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        m_log->add("stopped");
+        return false;
+    }
+
+private:
+    std::shared_ptr<QueueLog> m_log;
+};
+
 // Logs every event of a queue without a dialog as "<event> <job id> [<value>]".
 PrintHostJobQueue::Events logging_events(const std::shared_ptr<QueueLog>& log)
 {
@@ -653,6 +678,43 @@ TEST_CASE("The running upload stops when it is canceled", "[PrintHost][Queue]")
 
     CHECK(log->wait_for("progress 1 100") ==
           std::vector<std::string>{"progress 0 0", "progress 0 0", "uploading", "cancel 0", "progress 1 0", "next started", "progress 1 100"});
+}
+
+// CI, 2026-12-22: the queue let its thread go, and a test program that had passed crashed as it exited.
+TEST_CASE("Closing the upload queue waits for the running upload to stop", "[PrintHost][Queue][Regression]")
+{
+    auto log = std::make_shared<QueueLog>();
+    {
+        PrintHostJobQueue queue(logging_events(log));
+        queue.enqueue(job_for(std::make_unique<SlowToStopHost>(log)));
+        queue.enqueue(job_for(std::make_unique<GatedHost>("waiting", log)));
+        log->wait_for("uploading");
+    }
+    // The upload has ended, the waiting job never started, and neither was reported.
+    CHECK(log->snapshot() == std::vector<std::string>{"progress 0 0", "progress 0 0", "uploading", "stopped"});
+    // The queue's thread, which held the log, is gone too.
+    CHECK(log.use_count() == 1);
+}
+
+TEST_CASE("An upload that does not stop holds up closing the queue only briefly", "[PrintHost][Queue]")
+{
+    auto log  = std::make_shared<QueueLog>();
+    auto gate = std::make_shared<Gate>();
+    {
+        PrintHostJobQueue queue(logging_events(log));
+        queue.enqueue(job_for(std::make_unique<GatedHost>("stuck", log, gate)));
+        log->wait_for("stuck started");
+        const auto begin = std::chrono::steady_clock::now();
+        queue.stop(std::chrono::milliseconds(100));
+        CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(5));
+        queue.enqueue(job_for(std::make_unique<GatedHost>("late", log)));
+    }
+    gate->open();
+    for (int i = 0; i < 1000 && log.use_count() > 1; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(log.use_count() == 1);
+    // The stuck upload finished after the queue had closed, so its outcome went nowhere.
+    CHECK(log->snapshot() == std::vector<std::string>{"progress 0 0", "stuck started"});
 }
 
 // The 2026-11-17 Prusa CORE One L report: the first Upload and Print timed out (HTTP 408), and after

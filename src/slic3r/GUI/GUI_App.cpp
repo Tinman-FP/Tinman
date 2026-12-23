@@ -1316,6 +1316,9 @@ void GUI_App::shutdown()
     m_mcp_control.reset();
     // Orca: plugins stop making calls before the agents they use go away.
     Slic3r::PluginManager::instance().set_shutting_down();
+    // Tinman: stop a running upload while the queue dialog, which its progress goes to, still exists.
+    if (m_printhost_job_queue)
+        m_printhost_job_queue->stop();
     stop_bambu_file_systems();
 
     // TaskManager owns both a scheduler and per-print worker threads that call
@@ -5156,10 +5159,11 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
     SetTopWindow(mainframe);
 
     dlg.Update(30, _L("Rebuild") + dots);
+    // Before the old main frame goes: a running upload reports to its queue dialog until the old queue is gone.
+    m_printhost_job_queue.reset(new PrintHostJobQueue(mainframe->printhost_queue_dlg()));
     old_main_frame->Destroy();
 
     dlg.Update(80, _L("Loading current presets") + dots);
-    m_printhost_job_queue.reset(new PrintHostJobQueue(mainframe->printhost_queue_dlg()));
     load_current_presets();
     mainframe->Show(true);
     //mainframe->refresh_plugin_tips();

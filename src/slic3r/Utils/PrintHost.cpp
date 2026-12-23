@@ -2,6 +2,10 @@
 
 #include "libslic3r/Config.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <mutex>
 #include <string>
 #include <boost/algorithm/string/predicate.hpp>
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
@@ -255,7 +259,12 @@ struct PrintHostJobQueue::priv
     fs::path source_to_remove;
 
     std::thread bg_thread;
-    bool bg_exit = false;
+    std::promise<void> bg_finished; // set when bg_thread_main() returns
+    // Set by stop_bg_thread() with events_mutex held. No event is delivered once it is set, as the
+    // dialog may be gone by then.
+    std::atomic<bool> bg_exit{false};
+    // Held while an event is delivered, so a receiver must not call back into the queue.
+    std::mutex events_mutex;
 
     PrintHostQueueDialog *queue_dialog = nullptr;
     PrintHostJobQueue::Events events; // used when there is no dialog
@@ -272,7 +281,7 @@ struct PrintHostJobQueue::priv
     void emit_info(wxString tag, wxString status);
     void emit_device_tab();
     void start_bg_thread();
-    void stop_bg_thread();
+    void stop_bg_thread(std::chrono::milliseconds wait);
     void bg_thread_main();
     bool take_cancel_request();
     void progress_fn(Http::Progress progress, bool &cancel);
@@ -297,11 +306,13 @@ PrintHostJobQueue::PrintHostJobQueue(Events events)
 
 PrintHostJobQueue::~PrintHostJobQueue()
 {
-    if (p) { p->stop_bg_thread(); }
+    if (p) { stop(); }
 }
 
 void PrintHostJobQueue::priv::emit_progress(int progress)
 {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    if (bg_exit) return;
     if (!queue_dialog) {
         if (events.progress) events.progress(job_id, progress);
         return;
@@ -312,6 +323,8 @@ void PrintHostJobQueue::priv::emit_progress(int progress)
 
 void PrintHostJobQueue::priv::emit_error(wxString error)
 {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    if (bg_exit) return;
     if (!queue_dialog) {
         if (events.error) events.error(job_id, std::move(error));
         return;
@@ -322,6 +335,8 @@ void PrintHostJobQueue::priv::emit_error(wxString error)
 
 void PrintHostJobQueue::priv::emit_info(wxString tag, wxString status)
 {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    if (bg_exit) return;
     if (!queue_dialog) {
         if (events.info) events.info(job_id, std::move(tag), std::move(status));
         return;
@@ -332,6 +347,8 @@ void PrintHostJobQueue::priv::emit_info(wxString tag, wxString status)
 
 void PrintHostJobQueue::priv::emit_cancel(size_t id)
 {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    if (bg_exit) return;
     if (!queue_dialog) {
         if (events.cancel) events.cancel(id);
         return;
@@ -342,6 +359,8 @@ void PrintHostJobQueue::priv::emit_cancel(size_t id)
 
 void PrintHostJobQueue::priv::emit_device_tab()
 {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    if (bg_exit) return;
     if (!queue_dialog) {
         if (events.device_tab) events.device_tab(job_id);
         return;
@@ -356,15 +375,28 @@ void PrintHostJobQueue::priv::start_bg_thread()
     std::shared_ptr<priv> p2 = q->p;
     bg_thread = std::thread([p2]() {
         p2->bg_thread_main();
+        p2->bg_finished.set_value();
     });
 }
 
-void PrintHostJobQueue::priv::stop_bg_thread()
+void PrintHostJobQueue::priv::stop_bg_thread(std::chrono::milliseconds wait)
 {
-    if (bg_thread.joinable()) {
+    {
+        std::lock_guard<std::mutex> lock(events_mutex);
         bg_exit = true;
-        channel_jobs.push(PrintHostJob()); // Push an empty job to wake up bg_thread in case it's sleeping
-        bg_thread.detach();                // Let the background thread go, it should exit on its own
+    }
+    if (!bg_thread.joinable())
+        return;
+
+    channel_jobs.push(PrintHostJob()); // Push an empty job to wake up bg_thread in case it's sleeping
+    // Tinman: the thread used to be let go here. If it was still running when the program exited, it
+    // used the log, curl and the plugins while they were being destroyed, and crashed.
+    if (bg_finished.get_future().wait_for(wait) == std::future_status::ready)
+        bg_thread.join();
+    else {
+        // The host is in a request that cannot be interrupted. Do not hold up closing any longer.
+        BOOST_LOG_TRIVIAL(warning) << "PrintHostJobQueue: the running upload did not stop within " << wait.count() << " ms";
+        bg_thread.detach();
     }
 }
 
@@ -395,7 +427,7 @@ void PrintHostJobQueue::priv::bg_thread_main()
                 % job.printhost->get_host()
                 % job.cancelled;
 
-            if (! job.cancelled) {
+            if (! job.cancelled && ! bg_exit) {
                 perform_job(std::move(job));
             }
 
@@ -550,7 +582,15 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 
 void PrintHostJobQueue::enqueue(PrintHostJob job)
 {
-    p->start_bg_thread();
+    {
+        // The slicing thread enqueues, and may do so while the app closes.
+        std::lock_guard<std::mutex> lock(p->events_mutex);
+        if (p->bg_exit) {
+            p->remove_source(job.upload_data.source_path);
+            return;
+        }
+        p->start_bg_thread();
+    }
     job.id = p->next_job_id++;
     if (p->queue_dialog)
         p->queue_dialog->append_job(job);
@@ -578,6 +618,11 @@ void PrintHostJobQueue::cancel(size_t id)
         p->emit_cancel(id);
     } else if (!waiting)
         p->channel_cancels.push(id);
+}
+
+void PrintHostJobQueue::stop(std::chrono::milliseconds wait)
+{
+    p->stop_bg_thread(wait);
 }
 
 }
