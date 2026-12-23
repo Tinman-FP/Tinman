@@ -1007,6 +1007,11 @@ void PrintObject::plan_fibreseek_routes()
                 input.print_z             = layer->print_z;
                 input.height              = layer->height;
                 input.slices              = to_expolygons(layerm->slices.surfaces);
+                // Layer::make_perimeters() walls these areas and this one as one.
+                for (const LayerRegion *other : layer->regions())
+                    if (other->region().config().fiber_exclude && other->region().gradient_volume_id() == layerm->region().gradient_volume_id() &&
+                        Layer::is_perimeter_compatible(*m_print, layerm->region(), other->region()))
+                        append(input.no_fibre_beside, to_expolygons(other->slices.surfaces));
                 input.fibre_layer_ordinal = schedule.ordinal(layer_idx);
                 // input.infill_candidates stays empty, so fibre infill is always the planner's own
                 // ribs. Following the plastic traces (fiber_infill_source_policy = plastic_traces,

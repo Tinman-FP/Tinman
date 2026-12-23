@@ -187,6 +187,7 @@ struct LayerInput
     double     print_z { 0. };
     double     height { 0.2 };
     ExPolygons slices;               // scaled
+    ExPolygons no_fibre_beside;      // scaled; optional, areas without fibre inside the same plastic walls as `slices`
     Polylines  infill_candidates;    // scaled; optional, replaces generated ribs
     size_t     fibre_layer_ordinal { 0 };
 };

@@ -13,6 +13,7 @@
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -430,6 +431,57 @@ TEST_CASE("A narrow tab on a plate gets its own line beside the plate's loop", "
     CHECK(p.routes[1].kind == RouteKind::NarrowWall);
     CHECK(p.routes[1].length_mm > 85.);
     CHECK(min_route_separation(p) >= 0.9 * s.fibre_width_mm);
+}
+
+TEST_CASE("Fibre runs up to a no-fibre area inside the same plastic walls", "[Fibreseek][Planner]")
+{
+    // The right half of a 200 x 60 mm plate. Its left edge is the no-fibre area's.
+    const PlannerSettings s = walls_only();
+    LayerInput            in;
+    in.slices                 = { plate(100., 60.) };
+    in.slices.front().translate(scale_(50.), 0);
+    const LayerPlan alone     = RoutePlanner(s).plan_layer(in);
+    in.no_fibre_beside        = { plate(100., 60.) };
+    in.no_fibre_beside.front().translate(-scale_(50.), 0);
+    const LayerPlan beside    = RoutePlanner(s).plan_layer(in);
+
+    const auto left_and_right = [](const LayerPlan &p) {
+        REQUIRE(!p.routes.empty());
+        Vec2d x(1e9, -1e9);
+        for (const Route &r : p.routes)
+            for (const Vec2d &v : r.path())
+                x = Vec2d(std::min(x.x(), v.x()), std::max(x.y(), v.x()));
+        return x;
+    };
+    CHECK(left_and_right(alone).x() == Approx(s.wall_offset_mm()).margin(0.02));
+    CHECK(left_and_right(beside).x() == Approx(0.5 * s.fibre_width_mm).margin(0.02));
+    CHECK(left_and_right(beside).y() == Approx(left_and_right(alone).y()).margin(0.02));
+
+    // A no-fibre area elsewhere on the layer changes nothing.
+    in.no_fibre_beside.front().translate(-scale_(50.), 0);
+    const LayerPlan apart = RoutePlanner(s).plan_layer(in);
+    CHECK(left_and_right(apart).x() == Approx(s.wall_offset_mm()).margin(0.02));
+}
+
+TEST_CASE("A loop through narrow bars passes a no-fibre area without crossing its edge", "[Fibreseek][Planner]")
+{
+    // The left bar has no wall on its left, so 1.7 mm is room for one bead: two plastic loops of
+    // 0.45 mm on the other side and the bead's 0.8 mm. The other bars are 3 mm wide.
+    const PlannerSettings s = walls_only();
+    LayerInput            in;
+    in.slices               = { plate(100., 60.) };
+    in.slices.front().holes = { plate(95.3, 54.).contour };
+    in.slices.front().holes.front().translate(-scale_(0.65), 0);
+    in.slices.front().holes.front().make_clockwise();
+    in.no_fibre_beside = { plate(40., 60.) };
+    in.no_fibre_beside.front().translate(-scale_(70.), 0);
+    const LayerPlan p = RoutePlanner(s).plan_layer(in);
+    REQUIRE(p.routes.size() == 1);
+    CHECK(p.routes.front().kind == RouteKind::OuterWall);
+    CHECK(p.routes.front().length_mm > 290.);
+    CHECK(p.routes.front().void_crossings == 0);
+    for (const Vec2d &x : p.routes.front().path())
+        CHECK(x.x() > -50. + 0.5 * s.fibre_width_mm - 0.02);
 }
 
 TEST_CASE("A tapering tip without holes keeps the wide bend of its loop", "[Fibreseek][Planner]")
