@@ -142,6 +142,9 @@ later, after these pass.
   composite roads" for later: that mode uses the new route planner, which has
   never been printed.
 - PCTG temperatures, bed and chamber as in your earlier plastic prints.
+- To keep fibre out of an area, add a modifier there and turn on **No fiber** in the
+  modifier's settings. It works in both modes. Opening a Rocket Slicer project adds
+  such a modifier for each of its masks without fibre.
 - In the preview, check before you send: the fibre summary (number of routes
   and fibre length), the first and last layer with fibre, and that no fibre
   path crosses a hole or leaves the part.

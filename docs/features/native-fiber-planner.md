@@ -17,6 +17,7 @@ TinManX1 includes an experimental native continuous-fiber planning path for Fibr
 - Supports expanded orbits for isolated tiny holes when the generated path can satisfy the 8 mm bend-radius rule and 55 mm route floor.
 - Keeps cluster-halo/racetrack emission disabled for tight small-hole groups pending a stronger material-containment model.
 - Rejects enclosing web rings and any generated hole route that would cross a detected hole void or connect unrelated outboard features.
+- Keeps fiber out of parts and modifier areas whose "No fiber" setting is on. The slicer writes these areas into the G-code as `; NO_FIBER_AREA` comments; the planner cuts its routes where the bead would enter one, keeps the pieces that are long enough to cut, and removes the comments.
 - Reloads preview data after G-code rewrite so continuous-fiber usage can appear in summaries and rendered paths.
 
 ## Boundaries

@@ -305,6 +305,31 @@ static std::optional<unsigned int> tinman_fiberseek_plastic_only_filament(const 
     return filaments.front();
 }
 
+// The layer's areas without fibre (fiber_exclude) as comments: "; NO_FIBER_AREA x,y x,y ...", with "|"
+// between a contour and its holes. The overlay mode's planner plans from the G-code alone; it reads
+// these lines and leaves them out of the G-code it writes.
+static std::string tinman_no_fiber_areas(const Layer &layer, const Vec2d &origin)
+{
+    ExPolygons areas;
+    for (const LayerRegion *layerm : layer.regions())
+        if (layerm->region().config().fiber_exclude)
+            append(areas, to_expolygons(layerm->slices.surfaces));
+    std::string out;
+    for (const ExPolygon &area : union_safety_offset_ex(areas)) {
+        out += "; NO_FIBER_AREA";
+        for (size_t i = 0; i < area.num_contours(); ++i) {
+            if (i > 0)
+                out += " |";
+            for (const Point &point : area.contour_or_hole(i).points) {
+                const Vec2d xy = unscale(point) + origin;
+                out += Slic3r::format(" %.3f,%.3f", xy.x(), xy.y());
+            }
+        }
+        out += "\n";
+    }
+    return out;
+}
+
 // The FibreSeek firmware's plastic tool takes its managed command, never a bare T0/T1: material 1 in a
 // composite-only export, the printed filament in a plastic-only job.
 static bool tinman_fiberseek_selects_plastic_tool(const Print *print, const std::optional<unsigned int> &plastic_only_filament,
@@ -7501,6 +7526,14 @@ LayerResult GCode::process_layer(
     m_last_layer_z = static_cast<float>(print_z);
     m_max_layer_z  = std::max(m_max_layer_z, m_last_layer_z);
     m_last_height = height;
+    if (continuous_fiber_requested(print.full_print_config()) && !tinman_native_composite_only_export_requested(print.full_print_config()))
+        for (const LayerToPrint &layer_to_print : layers)
+            if (const Layer *object_layer = layer_to_print.object_layer; object_layer != nullptr) {
+                const PrintInstances &instances = object_layer->object()->instances();
+                for (size_t instance_id = 0; instance_id < instances.size(); ++instance_id)
+                    if (single_object_instance_idx == size_t(-1) || single_object_instance_idx == instance_id)
+                        gcode += tinman_no_fiber_areas(*object_layer, unscale(instances[instance_id].shift) - EXTRUDER_CONFIG(extruder_offset));
+            }
 
     // Set new layer - this will change Z and force a retraction if retract_when_changing_layer is enabled.
     if (! m_config.before_layer_change_gcode.value.empty()) {

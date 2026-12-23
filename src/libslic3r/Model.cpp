@@ -38,6 +38,7 @@
 #include "Format/svg.hpp"
 #include "Format/bbs_3mf.hpp"
 #include "Format/DRC.hpp"
+#include "Format/RocketMasks.hpp"
 // BBS
 #include "FaceDetector.hpp"
 
@@ -472,12 +473,15 @@ Model Model::read_from_file(const std::string&                                  
         if (is_xxx != nullptr)
             *is_xxx = false;
     }
-    else if (boost::algorithm::iends_with(input_file, ".3mf"))
+    else if (boost::algorithm::iends_with(input_file, ".3mf")) {
         //BBS: add part plate related logic
         // BBS: backup & restore
         //FIXME options & LoadStrategy::CheckVersion ?
         //BBS: is_xxx is used for is_bbs_3mf when load 3mf
         result = load_bbs_3mf(input_file.c_str(), config, config_substitutions, &model, plate_data, project_presets, is_xxx, nullptr, file_version, proFn, options, project, plate_id);
+        if (result)
+            add_rocket_no_fiber_masks(input_file, model);
+    }
 #ifdef __APPLE__
     else if (boost::algorithm::iends_with(input_file, ".usd") || boost::algorithm::iends_with(input_file, ".usda") ||
              boost::algorithm::iends_with(input_file, ".usdc") || boost::algorithm::iends_with(input_file, ".usdz") ||
@@ -558,6 +562,8 @@ Model Model::read_from_archive(const std::string& input_file, DynamicPrintConfig
             // BBS: add part plate related logic
             // BBS: backup & restore
             result = load_bbs_3mf(input_file.c_str(), config, config_substitutions, &model, plate_data, project_presets, &is_bbl_3mf, &is_orca_3mf, file_version, proFn, options, project);
+            if (result && !is_bbl_3mf && !is_orca_3mf)
+                add_rocket_no_fiber_masks(input_file, model);
         }
     }
     else if (boost::algorithm::iends_with(input_file, ".zip.amf"))

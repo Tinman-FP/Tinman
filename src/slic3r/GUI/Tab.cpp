@@ -3454,6 +3454,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("fiber_manufacturing_mode");
         optgroup->append_single_option_line("fiber_generate_perimeters");
         optgroup->append_single_option_line("fiber_generate_infill");
+        optgroup->append_single_option_line("fiber_exclude");
         optgroup->append_single_option_line("fiber_reinforcement_mode");
         optgroup->append_single_option_line("fiber_start_layer");
         optgroup->append_single_option_line("fiber_infill_pattern");

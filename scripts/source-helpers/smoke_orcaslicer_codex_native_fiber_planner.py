@@ -370,6 +370,30 @@ def synthetic_narrow_islands_gcode() -> str:
     return "\n".join(lines)
 
 
+def synthetic_no_fiber_area_gcode(area: str) -> str:
+    """A 200 x 60 mm plate with one inner wall, and `area` as the slicer writes a "No fiber" area."""
+    lines = [";LAYER_CHANGE", ";Z:0.2", ";HEIGHT:0.2", "G90", "M82"]
+    if area:
+        lines.append(area)
+    outer, e_value = rectangle_wall_gcode(0.0, 0.0, 200.0, 60.0, 0.0, "Outer wall")
+    inner, e_value = rectangle_wall_gcode(1.0, 1.0, 199.0, 59.0, e_value, "Inner wall")
+    lines.extend(
+        [
+            outer,
+            inner,
+            "; fiber_generate_perimeters = 1",
+            "; fiber_generate_infill = 0",
+            "; fiber_reinforcement_mode = heavy",
+            "; fiber_cut_distance = 58",
+            "; fiber_restart_length = 55",
+            "; fiber_diameter = 0.25",
+            "; fiber_feed_factor = 0.8",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def synthetic_by_object_gcode() -> str:
     """Two 60 mm squares printed by object, three 0.2 mm layers each: Z drops back to 0.2 for the second."""
     e_value = 0.0
@@ -1528,6 +1552,31 @@ def main() -> int:
         narrow_routes, _ = planner.plan_routes(narrow_parsed, narrow_cfg)
         if any(route.kind.startswith("hole") for route in narrow_routes):
             raise SystemExit("Narrow islands were given hole routes.")
+
+        # A "No fiber" area cuts the wall route that crosses it: here both long sides, so the ends of
+        # the plate keep a route each. Fiber stays where the area has a hole (here, around the whole
+        # plate). The comment that carries the area doesn't reach the printed G-code.
+        for area, expected_routes in (
+            ("", 1),
+            ("; NO_FIBER_AREA 80.000,-1.000 120.000,-1.000 120.000,61.000 80.000,61.000", 2),
+            ("; NO_FIBER_AREA -20,-20 220,-20 220,80 -20,80 | -10,-10 -10,70 210,70 210,-10", 1),
+        ):
+            area_fixture = Path(tmpdir) / "no_fiber_area_fixture.gcode"
+            area_fixture.write_text(synthetic_no_fiber_area_gcode(area), encoding="utf-8")
+            area_parsed = planner.parse_gcode(area_fixture)
+            area_cfg = planner.planner_config(
+                area_parsed,
+                default_planner_args(fiber_reinforcement_mode="heavy", fiber_generate_perimeters="1", fiber_generate_infill="0", layer_step=1),
+            )
+            area_routes, _ = planner.plan_routes(area_parsed, area_cfg)
+            area_routes = [route for route in area_routes if route.kind == "perimeter_trace"]
+            if len(area_routes) != expected_routes:
+                raise SystemExit(f"Expected {expected_routes} wall route(s) with {area or 'no area'}, got {len(area_routes)}.")
+            for blocked in area_parsed.layers[0].no_fiber_areas:
+                if any(LineString(route.points).distance(blocked) < area_cfg.fiber_width / 2.0 - 1e-3 for route in area_routes):
+                    raise SystemExit("A fiber bead enters a no-fiber area.")
+            if "NO_FIBER_AREA" in planner.emit_append_after_layer(area_parsed, area_routes, area_cfg):
+                raise SystemExit("The no-fiber area comment reached the planned G-code.")
 
         # A serrated hole whose outer wall is longer than the inner wall around it is still a hole:
         # the inner wall encloses it.

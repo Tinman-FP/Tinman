@@ -4434,6 +4434,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("fiber_exclude", coBool);
+    def->label = L("No fiber");
+    def->category = L("Fiber Settings");
+    def->tooltip = L("Keeps continuous fiber out of this part and prints it in plastic only. To keep fiber out of one area of a model, add a modifier there and turn this on in the modifier's settings.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("fiber_start_layer", coInt);
     def->label = L("Fiber start layer");
     def->category = L("Fiber Settings");
