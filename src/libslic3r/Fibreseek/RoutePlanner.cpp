@@ -2,7 +2,9 @@
 
 #include "../BoundingBox.hpp"
 #include "../ClipperUtils.hpp"
+#include "../Polygon.hpp"
 #include "../PrintConfig.hpp"
+#include "RouteGeometry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +12,7 @@
 #include <deque>
 #include <limits>
 #include <optional>
+#include <utility>
 
 // Clean-room FibreSeek route planner. Section numbers refer to
 // docs/fibreseek-route-planner-spec.md.
@@ -109,8 +112,9 @@ uint64_t splitmix64(uint64_t x)
 // either neighbouring edge, so neighbouring fillets never overlap. A fillet that would
 // come within `clearance` of another polygon of the same level is halved until it fits.
 // Polygonised curves pass through unchanged: their small turns on short edges already sit
-// at the curve's own radius.
-Polygon fillet_polygon(const Polygon &poly, double r, double clearance, double step, const SegmentIndex &others, int own)
+// at the curve's own radius. No fillet crosses `bounds`, when given.
+Polygon fillet_polygon(const Polygon &poly, double r, double clearance, double step, const SegmentIndex &others, int own,
+                       const SegmentIndex *bounds = nullptr)
 {
     const Path2d p = to_path(poly.points);
     const size_t n = p.size();
@@ -134,7 +138,7 @@ Polygon fillet_polygon(const Polygon &poly, double r, double clearance, double s
                 for (size_t k = 0; k <= steps; ++k) {
                     const double ang = a0 + turn * double(k) / double(steps);
                     const Vec2d  x   = C + rho * Vec2d(std::cos(ang), std::sin(ang));
-                    if (others.distance(x, clearance, own) < clearance) {
+                    if (others.distance(x, clearance, own) < clearance || (bounds != nullptr && !arc.empty() && bounds->crosses(arc.back(), x))) {
                         arc.clear();
                         break;
                     }
@@ -208,6 +212,68 @@ ExPolygons round_convex_corners(const ExPolygons &level, const PlannerSettings &
         }
         out.push_back(std::move(piece));
     }
+    return out;
+}
+
+// Sec. 4.1: where a fibre centreline fits but a loop doesn't, since the strip is narrower than one
+// bead. Slivers at corners, which are shorter than two beads, are left out.
+ExPolygons narrow_strips(const ExPolygon &island, const PlannerSettings &s)
+{
+    const ExPolygons area   = inset({ island }, s.narrow_wall_offset_mm());
+    ExPolygons       strips = diff_ex(area, offset_ex(open_by(area, 0.5 * s.fibre_width_mm), float(scale_(kArcToleranceMm))));
+    strips.erase(std::remove_if(strips.begin(), strips.end(),
+                                [&s](const ExPolygon &e) { return 0.5 * e.contour.length() * SCALING_FACTOR < 2. * s.fibre_width_mm; }),
+                 strips.end());
+    return strips;
+}
+
+// Sec. 4.1: the first level of loops where a piece has bars too narrow for a pass along either
+// side, such as a frame. The edge loops come first and run along such a bar on their own. The
+// loops around the holes then have what is left at a bead's width from the edge loops.
+struct EdgeFirstLevel
+{
+    Polygons   edges;
+    ExPolygons inside;
+};
+
+EdgeFirstLevel edge_first_level(const ExPolygon &island, const PlannerSettings &s)
+{
+    const double   w    = s.fibre_width_mm;
+    const double   step = std::min(s.chord_mm, 0.5);
+    EdgeFirstLevel out;
+    auto fits = [](const Polygon &loop, const ExPolygon &piece) {
+        return diff_pl({ loop.split_at_first_point() }, offset_ex(piece, float(scale_(0.01)))).empty();
+    };
+    for (const ExPolygon &piece : inset({ island }, s.narrow_wall_offset_mm())) {
+        SegmentIndex holes(std::max(2., 2. * w));
+        for (const Polygon &h : piece.holes)
+            holes.add(to_path(h.points), 0, true);
+        // The opening drops dead ends narrower than a bead, where the loop would run back over
+        // itself. Mitred joins keep the corners sharp for the fillets.
+        for (const ExPolygon &edge : opening_ex({ ExPolygon(piece.contour) }, float(scale_(0.5 * w)), jtMiter)) {
+            Polygon loop = fillet_polygon(edge.contour, s.bend_radius_mm, 0.01, step, holes, -1, &holes);
+            if (!fits(loop, piece))
+                return {};
+            // As in step 3 of sec. 3.3, but the loop may not leave the bars.
+            for (double f : { 1., 0.7, 0.5, 0.35, 0.25 }) {
+                const double radius = s.bend_radius_mm * f;
+                if (radius <= 0.5 * w)
+                    break;
+                const ExPolygons opened = open_by({ ExPolygon(loop) }, radius);
+                if (opened.size() == 1 && opened.front().area() >= 0.5 * std::abs(loop.area()) && fits(opened.front().contour, piece)) {
+                    loop = opened.front().contour;
+                    break;
+                }
+            }
+            out.edges.push_back(std::move(loop));
+        }
+    }
+    Polylines laid;
+    for (const Polygon &loop : out.edges)
+        laid.push_back(loop.split_at_first_point());
+    if (!laid.empty())
+        out.inside = round_convex_corners(diff_ex(inset({ island }, s.wall_offset_mm()),
+                                                  offset(laid, float(scale_(w)), jtRound, scale_(kArcToleranceMm), etOpenRound)), s);
     return out;
 }
 
@@ -290,9 +356,12 @@ private:
     std::vector<Draft>  wall_drafts;
     std::vector<Draft>  infill_drafts;
     size_t              next_candidate { 0 };
+    std::optional<bool> edge_first; // unset: decide for each island
 
+    bool   edge_first_lays_more(size_t island) const;
     void   build_loops();
     void   plan_walls();
+    void   plan_narrow_walls(size_t island);
     void   plan_infill(size_t island);
     double preferred_seam(const Loop &loop, const Vec2d &hint) const;
     double refine_seam(const Loop &loop, double s_pref) const;
@@ -307,6 +376,28 @@ void LayerPlanner::skip(RouteKind kind, double length, const Vec2d &where)
     plan.diagnostics.skipped.push_back({ kind, reason, length, where });
 }
 
+// Sec. 4.1: tries both ways to lay the walls of an island whose holes leave bars too narrow for a
+// pass along either side, and tells whether edge loops through those bars lay more fibre.
+bool LayerPlanner::edge_first_lays_more(size_t island) const
+{
+    if (s.outer_loops <= 0 || islands[island].holes.empty() || narrow_strips(islands[island], s).empty())
+        return false;
+    auto wall_length = [&](bool first) {
+        LayerPlan    scratch;
+        LayerPlanner trial(s, in, scratch);
+        trial.islands    = { islands[island] };
+        trial.edge_first = first;
+        trial.build_loops();
+        trial.plan_walls();
+        trial.plan_narrow_walls(0);
+        double length = 0.;
+        for (const Draft &d : trial.wall_drafts)
+            length += d.length();
+        return length;
+    };
+    return wall_length(true) > wall_length(false) + s.fibre_width_mm;
+}
+
 void LayerPlanner::build_loops()
 {
     const double w        = s.fibre_width_mm;
@@ -317,36 +408,56 @@ void LayerPlanner::build_loops()
     const double step = s.sample_step_mm();
 
     for (size_t island = 0; island < islands.size(); ++island) {
+        const size_t first = loops.size();
+        auto add = [&](Polygon poly, int k, bool hole) {
+            poly.make_counter_clockwise();
+            Loop loop;
+            loop.pts    = to_path(poly.points);
+            loop.cum    = arc_lengths(loop.pts, true);
+            loop.length = loop.cum.back();
+            loop.radii  = radius_profile(loop.pts, step, true);
+            loop.poly   = std::move(poly);
+            loop.level  = k;
+            loop.hole   = hole;
+            loop.island = island;
+            loop.id     = next_candidate++;
+            if (loop.length > 0.)
+                loops.push_back(std::move(loop));
+        };
+        auto add_holes = [&](const ExPolygon &e, int k) {
+            if (k < s.hole_loops + s.max_extra_turns && s.hole_loops > 0)
+                for (const Polygon &h : e.holes)
+                    add(h, k, true);
+        };
+
         // E_0 = round(inset(island, d0)), E_{k+1} = round(inset(E_k, w)). Each level is cut
         // from the level before it, so loops of different levels stay at least w apart.
         ExPolygons level = round_convex_corners(inset({ islands[island] }, s.wall_offset_mm()), s);
-        if (level.empty()) {
+        int        k     = 0;
+        if (edge_first.value_or(false) || (!edge_first && edge_first_lays_more(island))) {
+            EdgeFirstLevel narrow = edge_first_level(islands[island], s);
+            for (Polygon &edge : narrow.edges)
+                add(std::move(edge), 0, false);
+            Polygons holes;
+            for (const ExPolygon &e : narrow.inside) {
+                add_holes(e, 0);
+                for (Polygon h : e.holes) {
+                    h.make_counter_clockwise();
+                    holes.push_back(std::move(h));
+                }
+            }
+            level = round_convex_corners(diff_ex(narrow.inside, offset(holes, float(scale_(w)), jtRound, scale_(kArcToleranceMm))), s);
+            k     = 1;
+        }
+        if (k == 0 && level.empty()) {
             plan.diagnostics.skipped.push_back({ RouteKind::OuterWall, SkipReason::RegionTooNarrow, 0., to_mm(islands[island].contour.points.front()) });
             continue;
         }
-        const size_t first = loops.size();
-        for (int k = 0; k < levels && !level.empty(); ++k) {
-            auto add = [&](Polygon poly, bool hole) {
-                poly.make_counter_clockwise();
-                Loop loop;
-                loop.pts    = to_path(poly.points);
-                loop.cum    = arc_lengths(loop.pts, true);
-                loop.length = loop.cum.back();
-                loop.radii  = radius_profile(loop.pts, step, true);
-                loop.poly   = std::move(poly);
-                loop.level  = k;
-                loop.hole   = hole;
-                loop.island = island;
-                loop.id     = next_candidate++;
-                if (loop.length > 0.)
-                    loops.push_back(std::move(loop));
-            };
+        for (; k < levels && !level.empty(); ++k) {
             for (const ExPolygon &e : level) {
                 if (k < s.outer_loops + s.max_extra_turns && s.outer_loops > 0)
-                    add(e.contour, false);
-                if (k < s.hole_loops + s.max_extra_turns && s.hole_loops > 0)
-                    for (const Polygon &h : e.holes)
-                        add(h, true);
+                    add(e.contour, k, false);
+                add_holes(e, k);
             }
             level = round_convex_corners(inset(level, w), s);
         }
@@ -557,6 +668,60 @@ void LayerPlanner::plan_walls()
             nozzle = d.end();
             wall_drafts.push_back(std::move(d));
         }
+    }
+}
+
+// Sec. 4.1: one pass along the middle of each strip that no loop fits into, such as a thin bar
+// or tab, at a bead's width from the walls already laid.
+void LayerPlanner::plan_narrow_walls(size_t island)
+{
+    if (!s.walls || s.outer_loops <= 0)
+        return;
+    const double w      = s.fibre_width_mm;
+    const double L_min  = s.min_route_length_mm(true);
+    ExPolygons   strips = narrow_strips(islands[island], s);
+    Polylines    laid;
+    for (const Draft &d : wall_drafts)
+        if (d.island == island)
+            laid.push_back(to_polyline(d.path()));
+    if (!laid.empty() && !strips.empty())
+        strips = diff_ex(strips, offset(laid, float(scale_(w)), jtRound, scale_(kArcToleranceMm), etOpenRound));
+
+    std::vector<Draft> lines;
+    for (const ExPolygon &strip : strips) {
+        // The line is no longer than half the way around its strip.
+        if (0.5 * strip.contour.length() * SCALING_FACTOR < L_min)
+            continue;
+        for (Polyline &line : strip.medial_axis(0., scale_(2. * w))) {
+            line.simplify(scale_(kArcToleranceMm));
+            Path2d       path   = to_path(line.points);
+            const double length = path_length(path);
+            if (length < L_min) {
+                skip(RouteKind::NarrowWall, length, path.front());
+                continue;
+            }
+            Draft d;
+            d.kind   = RouteKind::NarrowWall;
+            d.island = island;
+            d.closed = line.is_closed();
+            if (d.closed) // the same end gap as a single loop
+                path = sub_path(path, arc_lengths(path), 0., length - s.end_gap_widths * w);
+            d.candidate_ids.push_back(next_candidate);
+            d.pieces.push_back(make_piece(PieceKind::Line, next_candidate++, std::move(path), s.sample_step_mm()));
+            lines.push_back(std::move(d));
+        }
+    }
+    while (!lines.empty()) {
+        const Vec2d nozzle = wall_drafts.empty() ? Vec2d(0., 0.) : wall_drafts.back().end();
+        auto from_start = [&nozzle](const Draft &d) { return (d.start() - nozzle).norm(); };
+        auto from_end   = [&nozzle](const Draft &d) { return (d.end() - nozzle).norm(); };
+        const auto next = std::min_element(lines.begin(), lines.end(), [&](const Draft &a, const Draft &b) {
+            return std::min(from_start(a), from_end(a)) < std::min(from_start(b), from_end(b));
+        });
+        if (from_end(*next) < from_start(*next))
+            next->reverse();
+        wall_drafts.push_back(std::move(*next));
+        lines.erase(next);
     }
 }
 
@@ -934,6 +1099,8 @@ void LayerPlanner::run()
 
     build_loops();
     plan_walls();
+    for (size_t i = 0; i < islands.size(); ++i)
+        plan_narrow_walls(i);
     if (s.infill)
         for (size_t i = 0; i < islands.size(); ++i)
             plan_infill(i);
@@ -1047,6 +1214,8 @@ double PlannerSettings::wall_offset_mm() const
     const double gap = wall_inset_override_mm > 0. ? wall_inset_override_mm : double(std::max(0, plastic_loops_outside)) * matrix_width_mm;
     return gap + 0.5 * fibre_width_mm;
 }
+
+double PlannerSettings::narrow_wall_offset_mm() const { return wall_offset_mm() - 0.05 * fibre_width_mm; }
 
 double PlannerSettings::rib_clearance_mm() const
 {
@@ -1225,6 +1394,7 @@ const char *to_string(RouteKind kind)
     switch (kind) {
     case RouteKind::OuterWall: return "outer_wall";
     case RouteKind::HoleWall: return "hole_wall";
+    case RouteKind::NarrowWall: return "narrow_wall";
     case RouteKind::Infill: return "infill";
     }
     return "unknown";
@@ -1235,6 +1405,7 @@ const char *to_string(PieceKind kind)
     switch (kind) {
     case PieceKind::Loop: return "loop";
     case PieceKind::Transition: return "transition";
+    case PieceKind::Line: return "line";
     case PieceKind::Rib: return "rib";
     case PieceKind::Connector: return "connector";
     }

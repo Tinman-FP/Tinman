@@ -1,4 +1,5 @@
 #include "WriterAdapter.hpp"
+#include "RoutePlanner.hpp"
 
 #include "../ClipperUtils.hpp"
 #include "../ExPolygon.hpp"
@@ -33,6 +34,8 @@ WriterRouteShape writer_shape(const Route &route)
         return WriterRouteShape::NoXYMotion;
     if (route.closed)
         return WriterRouteShape::ClosedLoop;
+    if (route.kind == RouteKind::NarrowWall)
+        return WriterRouteShape::LineOrTail;
     if (route.kind != RouteKind::Infill)
         return WriterRouteShape::NearClosedLoop; // a multi-turn wall spiral
     return route.pieces.size() == 1 ? WriterRouteShape::LineOrTail : WriterRouteShape::OpenPath;

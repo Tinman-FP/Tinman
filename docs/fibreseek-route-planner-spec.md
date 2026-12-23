@@ -72,9 +72,9 @@ Planner constants. None of these is a setting yet; they are candidates, see §8:
 
 - `routes`: in emission order. Each `Route` has:
   - `pieces`: contiguous geometric pieces in mm. Each piece has a kind (`Loop`,
-    `Transition`, `Rib`, `Connector`), a source candidate id, its length and its minimum
+    `Transition`, `Line`, `Rib`, `Connector`), a source candidate id, its length and its minimum
     radius. The end of each piece is the start of the next.
-  - `kind`: `OuterWall`, `HoleWall` or `Infill`. `closed` is true for a single closed loop.
+  - `kind`: `OuterWall`, `HoleWall`, `NarrowWall` or `Infill`. `closed` is true for a single closed loop.
   - `length_mm`: the total fibre length, which is the whole path; every piece carries fibre.
   - `cut_at_mm` = `length_mm − L_cut`: where the cutter fires along the route.
   - `phases`: arc-length spans labelled `Start`, `Normal`, `SlowTurn` and `PostCutTail`
@@ -242,6 +242,31 @@ window [seam − T, seam] and anchor window [seam, seam + `a`] are straightest, 
 the preferred point as the tie-break. Seams on tight curves weaken both the anchor and
 the spiral step. A single closed loop stops `0.5·w` short of its start.
 
+**Bars with room for one bead.** A frame bar between the outside and a hole can be too
+narrow for an edge loop on one side and a hole loop on the other. Step 1 of §3.3 then cuts
+the bar out of `E_0`, and the loops of the pieces that are left stop short of it. For such
+an island the planner also works out an *edge-first* level 0:
+
+1. The edge loops are the outer contours of `inset(island, d1)`, where `d1 = d0 − 0.05·w`.
+   The margin lets a bar with room for exactly one bead keep its line on every layer. An
+   opening by `w/2` that ignores the holes drops dead ends where the loop would run back
+   over itself. The corners are then shaped as in steps 2 and 3 of §3.3, with the holes as
+   a limit the loop may not cross.
+2. The hole loops, and every later level, come from what is left of `E_0` at least `w` away
+   from the edge loops. A hole with no room beside the edge loop gets no loop of its own.
+
+The planner lays the walls of such an island both ways, narrow lines (below) included, and
+keeps the edge-first level only if it lays more fibre than the usual loops, by more than `w`.
+Islands without holes, and those whose bars all fit two passes, are not tried and keep their
+usual loops. A tapering tip therefore still ends in a wide bend.
+
+**Narrow lines.** Strips of `inset(island, d1)` narrower than one bead can still be without
+fibre afterwards: a plain bar, a tab, or a bar between two holes. Each gets one `NarrowWall`
+route along its medial axis, at least `w` from every wall route on the island. It must reach
+`L_min_wall`. These routes are planned before the infill, so ribs keep clear of them, and
+they follow the outer-loop setting: with no outer loops there are none. The writer gets them
+as `LineOrTail`, like a single rib.
+
 ### 4.2 Infill ribs
 
 Ribs are generated only where they fit:
@@ -317,8 +342,8 @@ medium 2, heavy 1.
 
 In order, for each candidate:
 
-1. **Region too narrow.** If the inset for loop 0 is empty, there is no wall route there:
-   `region_too_narrow`.
+1. **Region too narrow.** If the inset for loop 0 is empty, there is no wall loop there:
+   `region_too_narrow`. A strip with room for one bead can still get a narrow line (§4.1).
 2. **Short wall family.** If the spiral is shorter than `L_min_wall`, extra levels are
    added (at most 2) while the family stays one-to-one, so a small hole's loop becomes a
    two- or three-turn spiral. That route is tagged `extended_turns_for_cut_window`. If it
@@ -476,6 +501,7 @@ Sources used:
 | `src/libslic3r/Layer.hpp`, two lines seen in a grep result | That `LayerRegion` holds a member `fiberseek_composite_diagnostic` and a `has_fiberseek_composite_routes()` helper. The old planner's header was not opened. |
 | `scripts/source-helpers/audit_fiberseek_gcode_contract.py` | What it checks (order, counts, `M1001` load, V-only tail, summary keys), used to validate the harness output. The `--require-alternation` warning names belong to the old planner and are not used. |
 | `scripts/generate_fiberseek_test_coupons.py` | The seven coupon geometries, run unchanged to make the test STLs. |
+| Routes in G-code that Rocket Slicer wrote for the maintainer's own part, observed from outside (2026-12-23) | That in bars with room for one bead it carries the edge loop through and leaves the hole loops out. This is an exception to the clean-room list above, for "Bars with room for one bead" in §4.1 only. How the loops are built, the length test and the narrow lines are this planner's own. The files, and figures measured from them, are not in this repository. |
 | FibreSeeker 3 public material ([SimplyPrint compatibility page](https://simplyprint.io/compatibility/fibreseek-fibreseeker-3), [3D Printing Industry launch article](https://3dprintingindustry.com/news/industrial-composite-strength-now-fits-on-your-desk-with-fibreseeker-3-for-2699-244122/)) | The machine co-extrudes composite fibre (CFC) beside a plain FFF nozzle, and minimum fibre length and seam placement are real constraints. No numbers were taken. |
 | General Tinman/Orca libraries (`ClipperUtils`, `SVG`, `TriangleMeshSlicer`, `ExPolygon`) | Offsets, clipping, slicing and SVG output. |
 | Published methods | L. E. Dubins (1957), *On curves of minimal length with a constraint on average curvature*, Amer. J. Math. 79; A. M. Shkel and V. Lumelsky (2001), *Classification of the Dubins set*, Robotics and Autonomous Systems 34; S. M. LaValle (2006), *Planning Algorithms*, §15.3 (Dubins words and their closed forms). H. Choset (2000), *Coverage of known spaces: the boustrophedon cellular decomposition*, Autonomous Robots 9; D. Bochtis and S. Vougioukas (2008), work on headland turning and row skipping in field coverage. M. Held and C. Spielberger (2009), *A smooth spiral tool path for high speed machining of 2D pockets*, CAD 41 (contour-parallel to spiral paths). Morphological opening and closing (J. Serra, *Image Analysis and Mathematical Morphology*, 1982) for corner rounding. |
