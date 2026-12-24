@@ -514,10 +514,11 @@ McpToolOutcome change_settings(const json& args)
     const Preset::Type type = preset_type(args);
     if (type == Preset::TYPE_FILAMENT)
         edit_filament_slot(filament_slot(args));
-    std::vector<std::pair<std::string, std::string>> values;
-    const json values_arg = args.value("values", json::object()); // Kept alive for the loop
-    for (const auto& [key, value] : values_arg.items())
-        values.emplace_back(key, value.is_string() ? value.get<std::string>() : value.dump());
+    const std::vector<std::pair<std::string, std::string>> values =
+        mcp_ordered_settings(args.value("values", json::object()),
+                             type == Preset::TYPE_PRINTER ? Preset::printer_options() :
+                             type == Preset::TYPE_PRINT   ? Preset::print_options() :
+                                                            Preset::filament_options());
     if (values.empty())
         throw McpError("Give the settings to change in `values`.");
     try {
@@ -526,9 +527,12 @@ McpToolOutcome change_settings(const json& args)
         throw McpError(std::string("Nothing changed: ") + e.what());
     }
     PresetCollection& presets = collection(type);
-    return {json{{"type", args["type"]},
-                 {"preset", presets.get_edited_preset().name},
-                 {"unsaved_edits", presets.current_dirty_options()}}};
+    json              result  = {{"type", args["type"]},
+                                 {"preset", presets.get_edited_preset().name},
+                                 {"unsaved_edits", presets.current_dirty_options()}};
+    if (const json adjusted = mcp_adjusted_settings(presets.get_edited_preset().config, values); !adjusted.empty())
+        result["adjusted"] = adjusted;
+    return {result};
 }
 
 McpToolOutcome save_preset(const json& args)
@@ -1139,6 +1143,28 @@ void mcp_announce_control()
 {
     if (NotificationManager* notifications = wxGetApp().notification_manager())
         notifications->push_notification(_u8L("An AI assistant is controlling Tinman. Turn this off in Preferences."));
+}
+
+std::vector<std::pair<std::string, std::string>> mcp_ordered_settings(const json& values, const std::vector<std::string>& options)
+{
+    std::vector<std::pair<std::string, std::string>> ordered;
+    for (const auto& [key, value] : values.items())
+        ordered.emplace_back(key, value.is_string() ? value.get<std::string>() : value.dump());
+    const auto position = [&options](const std::string& key) { return std::find(options.begin(), options.end(), key) - options.begin(); };
+    std::stable_sort(ordered.begin(), ordered.end(), [&position](const auto& a, const auto& b) { return position(a.first) < position(b.first); });
+    return ordered;
+}
+
+json mcp_adjusted_settings(const DynamicPrintConfig& config, const std::vector<std::pair<std::string, std::string>>& values)
+{
+    json               adjusted = json::object();
+    DynamicPrintConfig asked(config);
+    for (const auto& [key, value] : values) {
+        asked.set_deserialize_strict(key, value);
+        if (!(*asked.option(key) == *config.option(key)))
+            adjusted[key] = mcp_setting_value(config, key);
+    }
+    return adjusted;
 }
 
 std::string mcp_setting_value(const ConfigBase& config, const std::string& key)
