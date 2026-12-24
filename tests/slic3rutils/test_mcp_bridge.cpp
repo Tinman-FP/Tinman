@@ -22,6 +22,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
@@ -237,6 +238,30 @@ TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]"
     CHECK(GUI::mcp_setting_value(config, "printhost_password").empty()); // Unset stays empty
     CHECK(GUI::mcp_setting_value(config, "print_host") == "(hidden)");
     CHECK(GUI::mcp_setting_value(config, "layer_height") == "0.2");
+}
+
+// The K2 Plus report of 2026-12-23: changing support_type and support_style in one call left the style at "default".
+TEST_CASE("MCP change_settings: a setting goes in before the ones it resets", "[mcp]")
+{
+    const json                                             values  = {{"support_style", "snug"}, {"support_type", "normal(auto)"}, {"enable_support", 1}};
+    const std::vector<std::pair<std::string, std::string>> ordered = GUI::mcp_ordered_settings(values, Preset::print_options());
+    CHECK(ordered == std::vector<std::pair<std::string, std::string>>{
+                         {"enable_support", "1"}, {"support_type", "normal(auto)"}, {"support_style", "snug"}});
+
+    // A name the preset type doesn't have goes last, where the tab refuses it.
+    CHECK(GUI::mcp_ordered_settings({{"a_typo", "1"}, {"layer_height", "0.2"}}, Preset::print_options()).back().first == "a_typo");
+    CHECK(GUI::mcp_ordered_settings(json::object(), Preset::print_options()).empty());
+}
+
+TEST_CASE("MCP change_settings: a value the tab changed is reported", "[mcp]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict("support_type", "normal(auto)");
+    config.set_deserialize_strict("support_style", "default");
+    config.set_deserialize_strict("layer_height", "0.2");
+    CHECK(GUI::mcp_adjusted_settings(config, {{"support_type", "normal(auto)"}, {"support_style", "tree_slim"}, {"layer_height", "0.20"}}) ==
+          json{{"support_style", "default"}});
+    CHECK(GUI::mcp_adjusted_settings(config, {{"layer_height", "0.2"}}).empty());
 }
 
 TEST_CASE("MCP add_part: a shape and size become an add menu's primitive and its size dialog's values", "[mcp]")

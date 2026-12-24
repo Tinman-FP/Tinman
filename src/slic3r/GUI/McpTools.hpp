@@ -15,6 +15,7 @@ namespace Slic3r {
 struct ConflictResult;
 class ConfigBase;
 class ConfigResolutionTrace;
+class DynamicPrintConfig;
 class Model;
 class ModelObject;
 } // namespace Slic3r
@@ -44,6 +45,14 @@ std::pair<std::string, std::vector<double>> mcp_primitive(const std::string& sha
 // A G-code path conflict the slice found, as an entry of slice's `warnings`. The window shows it only as a
 // notification, so without it an assistant slices a plate whose prime tower or objects print into each other.
 nlohmann::json mcp_conflict_warning(const ConflictResult& conflict);
+
+// change_settings' `values` in the order of `options`, the preset type's settings, where a setting comes before the ones
+// that changing it resets: support_type resets support_style.
+std::vector<std::pair<std::string, std::string>> mcp_ordered_settings(const nlohmann::json& values, const std::vector<std::string>& options);
+
+// The settings of `values` that `config` holds another value for, with that value: the tab adjusts what doesn't fit the
+// other settings.
+nlohmann::json mcp_adjusted_settings(const DynamicPrintConfig& config, const std::vector<std::pair<std::string, std::string>>& values);
 
 // The value of `key` as get_settings reports it. Printer connection secrets and addresses, which
 // Help > Profile Overview leaves out too, read "(hidden)" when set, so an assistant never sees them.

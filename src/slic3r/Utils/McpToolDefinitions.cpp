@@ -62,7 +62,8 @@ json build_definitions()
                          "Edits settings in the selected printer, process or a filament slot's preset, as typing them into the "
                          "settings tab would; the preset then shows unsaved edits. Values are given as Tinman writes them in "
                          "its config files, e.g. {\"layer_height\": \"0.2\", \"sparse_infill_density\": \"15%\"}. Nothing is "
-                         "changed if any value is refused.",
+                         "changed if any value is refused. A value that Tinman changes because it doesn't fit the other "
+                         "settings is listed in `adjusted` with the value it has now.",
                          object_schema({{"type", PRESET_TYPE},
                                         {"values", {{"type", "object"}, {"additionalProperties", {{"type", "string"}}}}},
                                         {"slot", SLOT}},
