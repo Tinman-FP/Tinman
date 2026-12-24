@@ -40,6 +40,7 @@
 #include "LifecycleEvents.hpp"
 #include "ExtrusionEntity.hpp"
 #include "EdgeGrid.hpp"
+#include "Fibreseek/RouteGeometry.hpp"
 #include "Fibreseek/WriterAdapter.hpp"
 #include "FibreSeekMaterials.hpp"
 #include "BeltTransform.hpp"
@@ -10077,6 +10078,13 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
     const double finish_min_speed_mm_s = tinman_positive_or_default(m_config.fiber_finish_min_speed.value, finish_max_speed_mm_s);
     const double cut_tail_feedrate = finish_max_speed_mm_s * 60.0;
     const double finish_ironing_feedrate = ((finish_max_speed_mm_s + finish_min_speed_mm_s) * 0.5) * 60.0;
+    // Slower on curves when the min speed of that part of the route is set (spec sec. 3.6).
+    const Fibreseek::CurveSpeed start_speed { slow_feedrate / 60., m_config.fiber_start_min_speed.value,
+                                              m_config.fiber_start_min_limit_speed.value, m_config.fiber_min_radius.value };
+    const Fibreseek::CurveSpeed print_speed { print_feedrate / 60., m_config.fiber_normal_min_speed.value,
+                                              m_config.fiber_normal_min_limit_speed.value, m_config.fiber_min_radius.value };
+    const Fibreseek::CurveSpeed finish_speed { finish_max_speed_mm_s, m_config.fiber_finish_min_speed.value,
+                                               m_config.fiber_finish_min_limit_speed.value, m_config.fiber_min_radius.value };
     const double correction_feedrate = tinman_positive_or_default(m_config.fiber_correction_move_speed.value, 2.0) * 60.0;
     const double restart_feedrate = 1500.0;
     // Strand data comes from the composite filament profile (copied into
@@ -10429,16 +10437,42 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
 
         double walked_fiber_mm = 0.0;
         bool cut_emitted = false;
+        // Lays a straight move at the speed for the curve it is part of, split where that speed changes.
+        std::size_t radius_index = 0;
+        auto emit_at_curve_speed = [&gcode, &emit_fiber_move, &point_at_fraction, &route, &walked_fiber_mm, &radius_index, layer_z](
+            const Point &start, const Point &end, double length_mm, const Fibreseek::CurveSpeed &speed, bool feed_fiber) {
+            static constexpr double shortest_part_mm = 0.05;
+            const std::vector<Fibreseek::RadiusSpan> &spans = route.radius_spans;
+            double done_mm = 0.;
+            for (;;) {
+                while (radius_index + 1 < spans.size() && spans[radius_index].to < walked_fiber_mm + done_mm + shortest_part_mm)
+                    ++radius_index;
+                const double part_speed = spans.empty() ? speed.straight : speed.at(spans[radius_index].radius);
+                std::size_t last = radius_index;
+                while (last + 1 < spans.size() && spans[last].to < walked_fiber_mm + length_mm && speed.at(spans[last + 1].radius) == part_speed)
+                    ++last;
+                const double part_end_mm = last + 1 < spans.size() ? spans[last].to - walked_fiber_mm : length_mm;
+                if (part_end_mm > length_mm - shortest_part_mm) {
+                    emit_fiber_move(gcode, end, layer_z, length_mm - done_mm, part_speed * 60., feed_fiber);
+                    return;
+                }
+                emit_fiber_move(gcode, point_at_fraction(start, end, part_end_mm / length_mm), layer_z, part_end_mm - done_mm, part_speed * 60., feed_fiber);
+                done_mm = part_end_mm;
+            }
+        };
         auto emit_composite_polyline = [
             &gcode,
             &emit_raw_move,
             &emit_fiber_move,
+            &emit_at_curve_speed,
             &point_at_fraction,
             &emit_fiber_cut,
             layer_z,
             print_feedrate,
-            slow_feedrate,
             cut_tail_feedrate,
+            start_speed,
+            print_speed,
+            finish_speed,
             correction_feedrate,
             slow_length_mm,
             cut_at_mm,
@@ -10482,7 +10516,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
                 if (!cut_emitted && slow_length_mm < cut_at_mm && in_slow_zone() && slow_length_mm < walked_fiber_mm + segment_length_mm - EPSILON) {
                     const double slow_part_mm = slow_length_mm - walked_fiber_mm;
                     const Point slow_point = point_at_fraction(start, end, slow_part_mm / segment_length_mm);
-                    emit_fiber_move(gcode, slow_point, layer_z, slow_part_mm, slow_feedrate, true);
+                    emit_at_curve_speed(start, slow_point, slow_part_mm, start_speed, true);
                     walked_fiber_mm = slow_length_mm;
                     start = slow_point;
                     segment_length_mm -= slow_part_mm;
@@ -10491,14 +10525,14 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
                 if (!cut_emitted && cut_at_mm > walked_fiber_mm + EPSILON && cut_at_mm < walked_fiber_mm + segment_length_mm - EPSILON) {
                     const double first_length_mm = cut_at_mm - walked_fiber_mm;
                     const Point cut_point = point_at_fraction(start, end, first_length_mm / segment_length_mm);
-                    emit_fiber_move(gcode, cut_point, layer_z, first_length_mm, in_slow_zone() ? slow_feedrate : print_feedrate, true);
+                    emit_at_curve_speed(start, cut_point, first_length_mm, in_slow_zone() ? start_speed : print_speed, true);
                     walked_fiber_mm += first_length_mm;
                     emit_fiber_cut(gcode);
                     cut_emitted = true;
                     const double second_length_mm = segment_length_mm - first_length_mm;
                     if (second_length_mm > EPSILON) {
                         if (emits_plastic)
-                            emit_fiber_move(gcode, end, layer_z, second_length_mm, cut_tail_feedrate, false);
+                            emit_at_curve_speed(cut_point, end, second_length_mm, finish_speed, false);
                         else
                             emit_raw_move(gcode, "G0", end, layer_z, correction_feedrate);
                         walked_fiber_mm += second_length_mm;
@@ -10511,12 +10545,11 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
                     cut_emitted = true;
                 }
 
-                emit_fiber_move(
-                    gcode,
+                emit_at_curve_speed(
+                    start,
                     end,
-                    layer_z,
                     segment_length_mm,
-                    cut_emitted ? cut_tail_feedrate : (in_slow_zone() ? slow_feedrate : print_feedrate),
+                    cut_emitted ? finish_speed : (in_slow_zone() ? start_speed : print_speed),
                     !cut_emitted);
                 walked_fiber_mm += segment_length_mm;
             }

@@ -51,6 +51,7 @@ don't break it:
 | seam | `fiber_seam_position`, `fiber_seam_angle` | Start points of closed routes (§4.1). |
 | route cap | `fiber_max_routes_per_layer` (0 = none) | Keeps the N longest routes. |
 | slow length | `fiber_slow_length` | Length of the `Start` phase label. |
+| speeds on curves | `fiber_start_`, `fiber_normal_`, `fiber_finish_` + `min_speed` and `min_limit_speed` (0) | Read by the writer, not the planner (§3.6). |
 | finish ironing | `fiber_finish_ironing_distance` | Length of the after-cut tail path the writer irons over. |
 | nozzle contact radius | `fiber_nozzle_contact_radius` (0) | Infill spaces narrower than twice this are dropped. |
 
@@ -116,8 +117,9 @@ puts `M1001 L` at ceil(length + `L_cut`) and places the cut itself, so the plann
 
 ### 3.2 Phases
 
-The phases are labels for the writer and for diagnostics. The writer's speed changes
-(slow start, after-cut speed) are keyed to arc length, so they line up with these spans:
+The phases are labels for the writer and for diagnostics. The writer changes from the
+start speed to the print speed and then the after-cut speed at arc lengths that line up
+with these spans. Curves are slowed by their radius instead (§3.6):
 
 - `Start`: [0, max(slow length, `a`)]. The strand is anchoring.
 - `PostCutTail`: [`length − L_cut`, `length`]. The cut has fired and the strand is pulled,
@@ -206,6 +208,25 @@ connector is checked against every other path.
   comes within `w` of a linked rib, its closest point on that rib must be the junction end
   itself. When more than one link works, the planner picks the lowest score: length plus
   2 mm × max(0, `r_t`/ρ − 1). It therefore prefers gentler turns whenever they fit.
+
+### 3.6 Speed on curves
+
+On a curve the nozzle turns the strand, and the force that keeps the strand on the curve
+comes only from the plastic that has already gripped the layer below. Turning the strand at
+a constant rate, whatever the radius, makes the speed proportional to the radius:
+
+`v(R) = clamp(v_min · R / fiber_min_radius, floor, v_max)`
+
+- `v_max` is the straight-line speed of that part of the route: start, print or after-cut.
+- `v_min` is the matching *min speed* setting, the speed on a curve of exactly
+  `fiber_min_radius`. At 0 (the default) curves run as fast as straights.
+- `floor` is the matching *speed floor* setting. At 0 the min speed is the floor.
+
+R is the radius of §3.3, measured over 2 mm to each side, so a sharp corner reads as a tight
+curve about 4 mm long and slows down just before the turn. The adapter groups the samples
+into spans whose radii lie within 10% of each other, none shorter than 1 mm, and the writer
+splits a move only where the speed changes. Strand, matrix, path and cut position don't
+depend on the speed.
 
 ## 4. Candidates and routing
 
@@ -367,6 +388,7 @@ and the summary helpers in `GCode.cpp` read, so swapping planners is a type rena
 | `.phase` (`Start`, `Normal`, `SlowTurn`, `PostCutTail`) | `Route::phases` |
 | `route.is_release_safe()` | `void_crossings == 0 && length ≥ hardware minimum` |
 | `route.layer_id`, `route.id` | layer id, route index |
+| `route.radius_spans` | radius of §3.3 along the route, for the speed on curves (§3.6) |
 | `route.shape` | `ClosedLoop` for a single loop, `NearClosedLoop` for a spiral, `OpenPath` for infill chains, `LineOrTail` for a single rib, `NoXYMotion` if empty |
 | `route.length_mm`, `fiber_positive_length_mm` | `length_mm` |
 | `route.matrix_positive_length_mm` | `length_mm` (the tail is ironing, not deposition) |
@@ -478,6 +500,8 @@ Sources used:
 | `scripts/generate_fiberseek_test_coupons.py` | The seven coupon geometries, run unchanged to make the test STLs. |
 | FibreSeeker 3 public material ([SimplyPrint compatibility page](https://simplyprint.io/compatibility/fibreseek-fibreseeker-3), [3D Printing Industry launch article](https://3dprintingindustry.com/news/industrial-composite-strength-now-fits-on-your-desk-with-fibreseeker-3-for-2699-244122/)) | The machine co-extrudes composite fibre (CFC) beside a plain FFF nozzle, and minimum fibre length and seam placement are real constraints. No numbers were taken. |
 | General Tinman/Orca libraries (`ClipperUtils`, `SVG`, `TriangleMeshSlicer`, `ExPolygon`) | Offsets, clipping, slicing and SVG output. |
+| `src/libslic3r/PrintConfig.cpp`, the three *min speed* and three *speed floor* options (2026-12-23) | That a curve has its own target speed and floor in each part of a route. The rule in §3.6 is a constant turning rate, with `fiber_min_radius` as the radius where the target applies. |
+| Speeds in G-code that Rocket Slicer wrote for the maintainer's own parts, observed from outside (2026-12-23) | That it slows on curves, and that §3.6's rule describes that slowing well. This is the exception to the clean-room list above, for §3.6 only. The files, and figures measured from them, are not in this repository. |
 | Published methods | L. E. Dubins (1957), *On curves of minimal length with a constraint on average curvature*, Amer. J. Math. 79; A. M. Shkel and V. Lumelsky (2001), *Classification of the Dubins set*, Robotics and Autonomous Systems 34; S. M. LaValle (2006), *Planning Algorithms*, §15.3 (Dubins words and their closed forms). H. Choset (2000), *Coverage of known spaces: the boustrophedon cellular decomposition*, Autonomous Robots 9; D. Bochtis and S. Vougioukas (2008), work on headland turning and row skipping in field coverage. M. Held and C. Spielberger (2009), *A smooth spiral tool path for high speed machining of 2D pockets*, CAD 41 (contour-parallel to spiral paths). Morphological opening and closing (J. Serra, *Image Analysis and Mathematical Morphology*, 1982) for corner rounding. |
 
 Files opened during this work that turned out to contain derived material: **none**.

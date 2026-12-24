@@ -398,12 +398,12 @@ Consumers: W = C++ writer (GCode.cpp), CP = C++ route planner (PrintObject.cpp /
 | 3519 | fiber_feedrate_percent | **100.0** | a | Py feedrate_percent; W | identity; overlaps `fiber_feed_factor` (§5) |
 | 3528 | fiber_start_max_speed | 0.0 | a | Py fiber_slow_feedrate (1st key) | W ignores it |
 | 3537 | fiber_start_min_speed | 0.0 | a | Py fiber_start_min_speed and fiber_cut_tail_feedrate | 0 lets 3 / 180 through |
-| 3546 | fiber_start_min_limit_speed | 0.0 | a | Py fiber_start_min_limit_speed | metadata only |
+| 3546 | fiber_start_min_limit_speed | 0.0 | a | Py fiber_start_min_limit_speed; W | Py: metadata only; W: slowest speed on curves (spec sec. 3.6) |
 | 3555 | fiber_normal_max_speed | 0.0 | a | Py fiber_feedrate (1st key); W (1st) | 0 lets 30 through |
-| 3564, 3573 | fiber_normal_min_speed / _min_limit_speed | 0.0 | a | Py fields of the same name | metadata only |
+| 3564, 3573 | fiber_normal_min_speed / _min_limit_speed | 0.0 | a | Py fields of the same name; W | Py: metadata only; W: speed on curves (spec sec. 3.6) |
 | 3582 | fiber_finish_max_speed | 0.0 | a | Py fiber_finish_feedrate; W | 0 lets W 3 / Py 15 through |
 | 3591 | fiber_finish_min_speed | 0.0 | a | Py fiber_finish_min_speed; W | |
-| 3600 | fiber_finish_min_limit_speed | 0.0 | a | Py fiber_finish_min_limit_speed | metadata only |
+| 3600 | fiber_finish_min_limit_speed | 0.0 | a | Py fiber_finish_min_limit_speed; W | Py: metadata only; W: slowest speed on curves (spec sec. 3.6) |
 | 3616 | fiber_correction_move_speed | 0.0 | a | Py correction_move_feedrate (only with the override); W always | 0 lets W 2 through |
 | 3625 | fiber_correction_move_feedrate_percent | 0.0 | a | Py correction_move_feedrate_percent | off |
 | 3633 | fiber_after_cut_plastic_extrusion_multiplier | **1.0** | a | Py after_cut_plastic_extrusion_multiplier; W | identity; the quantity is b1 (§5) |
