@@ -1143,7 +1143,7 @@ MoonrakerUpload upload_to(RecordingMoonraker &moonraker, PrintHostPostUploadActi
 
 const std::string box_script = "SAVE_VARIABLE VARIABLE=enable_box VALUE=1\nSAVE_VARIABLE VARIABLE=value_t3 VALUE=\"'slot2'\"";
 
-const std::string map_script = "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=3";
+const std::string map_script = "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=3\nSET_PRINT_USED_EXTRUDERS EXTRUDERS=3";
 
 // A U1's print_task_config whose extruder map runs T0 on head `head0`.
 std::string u1_heads(int head0)

@@ -138,12 +138,18 @@ TEST_CASE("Each tool defaults to a loaded head of its material", "[Snapmaker][U1
     }
 }
 
-TEST_CASE("The extruder map is set one tool per line and read back", "[Snapmaker][U1]")
+// A U1 checks, loads and purges only the heads marked used, and a plain print start marks none (KC-135 plate, 2026-12-23).
+TEST_CASE("The extruder map is set one tool per line, its heads marked used, and read back", "[Snapmaker][U1]")
 {
     const std::vector<std::pair<int, int>> tool_heads = {{0, 3}, {1, 0}};
     const std::string                      script     = build_snapmaker_extruder_map_script(tool_heads);
 
-    CHECK(script == "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=3\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0");
+    CHECK(script == "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=3\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0\n"
+                    "SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,3");
+    // Two tools on one head use one head.
+    CHECK(build_snapmaker_extruder_map_script({{1, 2}, {3, 2}}) ==
+          "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=2\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=3 MAP_EXTRUDER=2\n"
+          "SET_PRINT_USED_EXTRUDERS EXTRUDERS=2");
     CHECK(parse_snapmaker_extruder_map_script(script) == tool_heads);
     CHECK(build_snapmaker_extruder_map_script({}).empty());
 
