@@ -40,9 +40,9 @@ bool parse_snapmaker_heads(const std::string& reply, SnapmakerHeadState& state, 
         const auto types    = list("filament_type");
         const auto subtypes = list("filament_sub_type");
         const auto colors   = list("filament_color_rgba");
-        // Empty only when the feeder says so: a printer without this status, or a head without a feeder, gets no warning.
-        auto feeder_empty = [&status](size_t head) {
-            const std::string key = "extruder" + std::to_string(head);
+        // Only what the feeder says: a printer without this status, or a head without a feeder, gets no warning.
+        auto read_feeder = [&status](SnapmakerHead& head) {
+            const std::string key = "extruder" + std::to_string(head.index);
             for (const char* name : SNAPMAKER_FEEDERS) {
                 const auto feeder = status.find(name);
                 if (feeder == status.end() || !feeder->is_object() || !feeder->contains(key) || !(*feeder)[key].is_object())
@@ -51,15 +51,20 @@ bool parse_snapmaker_heads(const std::string& reply, SnapmakerHeadState& state, 
                 auto        is      = [&channel](const char* field, bool value) {
                     return channel.contains(field) && channel[field].is_boolean() && channel[field].get<bool>() == value;
                 };
-                return is("filament_detected", false) && !is("module_exist", false);
+                if (is("module_exist", false))
+                    return;
+                head.feeder_empty = is("filament_detected", false);
+                // "ok" or what went wrong, such as "residual_filament"; the next load, unload or filament change clears it.
+                head.feeder_error = is("filament_detected", true) && channel.contains("channel_error") &&
+                                    channel["channel_error"].is_string() && channel["channel_error"].get<std::string>() != "ok";
+                return;
             }
-            return false;
         };
         for (size_t i = 0; i < exist.size(); ++i) {
             SnapmakerHead head;
             head.index  = int(i);
             head.loaded = exist[i].is_boolean() && exist[i].get<bool>();
-            head.feeder_empty = feeder_empty(i);
+            read_feeder(head);
             auto text   = [i](const nlohmann::json& values) {
                 return i < values.size() && values[i].is_string() ? values[i].get<std::string>() : std::string();
             };

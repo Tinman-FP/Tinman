@@ -11,7 +11,8 @@
 // Upload and Print therefore picks a head for each tool and sets the map with SET_PRINT_EXTRUDER_MAP just before it
 // starts the print, as Snapmaker's own slicer does (filament sync plan, 2026-12-17). What a head holds comes from
 // print_task_config only: the saved u1_tN_filament variables echo the slicer, not what is loaded. That is what was set
-// for the head, though, and it stays when the filament is gone, so the feeders (filament_feed) say whether any is there.
+// for the head, though, and a piece of filament left in the toolhead keeps the head listed as loaded, so the feeders
+// (filament_feed) say whether any is there and whether it loaded.
 
 namespace Slic3r {
 
@@ -25,6 +26,7 @@ struct SnapmakerHead
     int         index  = 0;           // 0-based; the printer's screen numbers heads from 1
     bool        loaded = false;       // filament_exist
     bool        feeder_empty = false; // Its feeder detects no filament. Only a warning: a spool may bypass the feeder.
+    bool        feeder_error = false; // Its feeder has filament, but its last load or unload failed. Only a warning too.
     std::string type;                 // filament_type with its sub type ("PLA", "HT-PLA-GF"); empty if not known
     std::string color;                // "#RRGGBB"; empty if not known
 };
