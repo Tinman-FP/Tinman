@@ -4766,7 +4766,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fiber_infill_spacing", coFloat);
     def->label = L("Fiber infill spacing");
     def->category = L("Fiber Settings");
-    def->tooltip = L("Spacing between generated fiber infill routes. Set to 0 to let the selected reinforcement mode choose the spacing.");
+    def->tooltip = L("Spacing between generated fiber infill routes. Used only when Fiber infill density is 0. Set to 0 to let the selected reinforcement mode choose the spacing.");
     def->sidetext = L("mm");
     def->min = 0;
     def->mode = comAdvanced;

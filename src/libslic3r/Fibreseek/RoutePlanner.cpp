@@ -1063,10 +1063,12 @@ double PlannerSettings::transition_length_mm() const
 double PlannerSettings::spacing_mm() const
 {
     double sp = 0.;
-    if (infill_spacing_mm > 0.)
-        sp = infill_spacing_mm;
-    else if (infill_density_percent > 0.)
+    // A density wins over a spacing, as its tooltip says and as the overlay planner does: every
+    // shipped fibre process sets a spacing, which would otherwise hide the density a user picks.
+    if (infill_density_percent > 0.)
         sp = fibre_width_mm / std::min(1., infill_density_percent / 100.);
+    else if (infill_spacing_mm > 0.)
+        sp = infill_spacing_mm;
     else if (pattern == RibPattern::Solid)
         sp = fibre_width_mm;
     else
