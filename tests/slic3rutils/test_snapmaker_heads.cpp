@@ -1,3 +1,4 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <string>
@@ -61,7 +62,7 @@ TEST_CASE("A U1 reports each head's filament and its extruder map", "[Snapmaker]
 
 // A U1 ran a print without its black parts: head 4 was still set to black PCTG, so filament_exist listed it as loaded,
 // while its feeder waited for filament (KC-135 plate, 2026-12-23). The replies are that printer's.
-TEST_CASE("A U1 head whose feeder is empty is still offered, with a warning", "[Snapmaker][U1]")
+TEST_CASE("A U1 head whose feeder is empty or failed is still offered, with a warning", "[Snapmaker][U1]")
 {
     const std::string head_config = R"("print_task_config":{
         "filament_exist":[true,true,true,true],
@@ -87,10 +88,33 @@ TEST_CASE("A U1 head whose feeder is empty is still offered, with a warning", "[
         // The filament keeps its own head: another head of its material would print the wrong colour.
         CHECK(default_snapmaker_heads(state, {{3, "PCTG", "#000000"}}) == std::vector<int>{3});
     }
-    SECTION("no warning when every feeder is loaded, or the head has no feeder")
+    // The same head with a new spool in, while a piece of the old filament was still in the toolhead.
+    SECTION("the feeder has filament but couldn't load it")
     {
-        CHECK_FALSE(read(reply(fed)).heads[3].feeder_empty);
-        CHECK_FALSE(read(reply(R"({"module_exist":false,"filament_detected":false})")).heads[3].feeder_empty);
+        const SnapmakerHeadState state = read(reply(
+            R"({"module_exist":true,"filament_detected":true,"channel_state":"preload_fail","channel_error":"residual_filament"})"));
+        CHECK_FALSE(state.heads[2].feeder_error);
+        CHECK(state.heads[3].feeder_error);
+        CHECK_FALSE(state.heads[3].feeder_empty);
+        CHECK(default_snapmaker_heads(state, {{3, "PCTG", "#000000"}}) == std::vector<int>{3});
+    }
+    SECTION("an empty feeder is only empty, whatever failed before")
+    {
+        const SnapmakerHead head = read(reply(R"({"module_exist":true,"filament_detected":false,"channel_error":"no_filament"})")).heads[3];
+        CHECK(head.feeder_empty);
+        CHECK_FALSE(head.feeder_error);
+    }
+    SECTION("no warning when every feeder is loaded or ready to load, or the head has no feeder")
+    {
+        for (const std::string& head_4 :
+             {fed, std::string(R"({"module_exist":true,"filament_detected":true,"channel_state":"preload_finish","channel_error":"ok"})"),
+              std::string(R"({"module_exist":true,"filament_detected":true})"),
+              std::string(R"({"module_exist":false,"filament_detected":false,"channel_error":"general"})")}) {
+            CAPTURE(head_4);
+            const SnapmakerHead head = read(reply(head_4)).heads[3];
+            CHECK_FALSE(head.feeder_empty);
+            CHECK_FALSE(head.feeder_error);
+        }
     }
     SECTION("no warning when the printer doesn't report its feeders")
     {

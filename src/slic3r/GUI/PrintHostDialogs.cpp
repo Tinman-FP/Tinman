@@ -3030,11 +3030,18 @@ void SnapmakerPrintHostSendDialog::update_state()
                 break;
             }
     }
-    for (const SnapmakerHead& head : m_heads.heads)
-        if (head.feeder_empty && std::any_of(pairs.begin(), pairs.end(), [&head](const auto& pair) { return pair.second == head.index; }))
+    for (const SnapmakerHead& head : m_heads.heads) {
+        if (std::none_of(pairs.begin(), pairs.end(), [&head](const auto& pair) { return pair.second == head.index; }))
+            continue;
+        if (head.feeder_empty)
             // TRN Snapmaker U1 send dialog: a print head the printer lists as loaded, though its feeder detects no filament
             add_line(wxString::Format(_L("Head %d's feeder has no filament. Load it before you print, unless its spool doesn't go "
                                          "through the feeder."), head.index + 1));
+        else if (head.feeder_error)
+            // TRN Snapmaker U1 send dialog: a print head whose feeder has filament that it failed to load or unload
+            add_line(wxString::Format(_L("Head %d's feeder reports a problem with its filament. Check the printer's screen and "
+                                         "reload the head before you print."), head.index + 1));
+    }
     if (Button* btn_print = get_button(wxID_YES))
         btn_print->Enable(can_print);
     set_notice(notice);
