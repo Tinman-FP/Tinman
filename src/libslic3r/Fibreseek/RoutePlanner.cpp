@@ -215,12 +215,11 @@ ExPolygons round_convex_corners(const ExPolygons &level, const PlannerSettings &
     return out;
 }
 
-// Sec. 4.1: where a fibre centreline fits but a loop doesn't, since the strip is narrower than one
-// bead. Slivers at corners, which are shorter than two beads, are left out.
-ExPolygons narrow_strips(const ExPolygon &island, const PlannerSettings &s)
+// Sec. 4.1: where a fibre centreline fits (`area`) but a loop doesn't, since the strip is narrower
+// than one bead. Slivers at corners, which are shorter than two beads, are left out.
+ExPolygons narrow_strips(const ExPolygons &area, const PlannerSettings &s)
 {
-    const ExPolygons area   = inset({ island }, s.narrow_wall_offset_mm());
-    ExPolygons       strips = diff_ex(area, offset_ex(open_by(area, 0.5 * s.fibre_width_mm), float(scale_(kArcToleranceMm))));
+    ExPolygons strips = diff_ex(area, offset_ex(open_by(area, 0.5 * s.fibre_width_mm), float(scale_(kArcToleranceMm))));
     strips.erase(std::remove_if(strips.begin(), strips.end(),
                                 [&s](const ExPolygon &e) { return 0.5 * e.contour.length() * SCALING_FACTOR < 2. * s.fibre_width_mm; }),
                  strips.end());
@@ -236,7 +235,8 @@ struct EdgeFirstLevel
     ExPolygons inside;
 };
 
-EdgeFirstLevel edge_first_level(const ExPolygon &island, const PlannerSettings &s)
+// `area` is the island's inset by d1, `level` the one by d0.
+EdgeFirstLevel edge_first_level(const ExPolygons &area, const ExPolygons &level, const PlannerSettings &s)
 {
     const double   w    = s.fibre_width_mm;
     const double   step = std::min(s.chord_mm, 0.5);
@@ -244,7 +244,7 @@ EdgeFirstLevel edge_first_level(const ExPolygon &island, const PlannerSettings &
     auto fits = [](const Polygon &loop, const ExPolygon &piece) {
         return diff_pl({ loop.split_at_first_point() }, offset_ex(piece, float(scale_(0.01)))).empty();
     };
-    for (const ExPolygon &piece : inset({ island }, s.narrow_wall_offset_mm())) {
+    for (const ExPolygon &piece : area) {
         SegmentIndex holes(std::max(2., 2. * w));
         for (const Polygon &h : piece.holes)
             holes.add(to_path(h.points), 0, true);
@@ -272,7 +272,7 @@ EdgeFirstLevel edge_first_level(const ExPolygon &island, const PlannerSettings &
     for (const Polygon &loop : out.edges)
         laid.push_back(loop.split_at_first_point());
     if (!laid.empty())
-        out.inside = round_convex_corners(diff_ex(inset({ island }, s.wall_offset_mm()),
+        out.inside = round_convex_corners(diff_ex(level,
                                                   offset(laid, float(scale_(w)), jtRound, scale_(kArcToleranceMm), etOpenRound)), s);
     return out;
 }
@@ -358,6 +358,7 @@ private:
     size_t              next_candidate { 0 };
     std::optional<bool> edge_first; // unset: decide for each island
 
+    ExPolygons fibre_area(size_t island, double offset_mm) const;
     bool   edge_first_lays_more(size_t island) const;
     void   build_loops();
     void   plan_walls();
@@ -376,11 +377,24 @@ void LayerPlanner::skip(RouteKind kind, double length, const Vec2d &where)
     plan.diagnostics.skipped.push_back({ kind, reason, length, where });
 }
 
+// Sec. 4.1: where fibre centrelines may go, `offset_mm` from the plastic walls' outer edge. No wall
+// runs between the island and a no-fibre area beside it, so there only the bead must stay inside,
+// and the 5% margin for narrow bars doesn't apply.
+ExPolygons LayerPlanner::fibre_area(size_t island, double offset_mm) const
+{
+    if (in.no_fibre_beside.empty())
+        return inset({ islands[island] }, offset_mm);
+    ExPolygons walled = in.no_fibre_beside;
+    walled.push_back(islands[island]);
+    return intersection_ex(inset(union_safety_offset_ex(walled), offset_mm),
+                           inset({ islands[island] }, std::max(offset_mm - s.wall_offset_mm(), 0.) + 0.5 * s.fibre_width_mm));
+}
+
 // Sec. 4.1: tries both ways to lay the walls of an island whose holes leave bars too narrow for a
 // pass along either side, and tells whether edge loops through those bars lay more fibre.
 bool LayerPlanner::edge_first_lays_more(size_t island) const
 {
-    if (s.outer_loops <= 0 || islands[island].holes.empty() || narrow_strips(islands[island], s).empty())
+    if (s.outer_loops <= 0 || islands[island].holes.empty() || narrow_strips(fibre_area(island, s.narrow_wall_offset_mm()), s).empty())
         return false;
     auto wall_length = [&](bool first) {
         LayerPlan    scratch;
@@ -390,9 +404,14 @@ bool LayerPlanner::edge_first_lays_more(size_t island) const
         trial.build_loops();
         trial.plan_walls();
         trial.plan_narrow_walls(0);
-        double length = 0.;
-        for (const Draft &d : trial.wall_drafts)
-            length += d.length();
+        // The writer skips a route that leaves the area (Route::void_crossings).
+        const ExPolygons bead_area = inset(trial.islands, 0.45 * s.fibre_width_mm);
+        double           length    = 0.;
+        for (Draft &d : trial.wall_drafts) {
+            const double laid = d.length();
+            if (trial.finalize(std::move(d), 0, bead_area).void_crossings == 0)
+                length += laid;
+        }
         return length;
     };
     return wall_length(true) > wall_length(false) + s.fibre_width_mm;
@@ -430,12 +449,13 @@ void LayerPlanner::build_loops()
                     add(h, k, true);
         };
 
-        // E_0 = round(inset(island, d0)), E_{k+1} = round(inset(E_k, w)). Each level is cut
+        // E_0 = round(area(island, d0)), E_{k+1} = round(inset(E_k, w)). Each level is cut
         // from the level before it, so loops of different levels stay at least w apart.
-        ExPolygons level = round_convex_corners(inset({ islands[island] }, s.wall_offset_mm()), s);
-        int        k     = 0;
+        const ExPolygons area  = fibre_area(island, s.wall_offset_mm());
+        ExPolygons       level = round_convex_corners(area, s);
+        int              k     = 0;
         if (edge_first.value_or(false) || (!edge_first && edge_first_lays_more(island))) {
-            EdgeFirstLevel narrow = edge_first_level(islands[island], s);
+            EdgeFirstLevel narrow = edge_first_level(fibre_area(island, s.narrow_wall_offset_mm()), area, s);
             for (Polygon &edge : narrow.edges)
                 add(std::move(edge), 0, false);
             Polygons holes;
@@ -679,7 +699,7 @@ void LayerPlanner::plan_narrow_walls(size_t island)
         return;
     const double w      = s.fibre_width_mm;
     const double L_min  = s.min_route_length_mm(true);
-    ExPolygons   strips = narrow_strips(islands[island], s);
+    ExPolygons   strips = narrow_strips(fibre_area(island, s.narrow_wall_offset_mm()), s);
     Polylines    laid;
     for (const Draft &d : wall_drafts)
         if (d.island == island)
@@ -778,7 +798,7 @@ void LayerPlanner::plan_infill(size_t island)
 
     // F: where rib and connector centrelines may go. R: where ribs may go, which is F
     // without the headland h used by turns.
-    ExPolygons F = inset({ islands[island] }, s.wall_offset_mm() + (s.walls ? 0. : s.infill_inset_mm));
+    ExPolygons F = fibre_area(island, s.wall_offset_mm() + (s.walls ? 0. : s.infill_inset_mm));
     Polylines  wall_lines;
     for (const Draft &d : wall_drafts)
         if (d.island == island)

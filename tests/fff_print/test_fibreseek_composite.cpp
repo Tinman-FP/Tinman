@@ -817,6 +817,40 @@ TEST_CASE("A No fiber modifier keeps fibre out of its area and changes no plasti
     CHECK(!print.objects().front()->is_step_done(posInfill));
 }
 
+TEST_CASE("Fibre runs up to a No fiber area that has no plastic walls of its own", "[Fibreseek][FibreseekSlicing]")
+{
+    const bool               own_walls = GENERATE(false, true);
+    const DynamicPrintConfig config    = composite_only_config();
+    Print print;
+    Model model;
+    Test::init_print({ TriangleMesh(its_make_cube(200., 40., 4.)) }, print, model, config);
+    ModelVolume *modifier = add_no_fiber_modifier(model, 80.f, true);
+    if (own_walls)
+        modifier->config.set_key_value("wall_loops", new ConfigOptionInt(config.opt_int("wall_loops") + 1));
+    print.apply(model, config);
+    print.process();
+
+    size_t fibre_layers = 0;
+    for (const Layer *layer : print.objects().front()->layers()) {
+        ExPolygons excluded;
+        Polylines  beads;
+        for (const LayerRegion *layerm : layer->regions()) {
+            if (layerm->region().config().fiber_exclude)
+                append(excluded, to_expolygons(layerm->slices.surfaces));
+            for (const Fibreseek::WriterRoute &route : layerm->fibreseek_routes.routes)
+                for (const Fibreseek::WriterRouteSegment &segment : route.planned_segments)
+                    beads.push_back(segment.polyline);
+        }
+        if (beads.empty())
+            continue;
+        ++fibre_layers;
+        // Beads are 0.7 to 0.8 mm wide. Walls of its own keep the fibre two plastic loops further away.
+        const bool beside = !intersection_pl(beads, offset_ex(excluded, float(scale_(0.45)))).empty();
+        CHECK(beside == !own_walls);
+    }
+    CHECK(fibre_layers > 0);
+}
+
 TEST_CASE("Overlay G-code names the no-fibre areas for the planner, in printed coordinates", "[Fibreseek][FibreseekSlicing]")
 {
     const bool overlay = GENERATE(true, false);

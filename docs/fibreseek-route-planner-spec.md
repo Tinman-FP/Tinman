@@ -23,6 +23,7 @@ provenance log at the end lists every source.
 |---|---|
 | `layer_id`, `print_z`, `height` | Identify the layer. They are copied into the routes and diagnostics. |
 | `slices` (`ExPolygons`, scaled) | The region's solid area on this layer: outer contours with holes. Separate islands are planned on their own, and routes never join islands. |
+| `no_fibre_beside` (`ExPolygons`, scaled, optional) | Areas without fibre that share the plastic walls of `slices`. No wall runs between them and `slices` (§4.1). |
 | `infill_candidates` (`Polylines`, optional) | Open paths supplied by the caller, used instead of generated ribs. These cover the *plastic traces* and *explicit* values of `fiber_infill_source_policy`. They are clipped and linked like ribs. |
 | `fibre_layer_ordinal` | Index of this layer among fibre layers. It picks the rib angle and staggers the seams. |
 
@@ -239,6 +240,11 @@ E_k = inset(island, d0 + k·w)        (round joins)
 d0  = (fiber_perimeter_inset > 0 ? fiber_perimeter_inset : plastic_loops_outside·w_m) + w/2
 ```
 
+Beside a no-fibre area of the same walls (`no_fibre_beside`) there is no plastic wall to stay
+clear of, only an edge the bead may not cross. `inset(island, d)` is then measured from the
+outside of the shared walls, and from the no-fibre area it is `max(d − d0, 0) + w/2`. This holds for
+every `inset(island, …)` in this section and in §4.2.
+
 The outer contours of `E_k`, after convex-corner opening (§3.3), are *outer-wall* loops,
 used while *k* < outer loops. Its holes are *hole-wall* loops, used while *k* < hole loops.
 Up to two further levels are kept in reserve for cut-window extension (§5).
@@ -431,7 +437,9 @@ How Tinman calls it (the swap, which removed the old planner):
   the plastic fills (internal, solid, top, bottom and bridge infill) away under
   `fibre_footprint`. Layers are planned in parallel.
 - A region with "No fiber" (`fiber_exclude`) on is not planned. The regions around it end at its
-  edge, so their walls keep their usual inset from the area. The setting is per part or modifier.
+  edge. Where both have the same wall settings, Tinman prints their plastic walls as one, so the
+  area is passed as `no_fibre_beside` and fibre runs right up to it. Otherwise each has walls of
+  its own, and the fibre keeps its usual inset. The setting is per part or modifier.
 - The fills are cut in every region of the layer, under the fibre of all of them: regions with
   the same fill settings are filled together, and the first of them holds those fills.
 - `infill_candidates` stays empty, so infill always uses the planner's own ribs, whatever
