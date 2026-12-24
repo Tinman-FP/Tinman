@@ -36,7 +36,7 @@ def find_repo_root(start: Path) -> Path:
 ROOT = find_repo_root(Path(__file__).resolve())
 HELPER_DIR = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "resources" / "profiles"
-PACK_VERSION = "02.04.00.18"
+PACK_VERSION = "02.04.00.19"
 MACHINE_MODEL = "FibreSeek Seeker 3"
 
 
@@ -1233,6 +1233,8 @@ def process_common() -> dict:
         "initial_layer_print_height": "0.2",
         "infill_wall_overlap": "20%",
         "ironing_type": "no ironing",
+        # Travel around windows and holes: a move over open air leaves strings.
+        "reduce_crossing_wall": "1",
         "reduce_infill_retraction": "1",
         "filename_format": "{input_filename_base}_{nozzle_diameter[0]}n_{layer_height}mm_{filament_type[initial_tool]}_{printer_model}_{print_time}.gcode",
         "detect_overhang_wall": "1",

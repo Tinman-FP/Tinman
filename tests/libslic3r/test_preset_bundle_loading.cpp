@@ -9916,3 +9916,21 @@ TEST_CASE("The cloud diff force-emits a disabled override only where the cloud w
     // An ironing override defaults to nil: an absent key stays nil, so it is not sent.
     CHECK(key_values.count("filament_ironing_flow") == 0);
 }
+
+TEST_CASE("Every shipped FibreSeek process avoids crossing walls", "[Preset][Bundle][FibreSeek]")
+{
+    PresetBundle bundle;
+    bundle.load_vendor_configs_from_json(PROFILES_DIR, "FibreSeek", PresetBundle::LoadSystem,
+                                         ForwardCompatibilitySubstitutionRule::EnableSilent, nullptr, false);
+    CHECK(bundle.error_count() == 0);
+
+    size_t processes = 0;
+    for (const Preset &process : bundle.prints) {
+        if (process.is_default)
+            continue;
+        ++processes;
+        CAPTURE(process.name);
+        CHECK(process.config.opt_bool("reduce_crossing_wall"));
+    }
+    CHECK(processes == 12);
+}
