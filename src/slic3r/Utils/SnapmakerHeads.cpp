@@ -140,13 +140,17 @@ std::vector<int> default_snapmaker_heads(const SnapmakerHeadState& state, const 
 
 std::string build_snapmaker_extruder_map_script(const std::vector<std::pair<int, int>>& tool_heads)
 {
-    std::string script;
+    std::string   script;
+    std::set<int> heads;
     for (const auto& [tool, head] : tool_heads) {
-        if (!script.empty())
-            script += '\n';
-        script += "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=" + std::to_string(tool) + " MAP_EXTRUDER=" + std::to_string(head);
+        script += "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=" + std::to_string(tool) + " MAP_EXTRUDER=" + std::to_string(head) + "\n";
+        heads.insert(head);
     }
-    return script;
+    // Heads, not tools. Firmware without this command only reports it as unknown.
+    std::string used;
+    for (const int head : heads)
+        used += (used.empty() ? "SET_PRINT_USED_EXTRUDERS EXTRUDERS=" : ",") + std::to_string(head);
+    return script + used;
 }
 
 std::vector<std::pair<int, int>> parse_snapmaker_extruder_map_script(const std::string& script)

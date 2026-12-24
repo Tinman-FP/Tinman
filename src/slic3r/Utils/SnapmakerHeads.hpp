@@ -9,7 +9,9 @@
 // A U1 job names tools T0 to T3, one per project filament. The printer runs each tool on the head its extruder map
 // (print_task_config's extruder_map_table) gives, identity unless set, and resets the map when a print ends.
 // Upload and Print therefore picks a head for each tool and sets the map with SET_PRINT_EXTRUDER_MAP just before it
-// starts the print, as Snapmaker's own slicer does (filament sync plan, 2026-12-17). What a head holds comes from
+// starts the print, as Snapmaker's own slicer does (filament sync plan, 2026-12-17). It also marks the job's heads with
+// SET_PRINT_USED_EXTRUDERS: the start G-code checks, heats, loads and purges only marked heads, and a plain print start
+// marks none. What a head holds comes from
 // print_task_config only: the saved u1_tN_filament variables echo the slicer, not what is loaded. That is what was set
 // for the head, though, and a piece of filament left in the toolhead keeps the head listed as loaded, so the feeders
 // (filament_feed) say whether any is there and whether it loaded.
@@ -17,7 +19,8 @@
 namespace Slic3r {
 
 // The extended-info key holding the map Upload and Print sets before it starts the print: one
-// "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<tool> MAP_EXTRUDER=<head>" line per tool.
+// "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<tool> MAP_EXTRUDER=<head>" line per tool, then one
+// "SET_PRINT_USED_EXTRUDERS EXTRUDERS=<head>,<head>" line.
 inline constexpr char SNAPMAKER_EXTRUDER_MAP_KEY[] = "snapmaker_extruder_map";
 
 // One print head as print_task_config and its feeder report it.
@@ -54,7 +57,7 @@ struct SnapmakerToolFilament
 // a head no earlier tool took before one that did. -1 when none: never a head of another material.
 std::vector<int> default_snapmaker_heads(const SnapmakerHeadState& state, const std::vector<SnapmakerToolFilament>& tools);
 
-// The script that maps each tool to its head, and the tool-head pairs read back out of one.
+// The script that maps each tool to its head and marks those heads used, and the tool-head pairs read back out of one.
 std::string                      build_snapmaker_extruder_map_script(const std::vector<std::pair<int, int>>& tool_heads);
 std::vector<std::pair<int, int>> parse_snapmaker_extruder_map_script(const std::string& script);
 // Whether `extruder_map` runs every tool on its head.

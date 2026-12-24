@@ -3101,10 +3101,9 @@ std::map<std::string, std::string> SnapmakerPrintHostSendDialog::extendedInfo() 
     if (!m_mapping_shown)
         return {};
     const std::vector<std::pair<int, int>> pairs = tool_heads();
-    // Nothing to set when a head is missing (Upload and Print is off), or when the printer already runs each tool on
-    // its head, which keeps a job sliced for the loaded heads exactly as it printed before the map was set.
-    if (std::any_of(pairs.begin(), pairs.end(), [](const std::pair<int, int>& p) { return p.second < 0; }) ||
-        snapmaker_extruder_map_matches(m_heads.extruder_map, pairs))
+    // Nothing to set when a head is missing (Upload and Print is off). A job whose tools already run on their heads still
+    // needs the script, which marks the heads it uses.
+    if (std::any_of(pairs.begin(), pairs.end(), [](const std::pair<int, int>& p) { return p.second < 0; }))
         return {};
     return {{SNAPMAKER_EXTRUDER_MAP_KEY, build_snapmaker_extruder_map_script(pairs)}};
 }
