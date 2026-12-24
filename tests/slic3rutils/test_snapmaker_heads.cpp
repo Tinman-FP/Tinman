@@ -59,6 +59,52 @@ TEST_CASE("A U1 reports each head's filament and its extruder map", "[Snapmaker]
     }
 }
 
+// A U1 ran a print without its black parts: head 4 was still set to black PCTG, so filament_exist listed it as loaded,
+// while its feeder waited for filament (KC-135 plate, 2026-12-23). The replies are that printer's.
+TEST_CASE("A U1 head whose feeder is empty is still offered, with a warning", "[Snapmaker][U1]")
+{
+    const std::string head_config = R"("print_task_config":{
+        "filament_exist":[true,true,true,true],
+        "filament_type":["PCTG","PCTG","PCTG","PCTG"],
+        "filament_color_rgba":["8C9099FF","FFFFFFFF","F8F81CFF","000000FF"],
+        "extruder_map_table":[0,1,2,3]})";
+    const std::string fed = R"({"module_exist":true,"filament_detected":true,"channel_state":"load_finish","channel_error":"ok"})";
+    auto reply = [&](const std::string& head_4) {
+        return R"({"result":{"eventtime":1.0,"status":{)" + head_config + R"(,"filament_feed left":{"extruder0":)" + fed +
+               R"(,"extruder1":)" + fed + R"(},"filament_feed right":{"extruder2":)" + fed + R"(,"extruder3":)" + head_4 + "}}}}";
+    };
+
+    SECTION("the feeder detects no filament")
+    {
+        const SnapmakerHeadState state = read(
+            reply(R"({"module_exist":true,"filament_detected":false,"channel_state":"wait_insert","channel_error":"ok"})"));
+        REQUIRE(state.heads.size() == 4);
+        CHECK_FALSE(state.heads[0].feeder_empty);
+        CHECK_FALSE(state.heads[1].feeder_empty);
+        CHECK_FALSE(state.heads[2].feeder_empty);
+        CHECK(state.heads[3].feeder_empty);
+        CHECK(state.heads[3].loaded);
+        // The filament keeps its own head: another head of its material would print the wrong colour.
+        CHECK(default_snapmaker_heads(state, {{3, "PCTG", "#000000"}}) == std::vector<int>{3});
+    }
+    SECTION("no warning when every feeder is loaded, or the head has no feeder")
+    {
+        CHECK_FALSE(read(reply(fed)).heads[3].feeder_empty);
+        CHECK_FALSE(read(reply(R"({"module_exist":false,"filament_detected":false})")).heads[3].feeder_empty);
+    }
+    SECTION("no warning when the printer doesn't report its feeders")
+    {
+        for (const SnapmakerHead& head : read(R"({"result":{"status":{)" + head_config + R"(,"filament_feed left":{}}}})").heads)
+            CHECK_FALSE(head.feeder_empty);
+        for (const SnapmakerHead& head : read(heads_reply).heads)
+            CHECK_FALSE(head.feeder_empty);
+    }
+    SECTION("the query asks for the feeders")
+    {
+        CHECK(snapmaker_heads_query_path() == "printer/objects/query?print_task_config&filament_feed%20left&filament_feed%20right");
+    }
+}
+
 // Filament sync plan (2026-12-17): the slicer chooses the U1's heads. A tool takes a loaded head of its material,
 // its own first, else the closest colour, then one of its family, and never a head of another material.
 TEST_CASE("Each tool defaults to a loaded head of its material", "[Snapmaker][U1]")

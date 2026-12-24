@@ -1213,7 +1213,7 @@ TEST_CASE("A U1 upload sets its extruder map and reads it back before starting t
     CHECK(upload.ok);
     CHECK(upload.errors.empty());
     CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
-                                                        "/printer/objects/query?print_task_config", "/printer/print/start"});
+                                                        "/" + snapmaker_heads_query_path(), "/printer/print/start"});
     CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
     CHECK(nlohmann::json::parse(moonraker.body("/printer/gcode/script")).value("script", "") == map_script);
 }
@@ -1228,7 +1228,7 @@ TEST_CASE("A U1 upload whose extruder map doesn't read back is not started", "[P
     REQUIRE(upload.errors.size() == 1);
     CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("didn't report the extruder map"));
     CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
-                                                        "/printer/objects/query?print_task_config"});
+                                                        "/" + snapmaker_heads_query_path()});
 }
 
 TEST_CASE("A U1 upload whose extruder map is refused is not started", "[PrintHost][Upload][Snapmaker]")

@@ -2998,6 +2998,7 @@ void SnapmakerPrintHostSendDialog::update_state()
 {
     bool     can_print = true;
     wxString notice;
+    auto     add_line = [&notice](const wxString& text) { notice += (notice.empty() ? wxString() : wxString("\n")) + text; };
     if (m_head_choices.empty()) {
         can_print = false;
         // TRN Snapmaker U1 send dialog
@@ -3008,10 +3009,9 @@ void SnapmakerPrintHostSendDialog::update_state()
         const int          filament = pairs[row].first + 1;
         const int          head     = pairs[row].second;
         const std::string& type     = m_row_types[row];
-        const wxString     line     = notice.empty() ? wxString() : wxString("\n");
         if (head < 0) {
             can_print = false;
-            notice += line + (type.empty() ?
+            add_line(type.empty() ?
                 // TRN Snapmaker U1 send dialog: a filament's number
                 wxString::Format(_L("Pick a print head for filament %d."), filament) :
                 // TRN Snapmaker U1 send dialog: a filament's number and its material, such as PETG
@@ -3022,16 +3022,19 @@ void SnapmakerPrintHostSendDialog::update_state()
         const std::string& held = m_heads.heads[head].type;
         if (!type.empty() && !held.empty() && MaterialType::family(held) != MaterialType::family(type))
             // TRN Snapmaker U1 send dialog: a print head, the material in it, and the filament's material
-            notice += line + wxString::Format(_L("Head %d holds %s, not %s."), head + 1, wxString::FromUTF8(held),
-                                              wxString::FromUTF8(type));
+            add_line(wxString::Format(_L("Head %d holds %s, not %s."), head + 1, wxString::FromUTF8(held), wxString::FromUTF8(type)));
         for (size_t other = 0; other < row; ++other)
             if (pairs[other].second == head) {
                 // TRN Snapmaker U1 send dialog: two filaments' numbers and the print head both print from
-                notice += line + wxString::Format(_L("Filaments %d and %d both print from head %d."), pairs[other].first + 1,
-                                                  filament, head + 1);
+                add_line(wxString::Format(_L("Filaments %d and %d both print from head %d."), pairs[other].first + 1, filament, head + 1));
                 break;
             }
     }
+    for (const SnapmakerHead& head : m_heads.heads)
+        if (head.feeder_empty && std::any_of(pairs.begin(), pairs.end(), [&head](const auto& pair) { return pair.second == head.index; }))
+            // TRN Snapmaker U1 send dialog: a print head the printer lists as loaded, though its feeder detects no filament
+            add_line(wxString::Format(_L("Head %d's feeder has no filament. Load it before you print, unless its spool doesn't go "
+                                         "through the feeder."), head.index + 1));
     if (Button* btn_print = get_button(wxID_YES))
         btn_print->Enable(can_print);
     set_notice(notice);
