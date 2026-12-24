@@ -24,6 +24,7 @@
 	"initial_layer_print_height": "0.2",
 	"infill_wall_overlap": "20%",
 	"ironing_type": "no ironing",
+	"reduce_crossing_wall": "1",
 	"reduce_infill_retraction": "1",
 	"filename_format": "{input_filename_base}_{nozzle_diameter[0]}n_{layer_height}mm_{filament_type[initial_tool]}_{printer_model}_{print_time}.gcode",
 	"detect_overhang_wall": "1",
