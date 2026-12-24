@@ -84,6 +84,7 @@ struct PlannerSettings
     // Derived values.
     double min_route_length_mm(bool wall) const;  // L_min / L_min_wall
     double wall_offset_mm() const;                // d0: slice edge to the first fibre centreline
+    double narrow_wall_offset_mm() const;         // d0 less 5% of w, so a bar of exactly one bead's room still fits one
     double rib_clearance_mm() const;              // c: wall fibre to rib fibre, centre to centre
     double transition_length_mm() const;          // T: spiral step length
     double spacing_mm() const;                    // s: rib spacing
@@ -110,8 +111,8 @@ struct LayerSchedule
 };
 LayerSchedule schedule_from_config(const DynamicPrintConfig &config, double layer_height_mm);
 
-enum class RouteKind { OuterWall, HoleWall, Infill };
-enum class PieceKind { Loop, Transition, Rib, Connector };
+enum class RouteKind { OuterWall, HoleWall, NarrowWall, Infill };
+enum class PieceKind { Loop, Transition, Line, Rib, Connector };
 enum class Phase { Start, Normal, SlowTurn, PostCutTail };
 enum class SkipReason { RegionTooNarrow, BelowHardwareMinLength, BelowCutWindow, RouteCap, Degenerate };
 

@@ -2,6 +2,7 @@
 // The design they check is in docs/fibreseek-route-planner-spec.md.
 
 #include <catch2/catch_all.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Config.hpp"
@@ -9,6 +10,7 @@
 #include "libslic3r/Fibreseek/RouteGeometry.hpp"
 #include "libslic3r/Fibreseek/RoutePlanner.hpp"
 #include "libslic3r/Fibreseek/WriterAdapter.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "libslic3r/PrintConfig.hpp"
 
 #include <cmath>
@@ -373,6 +375,83 @@ TEST_CASE("A hole near the edge keeps its own loop and the edge loop keeps huggi
     const double rounded_rect = 2. * (117.4 + 77.4) - (8. - 2. * M_PI) * 8.;
     CHECK(outer->length_mm == Approx(rounded_rect - 0.4).epsilon(0.01));
     CHECK(min_route_separation(p) >= 0.9 * s.fibre_width_mm);
+}
+
+TEST_CASE("A bar with room for one bead gets one line along its middle", "[Fibreseek][Planner]")
+{
+    // Two plastic loops of 0.45 mm on each side and one 0.8 mm bead need 2.6 mm.
+    const PlannerSettings s     = walls_only();
+    const double          width = GENERATE(2.6, 3.0, 3.3);
+    const LayerPlan       p     = plan(s, { plate(100., width) });
+    REQUIRE(p.routes.size() == 1);
+    const Route &r = p.routes.front();
+    CHECK(r.kind == RouteKind::NarrowWall);
+    CHECK_FALSE(r.closed);
+    CHECK(r.void_crossings == 0);
+    CHECK(r.length_mm == Approx(100. - 2. * s.wall_offset_mm()).margin(1.));
+    for (const Vec2d &x : r.path())
+        CHECK(std::abs(x.y()) < 0.05);
+    CHECK(writer_shape(r) == WriterRouteShape::LineOrTail);
+    CHECK(to_writer_routes(p, 0, s.hardware_min_length_mm).routes.front().is_release_safe());
+
+    CHECK(plan(s, { plate(100., 2.4) }).routes.empty());
+    CHECK(plan(s, { plate(60., 3.) }).routes.empty()); // too short to cut
+}
+
+TEST_CASE("A frame of narrow bars gets one loop through all of them", "[Fibreseek][Planner]")
+{
+    const PlannerSettings s     = walls_only();
+    ExPolygon             frame = plate(100., 60.);
+    frame.holes                 = { plate(94., 54.).contour };
+    frame.holes.front().make_clockwise();
+    const LayerPlan p = plan(s, { frame });
+    REQUIRE(p.routes.size() == 1);
+    const Route &r = p.routes.front();
+    CHECK(r.kind == RouteKind::OuterWall);
+    CHECK(r.closed);
+    CHECK(r.void_crossings == 0);
+    CHECK(r.length_mm == Approx(2. * (97.4 + 57.4)).margin(5.)); // the corners are rounded
+    CHECK(min_self_separation(r, s.fibre_width_mm) >= 0.9 * s.fibre_width_mm);
+    // The bead keeps its distance from the plastic walls along both edges of the bars.
+    Polyline laid;
+    for (const Vec2d &x : r.path())
+        laid.points.push_back(pt(x.x(), x.y()));
+    CHECK(diff_pl(Polylines{ laid }, offset_ex(frame, -float(scale_(s.wall_offset_mm() - 0.1)), jtRound, scale_(0.01))).empty());
+}
+
+TEST_CASE("A narrow tab on a plate gets its own line beside the plate's loop", "[Fibreseek][Planner]")
+{
+    const PlannerSettings s = walls_only();
+    ExPolygon             e;
+    e.contour.points = { pt(-50., -30.), pt(50., -30.), pt(50., 0.), pt(140., 0.), pt(140., 3.), pt(50., 3.), pt(50., 30.), pt(-50., 30.) };
+    const LayerPlan p = plan(s, { e });
+    REQUIRE(p.routes.size() == 2);
+    CHECK(p.routes[0].kind == RouteKind::OuterWall);
+    CHECK(p.routes[1].kind == RouteKind::NarrowWall);
+    CHECK(p.routes[1].length_mm > 85.);
+    CHECK(min_route_separation(p) >= 0.9 * s.fibre_width_mm);
+}
+
+TEST_CASE("A tapering tip without holes keeps the wide bend of its loop", "[Fibreseek][Planner]")
+{
+    const PlannerSettings s = walls_only();
+    ExPolygon             e;
+    e.contour.points = { pt(-60., -10.), pt(0., -10.), pt(90., -1.), pt(90., 1.), pt(0., 10.), pt(-60., 10.) };
+    const LayerPlan p = plan(s, { e });
+    REQUIRE(p.routes.size() == 1);
+    CHECK(p.routes.front().kind == RouteKind::OuterWall);
+    CHECK(p.routes.front().min_radius_mm > 1.5);
+}
+
+TEST_CASE("A narrow strip beside a hole keeps the loop that follows the hole", "[Fibreseek][Planner]")
+{
+    // The hole is 3 mm from the edge. The loop around both it and the plate is longer than an
+    // edge loop alone, so the loops stay as they were.
+    const PlannerSettings s = walls_only();
+    const LayerPlan       p = plan(s, { plate(120., 80., { { { 0., 27., 20. } } }) });
+    REQUIRE(p.routes.size() == 1);
+    CHECK(p.routes.front().kind == RouteKind::OuterWall);
+    CHECK(p.routes.front().length_mm > 2. * (117.4 + 77.4));
 }
 
 TEST_CASE("Infill ribs are linked into cut-safe routes that keep clear of everything", "[Fibreseek][Planner]")
