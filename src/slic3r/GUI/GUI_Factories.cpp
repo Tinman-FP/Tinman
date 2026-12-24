@@ -150,6 +150,7 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"fiber_reinforcement_mode", "", 1},
        {"fiber_generate_perimeters", "", 1},
        {"fiber_generate_infill", "", 1},
+       {"fiber_exclude", "", 1},
        {"fiber_start_layer", "", 1},
        {"fiber_min_radius", "", 1},
        {"fiber_infill_pattern", "", 1},

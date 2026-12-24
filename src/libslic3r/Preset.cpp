@@ -1419,6 +1419,7 @@ static std::vector<std::string> s_Preset_print_options{
     "fiber_reinforcement_mode",
     "fiber_generate_perimeters",
     "fiber_generate_infill",
+    "fiber_exclude",
     "fiber_start_layer",
     "fiber_print_order_code",
     "fiber_min_radius",

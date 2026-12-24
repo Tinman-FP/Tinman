@@ -20,6 +20,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/filesystem/operations.hpp>
@@ -39,6 +40,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/libslic3r.h"
 #include "test_helpers.hpp"
@@ -135,6 +137,16 @@ DynamicPrintConfig seeker3_config()
         { "retraction_speed", "10,10" },
     });
     return config;
+}
+
+// Adds a modifier with the "No fiber" setting over the first `length` mm of the object's X.
+ModelVolume *add_no_fiber_modifier(Model &model, float length, bool exclude)
+{
+    TriangleMesh box(its_make_cube(length + 10., 60., 10.));
+    box.translate(-10.f, -10.f, -3.f);
+    ModelVolume *modifier = model.objects.front()->add_volume(std::move(box), ModelVolumeType::PARAMETER_MODIFIER, false);
+    modifier->config.set_key_value("fiber_exclude", new ConfigOptionBool(exclude));
+    return modifier;
 }
 
 // A number following `axis` in a G-code move, if the move has that axis.
@@ -743,6 +755,102 @@ TEST_CASE("A plastic-only process on a fibre printer runs no fibre planner", "[F
     CHECK(count(Test::gcode(print), "; STAND_IN_PLANNED") == (planned ? 1 : 0));
 }
 #endif
+
+TEST_CASE("A No fiber modifier keeps fibre out of its area and changes no plastic wall", "[Fibreseek][FibreseekSlicing]")
+{
+    // 80 of the bar's 200 mm: both the area and the rest are large enough for routes.
+    const DynamicPrintConfig config = composite_only_config();
+    const auto slice = [&config](Print &print, Model &model, bool exclude) {
+        Test::init_print({ TriangleMesh(its_make_cube(200., 40., 4.)) }, print, model, config);
+        add_no_fiber_modifier(model, 80.f, exclude);
+        print.apply(model, config);
+        print.process();
+    };
+    Print print, without;
+    Model model, model_without;
+    slice(print, model, true);
+    slice(without, model_without, false);
+
+    const auto walls_mm = [](const Layer &layer) {
+        double length = 0.;
+        for (const LayerRegion *layerm : layer.regions())
+            length += total_length(layerm->perimeters.as_polylines());
+        return length * SCALING_FACTOR;
+    };
+    size_t fibre_layers = 0;
+    bool   filled_area  = false;
+    const PrintObject &object = *print.objects().front();
+    REQUIRE(object.layers().size() == without.objects().front()->layers().size());
+    for (size_t i = 0; i < object.layers().size(); ++i) {
+        const Layer &layer = *object.layers()[i];
+        CHECK(std::abs(walls_mm(layer) - walls_mm(*without.objects().front()->layers()[i])) < 0.01);
+        ExPolygons excluded, footprint;
+        for (const LayerRegion *layerm : layer.regions()) {
+            if (layerm->region().config().fiber_exclude) {
+                CHECK(!layerm->has_fibreseek_routes());
+                append(excluded, to_expolygons(layerm->slices.surfaces));
+            }
+            Polylines beads;
+            for (const Fibreseek::WriterRoute &route : layerm->fibreseek_routes.routes)
+                for (const Fibreseek::WriterRouteSegment &segment : route.planned_segments)
+                    beads.push_back(segment.polyline);
+            append(footprint, union_ex(offset(beads, float(scale_(0.35)))));
+        }
+        if (footprint.empty())
+            continue;
+        ++fibre_layers;
+        REQUIRE(!excluded.empty());
+        CHECK(area(intersection_ex(footprint, excluded)) < scale_(0.1) * scale_(0.1));
+        // No plastic fill lies under the fibre, whichever region holds it, and the area is filled.
+        Polylines fills;
+        for (const LayerRegion *layerm : layer.regions())
+            collect_fill_polylines(layerm->fills, fills);
+        CHECK(total_length(intersection_pl(fills, offset_ex(footprint, -float(scale_(0.1))))) * SCALING_FACTOR < 1.);
+        filled_area = filled_area || total_length(intersection_pl(fills, excluded)) * SCALING_FACTOR > 100.;
+    }
+    CHECK(fibre_layers > 0);
+    CHECK(filled_area);
+
+    // Turning it off plans the fibre again.
+    model.objects.front()->volumes.back()->config.set_key_value("fiber_exclude", new ConfigOptionBool(false));
+    print.apply(model, config);
+    CHECK(!print.objects().front()->is_step_done(posInfill));
+}
+
+TEST_CASE("Overlay G-code names the no-fibre areas for the planner, in printed coordinates", "[Fibreseek][FibreseekSlicing]")
+{
+    const bool overlay = GENERATE(true, false);
+    ScopedEnvVar planner("ORCASLICER_CODEX_NATIVE_FIBER_PLANNER", "0"); // keep the G-code as the slicer wrote it
+    DynamicPrintConfig config = composite_only_config();
+    if (overlay)
+        config.set_deserialize_strict("fiber_manufacturing_mode", "plastic_plus_fiber_overlay");
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    add_no_fiber_modifier(model, 10.f, true);
+    print.apply(model, config);
+    const std::string gcode = Test::gcode(print);
+    CHECK(count(gcode, "; NO_FIBER_AREA ") == (overlay ? print.objects().front()->layers().size() : 0));
+    if (!overlay)
+        return;
+
+    // The area is the 10 mm end of the plate that the modifier covers, where the walls are printed.
+    const auto bounds = [&gcode](const std::string &line_start, const std::regex &point) {
+        BoundingBoxf box;
+        std::istringstream stream(gcode);
+        for (std::string line; std::getline(stream, line);)
+            if (line.rfind(line_start, 0) == 0)
+                for (std::sregex_iterator it(line.begin(), line.end(), point); it != std::sregex_iterator(); ++it)
+                    box.merge(Vec2d(std::stod((*it)[1].str()), std::stod((*it)[2].str())));
+        return box;
+    };
+    const BoundingBoxf area  = bounds("; NO_FIBER_AREA ", std::regex(R"((-?[\d.]+),(-?[\d.]+))"));
+    const BoundingBoxf plate = bounds("G1 X", std::regex(R"(^G1 X(-?[\d.]+) Y(-?[\d.]+) E)"));
+    CHECK(std::abs(area.size().x() - 10.) < 0.1);
+    CHECK(std::abs(area.size().y() - 40.) < 0.1);
+    CHECK(std::abs(area.min.x() - plate.min.x()) < 0.5);
+    CHECK(std::abs(area.min.y() - plate.min.y()) < 0.5);
+}
 
 TEST_CASE("Each fibre route runs at the start speed for exactly Fiber slow length", "[Fibreseek][FibreseekSlicing]")
 {

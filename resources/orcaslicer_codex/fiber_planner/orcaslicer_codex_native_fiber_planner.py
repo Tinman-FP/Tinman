@@ -89,6 +89,9 @@ ROUTE_PRIORITY = {
     "infill_chord": 20,
 }
 INFILL_SOURCE_POLICIES = {"explicit", "generated-ribs", "plastic-traces"}
+# An area of the layer that gets no fiber (the slicer's "No fiber" setting): "x,y x,y ..." for its
+# contour and then each hole, separated by "|".
+NO_FIBER_AREA_PREFIX = "; NO_FIBER_AREA "
 
 
 @dataclass
@@ -109,6 +112,7 @@ class LayerGeometry:
     z: float = 0.0
     height: float = 0.0
     extrusion_paths: list[ExtrusionPath] = field(default_factory=list)
+    no_fiber_areas: list[Polygon] = field(default_factory=list)
 
 
 @dataclass
@@ -376,6 +380,15 @@ def fmt_axis(letter: str, value: float, places: int = 3) -> str:
     return f"{letter}{fmt_float(value, places)}"
 
 
+def parse_no_fiber_area(line: str) -> Polygon:
+    rings = [
+        [tuple(float(value) for value in point.split(",")) for point in ring.split()]
+        for ring in line[len(NO_FIBER_AREA_PREFIX) :].split("|")
+    ]
+    area = Polygon(rings[0], rings[1:])
+    return area if area.is_valid else area.buffer(0)
+
+
 def parse_gcode(path: Path) -> ParsedGCode:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     layers: list[LayerGeometry] = []
@@ -440,6 +453,12 @@ def parse_gcode(path: Path) -> ParsedGCode:
                     layer.height = float(line.split(":", 1)[1].strip())
             except ValueError:
                 pass
+            continue
+
+        if line.startswith(NO_FIBER_AREA_PREFIX):
+            layer = current_layer()
+            if layer is not None:
+                layer.no_fiber_areas.append(parse_no_fiber_area(line))
             continue
 
         if line.startswith(";TYPE:"):
@@ -3174,6 +3193,39 @@ def routes_on_part(
     return kept
 
 
+def routes_outside_no_fiber_areas(
+    layer_routes: Sequence[FiberRoute],
+    areas: Sequence[Polygon],
+    cfg: PlannerConfig,
+    skipped: dict[str, int],
+) -> list[FiberRoute]:
+    """Cut away the stretches of each route whose bead would enter an area without fiber, and keep
+    every piece that is still long enough to be cut."""
+    if not areas:
+        return list(layer_routes)
+    blocked = unary_union(list(areas)).buffer(cfg.fiber_width / 2.0)
+    minimum_length = standalone_cuttable_min_route_length(cfg)
+    kept: list[FiberRoute] = []
+    for route in layer_routes:
+        line = LineString(route.points)
+        if not blocked.intersects(line):
+            kept.append(route)
+            continue
+        skipped["routes_cut_by_no_fiber_areas"] += 1
+        outside = list(geometry_segments(line.difference(blocked)))
+        for piece in geometry_segments(linemerge(outside)) if outside else []:
+            if piece.length + EPSILON < minimum_length:
+                continue
+            kept.append(
+                replace(
+                    route,
+                    points=[(float(x), float(y)) for x, y in piece.coords],
+                    warnings=route.warnings + ["cut_by_no_fiber_area"],
+                )
+            )
+    return kept
+
+
 def traced_path_routes(
     layer: LayerGeometry,
     roles: set[str],
@@ -3331,6 +3383,7 @@ def plan_routes(parsed: ParsedGCode, cfg: PlannerConfig) -> tuple[list[FiberRout
         "internal_void_stitch_skipped": 0,
         "routes_trimmed_to_part": 0,
         "routes_dropped_off_part": 0,
+        "routes_cut_by_no_fiber_areas": 0,
         "infill_requested_without_explicit_source_layers": 0,
         "infill_explicit_fallback_to_plastic_trace_layers": 0,
         "infill_explicit_fallback_to_generated_ribs_layers": 0,
@@ -3449,6 +3502,7 @@ def plan_routes(parsed: ParsedGCode, cfg: PlannerConfig) -> tuple[list[FiberRout
                     )
                 )
         layer_routes = routes_on_part(layer_routes, part_regions, route_cfg, skipped)
+        layer_routes = routes_outside_no_fiber_areas(layer_routes, layer.no_fiber_areas, route_cfg, skipped)
         layer_routes.sort(key=lambda route: (ROUTE_PRIORITY.get(route.kind, 99), -route.length))
         return apply_fiber_seam_placement(layer_routes, route_cfg)
 
@@ -4089,6 +4143,8 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
         if line_index == end_insert_index:
             flush_layer(current_layer)
             maybe_insert_footer()
+        if raw_line.startswith(NO_FIBER_AREA_PREFIX):
+            continue
         if raw_line.startswith(";LAYER_CHANGE"):
             flush_layer(current_layer)
             current_layer = (current_layer + 1) if current_layer is not None else 0

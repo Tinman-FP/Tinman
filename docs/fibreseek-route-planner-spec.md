@@ -405,6 +405,10 @@ How Tinman calls it (the swap, which removed the old planner):
   region's slices, stores `to_writer_routes()` in `LayerRegion::fibreseek_routes`, and cuts
   the plastic fills (internal, solid, top, bottom and bridge infill) away under
   `fibre_footprint`. Layers are planned in parallel.
+- A region with "No fiber" (`fiber_exclude`) on is not planned. The regions around it end at its
+  edge, so their walls keep their usual inset from the area. The setting is per part or modifier.
+- The fills are cut in every region of the layer, under the fibre of all of them: regions with
+  the same fill settings are filled together, and the first of them holds those fills.
 - `infill_candidates` stays empty, so infill always uses the planner's own ribs, whatever
   `fiber_infill_source_policy` says. Plastic traces would first need thinning to one fibre
   width apart.

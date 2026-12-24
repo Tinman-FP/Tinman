@@ -995,9 +995,10 @@ void PrintObject::plan_fibreseek_routes()
             if (!schedule.is_fibre_layer(layer_idx, m_layers.size()))
                 continue;
             Layer *layer = m_layers[layer_idx];
+            ExPolygons footprint;
             for (size_t region_id = 0; region_id < layer->region_count(); ++region_id) {
                 LayerRegion *layerm = layer->get_region(int(region_id));
-                if (layerm->slices.surfaces.empty())
+                if (layerm->slices.surfaces.empty() || layerm->region().config().fiber_exclude)
                     continue;
                 // The matrix width is the width of the plastic walls around the fibre.
                 const Fibreseek::PlannerSettings settings = Fibreseek::settings_from_config(config, layerm->flow(frPerimeter).width());
@@ -1017,8 +1018,12 @@ void PrintObject::plan_fibreseek_routes()
                     continue;
                 layerm->fibreseek_routes = Fibreseek::to_writer_routes(plan, region_id, settings.hardware_min_length_mm);
                 // Only under the routes the writer will lay: a skipped route keeps its plastic.
-                tinman_trim_fills_under_fibre(*layerm, Fibreseek::laid_fibre_footprint(layerm->fibreseek_routes, settings.fibre_width_mm));
+                append(footprint, Fibreseek::laid_fibre_footprint(layerm->fibreseek_routes, settings.fibre_width_mm));
             }
+            // Regions with the same fill settings are filled together, and the first of them holds the
+            // fills (Layer::make_fills), so the fibre of one region can lie over the fills of another.
+            for (LayerRegion *layerm : layer->regions())
+                tinman_trim_fills_under_fibre(*layerm, footprint);
         }
     });
     m_print->throw_if_canceled();
@@ -1999,6 +2004,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "precise_outer_wall") {
             steps.emplace_back(posPerimeters);
             steps.emplace_back(posSupportMaterial);
+        } else if (opt_key == "fiber_exclude") {
+            // The fibre is planned with the infill (plan_fibreseek_routes()), or from the G-code.
+            steps.emplace_back(posInfill);
         } else if (opt_key == "bridge_flow" || opt_key == "internal_bridge_flow") {
             steps.emplace_back(posPerimeters);
             steps.emplace_back(posInfill);
