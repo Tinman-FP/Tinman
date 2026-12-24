@@ -24,8 +24,9 @@ import tempfile
 from typing import Iterable, Sequence
 
 try:
-    from shapely.geometry import GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon
-    from shapely.ops import linemerge, unary_union
+    from shapely.geometry import GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, box
+    from shapely.ops import linemerge, nearest_points, substring, unary_union
+    from shapely.prepared import prep
 except Exception as exc:  # pragma: no cover - exercised on machines without shapely.
     raise SystemExit(
         "The native FibreSeek planner needs shapely. Install it with "
@@ -225,7 +226,11 @@ class PlannerConfig:
     bed_temperature: float = 80.0
     chamber_temperature: float = 0.0
     toolchange_z_lift: float = 5.0  # FibreSeek's ZLiftOnToolChange: Rocket lifts this far above the layer
+    route_travel_lift: float = 1.0  # the C++ writer's lift between routes; here for travels around windows
     printable_height: float = 0.0  # the printer's printable height; 0 = unknown
+    avoid_crossing_walls: bool = False  # reduce_crossing_wall
+    max_travel_detour: float = 0.0  # max_travel_detour_distance, mm or % of the straight travel; 0 = no limit
+    max_travel_detour_is_percent: bool = False
     fiber_transition_fan_speed: int = 38
     fiber_laydown_fan_speed: int = 63
     active_tool_fan_speed: int = 255
@@ -265,6 +270,7 @@ class FiberRoute:
     points: list[tuple[float, float]]
     source_role: str
     warnings: list[str] = field(default_factory=list)
+    approach: list[tuple[float, float]] = field(default_factory=list)  # points the travel to this route goes through
 
     @property
     def length(self) -> float:
@@ -1355,6 +1361,10 @@ def planner_config(parsed: ParsedGCode, args: argparse.Namespace) -> PlannerConf
     cfg.slow_length = max(parse_first_float(comments.get("fiber_slow_length"), 0.0), 0.0)
     cfg.nozzle_contact_radius_extended = max(parse_first_float(comments.get("fiber_nozzle_contact_radius_extended"), 0.0), 0.0)
     cfg.printable_height = max(parse_first_float(comments.get("printable_height"), 0.0), 0.0)
+    cfg.avoid_crossing_walls = parse_bool(comments.get("reduce_crossing_wall"), False)
+    max_travel_detour = comments.get("max_travel_detour_distance") or ""
+    cfg.max_travel_detour = max(parse_first_float(max_travel_detour.replace("%", ""), 0.0), 0.0)
+    cfg.max_travel_detour_is_percent = "%" in max_travel_detour
     # Strand data comes from the composite profile (Tinman copies it into
     # continuous_fiber_*); "0" or a missing key means not set.
     # Per-material values come only from the composite's own slot, never from
@@ -3559,6 +3569,111 @@ def plan_routes(parsed: ParsedGCode, cfg: PlannerConfig) -> tuple[list[FiberRout
     return routes, skipped
 
 
+# A travel that has to go around a window keeps this far inside the outer-wall centre lines, less
+# where a bar is too narrow for it.
+TRAVEL_INSETS = (0.7, 0.35, 0.0)
+
+
+def travel_area(region: Polygon) -> Polygon:
+    """The part region a travel between two of its fibre routes stays in, with all its windows."""
+    for inset in TRAVEL_INSETS:
+        area = region.buffer(-inset, join_style=2).simplify(0.05)
+        if isinstance(area, Polygon) and not area.is_empty and len(area.interiors) == len(region.interiors):
+            return area
+    return region
+
+
+def blocked_by(voids: Sequence[Polygon]):
+    return prep(unary_union([void.buffer(-0.01) for void in voids]))
+
+
+def path_around(start: tuple[float, float], end: tuple[float, float], voids: Sequence[Polygon], blocked) -> list[tuple[float, float]]:
+    """From `start` to `end`, following the edge of each void in the way, the shorter way round, and
+    then cutting the corners that need not be followed: AvoidCrossingPerimeters' rule. `blocked` is
+    blocked_by(voids)."""
+    rings = [ring for void in voids for ring in (void.exterior, *void.interiors)]
+    path = [start]
+    while True:
+        line = LineString([path[-1], end])
+        nearest = None
+        for ring in rings:
+            crossing = line.intersection(ring)
+            crossings = [line.project(Point(xy)) for part in getattr(crossing, "geoms", [crossing]) for xy in part.coords]
+            # An end that lies on the ring: rounding can hide the crossing there.
+            crossings += [at for at, xy in ((0.0, path[-1]), (line.length, end)) if ring.distance(Point(xy)) < 0.01]
+            if crossings and max(crossings) - min(crossings) > EPSILON and (nearest is None or min(crossings) < nearest[0]):
+                nearest = (min(crossings), max(crossings), ring)
+        if nearest is None:
+            break
+        ring = nearest[2]
+        rings.remove(ring)
+        entry, leave = (ring.project(line.interpolate(at)) for at in nearest[:2])
+        low, high = min(entry, leave), max(entry, leave)
+        along = list(substring(ring, low, high).coords)
+        if high - low > ring.length / 2.0:
+            along = list(substring(ring, high, ring.length).coords) + list(substring(ring, 0.0, low).coords)
+            along.reverse()
+        path.extend(along if entry <= leave else reversed(along))
+    path.append(end)
+
+    for _ in range(2):  # from the start, then from the end
+        shorter = [path[0]]
+        index = 0
+        while index < len(path) - 1:
+            index = next(
+                (later for later in range(len(path) - 1, index + 1, -1) if not blocked.intersects(LineString([path[index], path[later]]))),
+                index + 1,
+            )
+            shorter.append(path[index])
+        path = shorter[::-1]
+    return normalized_route_points(path)
+
+
+def plan_travels_around_windows(routes: Sequence[FiberRoute], parsed: ParsedGCode, cfg: PlannerConfig) -> None:
+    """Avoid crossing walls for the fibre nozzle: a travel from one route to the next that would cross
+    an open window goes around it, on the part, as the C++ writer's does in composite-only mode.
+    Between separate parts it goes around their windows only. A layer's first route follows a tool
+    change: the nozzle then comes from the brush station and goes straight."""
+    layer_index = None
+    regions: list[Polygon] = []
+    around: dict[int | None, tuple] = {}  # by region, None between parts: the area to stay in, its voids, blocked_by()
+    for previous, route in zip(routes, routes[1:]):
+        start, end = previous.points[-1], route.points[0]
+        if route.layer_index != previous.layer_index or distance(start, end) <= EPSILON:
+            continue
+        if route.layer_index != layer_index:
+            layer_index = route.layer_index
+            regions = layer_part_regions(parsed.layers[layer_index]) or closed_outer_polygons(parsed.layers[layer_index])
+            around = {}
+        straight = LineString([start, end])
+        shared = next((index for index, region in enumerate(regions)
+                       if max(region.distance(Point(start)), region.distance(Point(end))) < PART_EDGE_BEYOND_OUTER_WALL), None)
+        if shared is not None and regions[shared].covers(straight):
+            continue
+        if shared not in around:
+            area = None
+            voids = [Polygon(ring) for region in regions for ring in region.interiors]
+            if shared is not None:
+                area = travel_area(regions[shared])
+                min_x, min_y, max_x, max_y = area.bounds
+                frame = box(min_x - 5.0, min_y - 5.0, max_x + 5.0, max_y + 5.0)
+                voids = [Polygon(frame.exterior.coords, [area.exterior.coords]), *(Polygon(ring) for ring in area.interiors)]
+            around[shared] = (area, voids, blocked_by(voids))
+        area, voids, blocked = around[shared]
+        if area is None:
+            if not blocked.intersects(straight):
+                continue
+            path = path_around(start, end, voids, blocked)
+        else:
+            first, last = (nearest_points(area, Point(point))[0].coords[0] for point in (start, end))
+            path = normalized_route_points([start, *path_around(first, last, voids, blocked), end])
+        if cfg.max_travel_detour > EPSILON:
+            limit = straight.length * cfg.max_travel_detour / 100.0 if cfg.max_travel_detour_is_percent else cfg.max_travel_detour
+            if polyline_length(path) - straight.length > limit:
+                continue
+        route.approach = path[1:-1]
+
+
 def point_at_distance(points: Sequence[tuple[float, float]], target_distance: float) -> tuple[float, float]:
     if not points:
         return (0.0, 0.0)
@@ -3692,6 +3807,13 @@ def emit_route(
         ";TYPE:Custom",
         f";WIDTH:{fmt_float(cfg.fiber_width, 3)}",
         ";HEIGHT:0.2",
+    ]
+    if route.approach:
+        # The way around a window follows walls and fibre just laid, so it is lifted like the C++ writer's travels.
+        lifted = min(route.z + cfg.route_travel_lift, toolchange_z(cfg, route.z))
+        lines.append(f"G0 {fmt_axis('Z', lifted)} F{fmt_float(cfg.z_feedrate, 0)}")
+        lines.extend(f"G0 {fmt_axis('X', x)} {fmt_axis('Y', y)} F{fmt_float(route_approach_feedrate(cfg), 0)}" for x, y in route.approach)
+    lines += [
         f"G0 {fmt_axis('X', start[0])} {fmt_axis('Y', start[1])} F{fmt_float(route_approach_feedrate(cfg), 0)}",
         f"G0 {fmt_axis('Z', route.z)} F{fmt_float(cfg.z_feedrate, 0)}",
     ]
@@ -4224,6 +4346,8 @@ def main() -> int:
     parsed = parse_gcode(source)
     cfg = planner_config(parsed, args)
     routes, skipped = plan_routes(parsed, cfg)
+    if cfg.avoid_crossing_walls:
+        plan_travels_around_windows(routes, parsed, cfg)
 
     if args.emit_mode == "append-after-layer":
         gcode = emit_append_after_layer(parsed, routes, cfg)
