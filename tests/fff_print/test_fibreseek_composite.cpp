@@ -36,6 +36,7 @@
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/Polygon.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
@@ -393,6 +394,91 @@ TEST_CASE("Objects on a layer share one change to the fibre tool and back", "[Fi
     CHECK(blocks == objects_per_height.size());
     CHECK(count(gcode, "; continuous_fiber_layers = " + std::to_string(objects_per_height.size()) + "\n") == 1);
     CHECK(count(gcode, "; continuous_fiber_route_count = " + std::to_string(count(gcode, "; ORCA_CODEX_FIBER_ROUTE_START")) + "\n") == 1);
+}
+
+TEST_CASE("Avoid crossing walls keeps the fibre nozzle off the open windows of a part", "[Fibreseek][FibreseekSlicing]")
+{
+    // One or two 120 x 80 mm frames, each with two 40 x 50 mm windows 10 mm apart.
+    const int objects = GENERATE(1, 2);
+    // Every fibre travel between two routes, as the points it goes through, and the windows it may not cross.
+    const auto slice = [objects](bool avoid, std::vector<std::vector<Vec3d>> &fiber_travels, ExPolygons &windows) {
+        DynamicPrintConfig config = seeker3_config();
+        // Random starts are the same in every slice, and put windows in the way.
+        config.set_deserialize_strict({ { "reduce_crossing_wall", avoid ? "1" : "0" }, { "fiber_seam_position", "random" } });
+        Print print;
+        Model model;
+        Test::init_print(std::vector<TriangleMesh>(objects, TriangleMesh(its_make_cube(120., 80., 4.))), print, model, config);
+        for (ModelObject *object : model.objects)
+            for (const float x : { 15.f, 65.f }) {
+                TriangleMesh window(its_make_cube(40., 50., 10.));
+                window.translate(x, 15.f, -3.f);
+                object->add_volume(std::move(window), ModelVolumeType::NEGATIVE_VOLUME, false);
+            }
+        print.apply(model, config);
+        const std::string gcode = Test::gcode(print);
+
+        for (const PrintObject *object : print.objects())
+            for (const ExPolygon &island : object->layers()[1]->lslices)
+                for (Polygon hole : island.holes) {
+                    hole.reverse();
+                    hole.translate(object->instances().front().shift);
+                    append(windows, offset_ex(hole, -float(scale_(0.1))));
+                }
+        REQUIRE(windows.size() == size_t(2 * objects));
+
+        Vec3d              position = Vec3d::Zero();
+        double             layer_z = 0.;
+        std::vector<Vec3d> travel;
+        std::istringstream stream(gcode);
+        for (std::string line; std::getline(stream, line);) {
+            if (line.rfind("; ORCA_CODEX_FIBER_LAYER", 0) == 0) {
+                layer_z = std::stod(line.substr(line.find(" z=") + 3));
+            } else if (line.rfind("; ORCA_CODEX_FIBER_ROUTE_END", 0) == 0) {
+                travel = { position };
+            } else if (line.rfind("M1001", 0) == 0) {
+                if (!travel.empty())
+                    fiber_travels.push_back(travel);
+                travel.clear();
+            } else if (line.rfind("T0 ", 0) == 0 || line.rfind("T1 ", 0) == 0) {
+                travel.clear(); // the head comes from the brush station
+            } else if (line.rfind("G0 ", 0) == 0 || line.rfind("G1 ", 0) == 0) {
+                const std::string move = line.substr(0, line.find(';'));
+                const bool moves_x = axis_value(move, 'X', position.x()), moves_y = axis_value(move, 'Y', position.y());
+                axis_value(move, 'Z', position.z());
+                if ((moves_x || moves_y) && !travel.empty()) {
+                    travel.push_back(position);
+                    CHECK(position.z() > layer_z + 0.999);
+                }
+            }
+        }
+    };
+
+    std::vector<std::vector<Vec3d>> straight, around;
+    ExPolygons                      windows, windows_on;
+    slice(false, straight, windows);
+    slice(true, around, windows_on);
+
+    const auto crossings = [&windows](const std::vector<std::vector<Vec3d>> &travels) {
+        size_t crossing = 0;
+        for (const std::vector<Vec3d> &travel : travels) {
+            Polyline path;
+            for (const Vec3d &point : travel)
+                path.append(Point::new_scale(point.x(), point.y()));
+            crossing += !intersection_pl(Polylines{ path }, windows).empty();
+        }
+        return crossing;
+    };
+    // Off, each travel is one straight move, and some of them cross a window.
+    REQUIRE(!straight.empty());
+    CHECK(std::all_of(straight.begin(), straight.end(), [](const std::vector<Vec3d> &travel) { return travel.size() == 2; }));
+    CHECK(crossings(straight) > 0);
+    // On, they join the same points and none does.
+    REQUIRE(around.size() == straight.size());
+    for (size_t i = 0; i < around.size(); ++i) {
+        CHECK((around[i].front() - straight[i].front()).norm() < 1e-6);
+        CHECK((around[i].back() - straight[i].back()).norm() < 1e-6);
+    }
+    CHECK(crossings(around) == 0);
 }
 
 TEST_CASE("The plastic nozzle's fan returns to its layer's speed after a fibre block", "[Fibreseek][FibreseekSlicing]")

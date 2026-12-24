@@ -9095,6 +9095,8 @@ LayerResult GCode::process_layer(
                 m_layer = fiber.layer->layer();
                 m_object_layer_over_raft = object_layer.id() > 0 && fiber.object->slicing_parameters().raft_layers() == object_layer.id();
                 this->set_origin(unscale(fiber.object->instances()[fiber.instance_id].shift));
+                if (m_config.reduce_crossing_wall)
+                    m_avoid_crossing_perimeters.init_layer(*m_layer);
                 gcode += this->extrude_fiberseek_composite_routes_for_layer(*fiber.layer, &fiber == &fiber_instances.front(), &fiber == &fiber_instances.back());
             }
         }
@@ -10305,6 +10307,9 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
         gcode += Slic3r::format("M109 S%d T0\n", fiber_temperature);
         gcode += Slic3r::format("M106 P%d S0\n", plastic_fan_index);
         gcode += "; End change extruder\n";
+        // The head comes from the brush station, not from the plastic's last point: no travel can be planned from there.
+        if (m_config.reduce_crossing_wall)
+            m_writer.set_current_position_clear(false);
     }
 
     // One fibre priming line per print, before the first route, as Rocket lays it and as the Python
@@ -10385,6 +10390,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
             // The writer and last_pos track positions with the plate offset added (GCodeWriter::travel_to_xy).
             const Vec2d park(park_x + m_writer.get_xy_offset().x(), y + m_writer.get_xy_offset().y());
             m_writer.set_position(Vec3d(park.x(), park.y(), line_z));
+            m_writer.set_current_position_clear(true);
             this->set_last_pos(this->gcode_to_point(park));
             emit_z(gcode, toolchange_z_mm);
         }
@@ -10393,6 +10399,7 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
     gcode += Slic3r::format("; ORCA_CODEX_FIBER_LAYER layer=%zu z=%.3f routes=%zu\n",
         layer_to_print.object_layer->id(), layer_z, routes.size());
 
+    bool first_route = true;
     for (std::size_t route_index = 0; route_index < routes.size(); ++route_index) {
         const Fibreseek::WriterRoute &route = *routes[route_index];
         if (!route.is_release_safe()) {
@@ -10457,7 +10464,17 @@ std::string GCode::extrude_fiberseek_composite_routes_for_layer(const LayerToPri
         // Between routes the nozzle travels 1 mm above the layer, as Rocket's does. After a tool change it is higher already.
         if (const double travel_z = std::min(layer_z + route_travel_lift_mm, toolchange_z_mm); m_writer.get_position().z() < travel_z - EPSILON)
             emit_z(gcode, travel_z);
-        gcode += m_writer.travel_to_xy(this->point_to_gcode(route_start), "move to first FibreSeek composite route point");
+        Polyline travel { this->last_pos(), route_start };
+        if (m_config.reduce_crossing_wall && m_writer.is_current_position_clear()) {
+            // As the plastic nozzle does: around the windows in the part, and of every object when coming from outside this one.
+            if (first_route)
+                m_avoid_crossing_perimeters.use_external_mp_once();
+            travel = m_avoid_crossing_perimeters.travel_to(*this, route_start);
+            m_avoid_crossing_perimeters.reset_once_modifiers();
+        }
+        first_route = false;
+        for (std::size_t i = 1; i < travel.size(); ++i)
+            gcode += m_writer.travel_to_xy(this->point_to_gcode(travel.points[i]), "move to first FibreSeek composite route point");
         gcode += m_writer.travel_to_z(layer_z, "FibreSeek composite route Z", true);
         this->set_last_pos(route_start);
         gcode += Slic3r::format("M1001 L%d\n", estimated_load);

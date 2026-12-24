@@ -7,11 +7,12 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Polygon, box
 from shapely.ops import unary_union
 
 
@@ -392,6 +393,57 @@ def synthetic_no_fiber_area_gcode(area: str) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def synthetic_windows_gcode(settings: str) -> str:
+    """Two 120 x 80 mm frames, 20 mm apart, each with two 40 x 50 mm windows 10 mm apart. The loops
+    around the right-hand windows start on the far side, so travels to them cross a window."""
+    e_value = 0.0
+    lines = [";LAYER_CHANGE", ";Z:0.2", ";HEIGHT:0.2", "G90", "M82"]
+    for x0 in (0.0, 140.0):
+        for outer, inner in (
+            ((0.0, 0.0, 120.0, 80.0), (0.45, 0.45, 119.55, 79.55)),
+            ((15.0, 15.0, 55.0, 65.0), (14.55, 14.55, 55.45, 65.45)),
+            ((65.0, 65.0, 105.0, 15.0), (64.55, 65.45, 105.45, 14.55)),
+        ):
+            for role, (left, front, right, back) in (("Outer wall", outer), ("Inner wall", inner)):
+                block, e_value = rectangle_wall_gcode(x0 + left, front, x0 + right, back, e_value, role)
+                lines.append(block)
+    lines.extend(
+        [
+            "; fiber_generate_perimeters = 1",
+            "; fiber_generate_infill = 0",
+            "; fiber_reinforcement_mode = heavy",
+            "; fiber_cut_distance = 58",
+            "; fiber_restart_length = 55",
+            "; fiber_diameter = 0.25",
+            "; fiber_feed_factor = 0.8",
+            settings,
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def travels_between_routes(gcode: str) -> list[list[tuple[float, float, float]]]:
+    """The X, Y, Z points of each fibre travel, from the end of a route to the start of the next."""
+    travels: list[list[tuple[float, float, float]]] = []
+    current: list[tuple[float, float, float]] | None = None
+    x = y = z = 0.0
+    for line in gcode.splitlines():
+        if line.startswith("T") or line == "; ORCA_CODEX_FIBER_PRIME_END":
+            current = None  # the first route after a tool change
+        elif line == "M1002":
+            current = [(x, y, z)]
+        elif line.startswith("M1001") and current:
+            travels.append(current)
+            current = None
+        elif line.startswith(("G0 ", "G1 ")):
+            values = planner.parse_params(line.split(";", 1)[0])
+            x, y, z = values.get("X", x), values.get("Y", y), values.get("Z", z)
+            if current:
+                current.append((x, y, z))
+    return travels
 
 
 def synthetic_by_object_gcode() -> str:
@@ -1577,6 +1629,60 @@ def main() -> int:
                     raise SystemExit("A fiber bead enters a no-fiber area.")
             if "NO_FIBER_AREA" in planner.emit_append_after_layer(area_parsed, area_routes, area_cfg):
                 raise SystemExit("The no-fiber area comment reached the planned G-code.")
+
+        # Avoid crossing walls keeps the fiber nozzle off the open windows between routes: around them
+        # on the part, lifted 1 mm. Off, or past the max detour length, every travel is one straight move.
+        windows = [box(x0 + x, 15.0, x0 + x + 40.0, 65.0).buffer(-0.1) for x0 in (0.0, 140.0) for x in (15.0, 65.0)]
+        frames = unary_union([box(x0, 0.0, x0 + 120.0, 80.0) for x0 in (0.0, 140.0)]).buffer(0.01).difference(unary_union(windows))
+        outputs = {}
+        for setting in ("0", "1", "1\n; max_travel_detour_distance = 1%"):
+            windows_fixture = Path(tmpdir) / "windows_fixture.gcode"
+            windows_fixture.write_text(synthetic_windows_gcode(f"; reduce_crossing_wall = {setting}"), encoding="utf-8")
+            windows_output = Path(tmpdir) / "windows_planned.gcode"
+            subprocess.run(
+                [sys.executable, planner.__file__, "--in-gcode", str(windows_fixture), "--out", str(windows_output),
+                 "--emit-mode", "append-after-layer", "--layer-step", "1"],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+            outputs[setting] = windows_output.read_text(encoding="utf-8")
+        straight = travels_between_routes(outputs["0"])
+        around = travels_between_routes(outputs["1"])
+        crossed = [LineString([point[:2] for point in travel]).intersects(unary_union(windows)) for travel in straight]
+        if not any(crossed) or all(crossed) or any(len(travel) != 3 for travel in straight):
+            raise SystemExit(f"The windowed fixture needs straight travels with and without a window in the way: {straight}")
+        if len(around) != len(straight):
+            raise SystemExit("Avoiding windows changed the number of fiber routes.")
+        for before, after, crosses in zip(straight, around, crossed):
+            if before[0] != after[0] or before[-1] != after[-1]:
+                raise SystemExit("A travel around a window starts or ends somewhere else.")
+            if not crosses:
+                if after != before:
+                    raise SystemExit("A travel with no window in its way changed.")
+                continue
+            path = LineString([point[:2] for point in after])
+            if path.intersects(unary_union(windows)):
+                raise SystemExit(f"The fiber nozzle still crosses a window: {after}")
+            same_frame = (before[0][0] < 130.0) == (before[-1][0] < 130.0)
+            if same_frame and not frames.covers(path):
+                raise SystemExit(f"A travel around a window leaves its part: {after}")
+            if any(abs(point[2] - 1.2) > 1e-6 for point in after[1:-1]):
+                raise SystemExit(f"A travel around a window is not lifted 1 mm: {after}")
+        if travels_between_routes(outputs["1\n; max_travel_detour_distance = 1%"]) != straight:
+            raise SystemExit("A detour longer than the max detour length was taken.")
+
+        # Route ends right beside a window or the part's edge, where fiber is laid, on one frame.
+        beside = [planner.Point(x, y) for ring in ((0.2, 0.2, 119.8, 79.8), (14.8, 14.8, 55.2, 65.2), (64.8, 14.8, 105.2, 65.2))
+                  for edge in [box(*ring).exterior] for x, y in (edge.interpolate(at * 7.3).coords[0] for at in range(int(edge.length / 7.3)))]
+        ends = [(point.x, point.y) for point in beside]
+        hops = [planner.FiberRoute(0, 0.2, "perimeter_trace", None, [start, end], "Inner wall")
+                for shift in (17, 41) for start, end in zip(ends, ends[shift:] + ends[:shift])]
+        windows_parsed = planner.parse_gcode(windows_fixture)
+        planner.plan_travels_around_windows(
+            hops, windows_parsed, planner.PlannerConfig(avoid_crossing_walls=True))
+        for previous, route in zip(hops, hops[1:]):
+            path = LineString([previous.points[-1], *route.approach, route.points[0]])
+            if not frames.covers(path):
+                raise SystemExit(f"A travel between routes beside the windows leaves the part: {list(path.coords)}")
 
         # A serrated hole whose outer wall is longer than the inner wall around it is still a hole:
         # the inner wall encloses it.
