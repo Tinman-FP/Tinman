@@ -1158,6 +1158,8 @@ private:
     void _calib_pa_tower(const Calib_Params& params);
     void _calib_pa_select_added_objects();
     void _calib_apply_belt_mode();
+    // new_project() for a test that changes the filament open in the Filament tab: opens a loaded one first.
+    int new_calibration_project(const wxString &name);
     void _calib_temp_belt_sectioned(const Calib_Params& params, double belt_angle_rad);
 
     void cut_horizontal(size_t obj_idx, size_t instance_idx, double z, ModelObjectCutAttributes attributes);
