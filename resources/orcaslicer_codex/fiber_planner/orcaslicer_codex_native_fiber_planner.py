@@ -3904,6 +3904,11 @@ def normalize_polymer_start_line(raw_line: str, cfg: PlannerConfig, before_first
             cfg.plastic_tool_command,
             f"M109 S{fmt_temp(cfg.plastic_nozzle_temperature)} T1",
             "M106 P1 S0",
+            # The printer's own start cleans the fibre nozzle only; this one has just heated up and oozed.
+            f"G0 Z{fmt_float(min(10.0, cfg.printable_height) if cfg.printable_height > EPSILON else 10.0)} F900",
+            "MOVE_TO_BRUSH_STATION",
+            "CLEAN_NOZZLE",
+            "MOVE_OUT_BRUSH_STATION",
         ]
     if stripped.startswith("M141 ") or stripped.startswith("M191 "):
         return []
