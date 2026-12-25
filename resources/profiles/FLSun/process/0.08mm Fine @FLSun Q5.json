@@ -76,7 +76,6 @@
 	"support_interface_spacing": "1.5",
 	"support_interface_speed": "100%",
 	"support_base_pattern": "rectilinear",
-	"support_base_pattern_spacing": "0.06",
 	"support_speed": "60",
 	"support_threshold_angle": "30",
 	"support_object_xy_distance": "60%",

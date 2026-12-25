@@ -200,7 +200,6 @@
 	"standby_temperature_delta": "-5",
 	"support_angle": "0",
 	"support_base_pattern": "rectilinear",
-	"support_base_pattern_spacing": "0.2",
 	"support_bottom_interface_spacing": "0.5",
 	"support_bottom_z_distance": "0.1",
 	"support_critical_regions_only": "0",
