@@ -413,8 +413,9 @@ TEST_CASE("A distance the user set is kept past the branches of tree supports", 
     ArrangeParams      p           = quiet_params(scaled(DISTANCE_MM));
     ArrangePolygons    items(2, make_rect(scaled(190.), scaled(20.)));
     for (ArrangePolygon &ap : items) {
-        ap.has_tree_support = true;
-        ap.brim_width       = BRANCH_MM;
+        ap.has_tree_support   = true;
+        ap.brim_width         = BRANCH_MM;
+        ap.tree_support_reach = BRANCH_MM / 2; // Tinman: what each item keeps to itself, measured per part
     }
 
     update_arrange_params(p, &cfg, items);

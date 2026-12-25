@@ -38,10 +38,10 @@ struct QidiBoxSlot
     int         vendor          = 0;     // 1 for QIDI
     std::string name;                    // The material's name: the list's filament name, the firmware's type, or "PLA"
     std::string type;                    // The material type to match filaments against: the list's type, else the name
-    std::string product;                 // Vendor and product as newer firmware names them ("QIDI PETG Tough"); empty if it doesn't
     std::string color;                   // As reported: "#RRGGBB", "RRGGBB" or "RRGGBBAA"
     int         saved_state     = 0;     // The saved slot<index>: 0 when empty
     std::string printer_type;            // The type the printer's material table gives the slot; empty if none
+    std::string product;                 // Vendor and product as newer firmware names them ("QIDI PETG Tough"); empty if it doesn't
 };
 
 struct QidiBoxState
