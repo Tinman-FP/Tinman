@@ -82,7 +82,6 @@
 	"support_interface_pattern": "concentric",
 	"support_interface_speed": "100%",
 	"support_base_pattern": "hollow",
-	"support_base_pattern_spacing": "0.2",
 	"support_speed": "40",
 	"support_threshold_angle": "20",
 	"support_object_xy_distance": "60%",
