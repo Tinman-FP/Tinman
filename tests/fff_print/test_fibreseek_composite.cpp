@@ -45,6 +45,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/libslic3r.h"
 #include "test_helpers.hpp"
 #include "test_utils.hpp"
@@ -1327,7 +1328,7 @@ BoundingBoxf printed_area(const std::string &gcode)
 
 } // namespace
 
-TEST_CASE("A plastic-only FibreSeek job tells the printer to leave the fibre nozzle cold", "[Fibreseek][FibreseekSlicing]")
+TEST_CASE("A plastic-only FibreSeek job tells the printer not to preheat the fibre nozzle", "[Fibreseek][FibreseekSlicing]")
 {
     // The printer heats and primes both nozzles from the file's header before it runs the file. Without one it
     // takes the first nozzle temperature it finds for T0, the fibre tool.
@@ -1398,6 +1399,38 @@ TEST_CASE("A plastic-only FibreSeek job tells the printer to leave the fibre noz
     GCodeProcessor processor;
     processor.process_file(file.string());
     check_only_material_1_used(processor.result());
+}
+
+TEST_CASE("A pressure advance line test gives a FibreSeek printer the area it draws on", "[Fibreseek][FibreseekSlicing]")
+{
+    // The printer probes its bed mesh over this area. The test's object only stands in for the lines.
+    const bool numbers = GENERATE(false, true);
+    CAPTURE(numbers);
+    Print print;
+    Model model;
+    init_plate(print, model, plastic_only_config("", 1, true));
+    Calib_Params params;
+    params.mode          = CalibMode::Calib_PA_Line;
+    params.start         = 0.;
+    params.end           = 0.02;
+    params.step          = 0.002;
+    params.print_numbers = numbers;
+    print.set_calib_params(params);
+    const std::string    gcode = Test::gcode(print);
+    const nlohmann::json info  = print_info(gcode);
+    INFO(info.dump());
+    const BoundingBoxf area = printed_area(gcode);
+    REQUIRE(area.defined);
+    const nlohmann::json &low = info["model_info"]["boundingbox_min"], &high = info["model_info"]["boundingbox_max"];
+    CHECK_THAT(low["X"].get<double>(), Catch::Matchers::WithinAbs(area.min.x(), 0.002));
+    CHECK_THAT(low["Y"].get<double>(), Catch::Matchers::WithinAbs(area.min.y(), 0.002));
+    CHECK_THAT(high["X"].get<double>(), Catch::Matchers::WithinAbs(area.max.x(), 0.002));
+    CHECK_THAT(high["Y"].get<double>(), Catch::Matchers::WithinAbs(area.max.y(), 0.002));
+    // One layer of lines, and the numbers on a second one.
+    const double height = numbers ? 0.4 : 0.2;
+    CHECK_THAT(high["Z"].get<double>(), Catch::Matchers::WithinAbs(height, 0.001));
+    CHECK_THAT(info["model_info"]["total_height"].get<double>(), Catch::Matchers::WithinAbs(height, 0.001));
+    CHECK(info["model_info"]["total_layers"] == (numbers ? 2 : 1));
 }
 
 TEST_CASE("A fibre job preheats each FibreSeek nozzle to its own temperature", "[Fibreseek][FibreseekSlicing]")

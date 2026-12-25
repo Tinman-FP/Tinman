@@ -41,7 +41,12 @@ nozzle and T1 the plastic nozzle.
 
 A file without the header still prints, but the printer takes the first nozzle
 temperature it finds as T0's. A plastic-only job then heats and primes the unused
-composite nozzle at the plastic's temperature, and leaves it hot.
+composite nozzle at the plastic's temperature, and leaves it hot. Without a
+printed area it also probes its bed mesh at one corner only, and shifts the
+whole mesh by what it finds there.
+
+With T0 at 0, the printer still warms T0 early in its start, for cleaning and
+probing. It then turns T0 off and doesn't prime it.
 
 Tinman therefore writes, for printers with both nozzles:
 
@@ -62,7 +67,8 @@ The wording of the header is what the printer matches, so change it only with a
 check of the values a real printer stores for the uploaded file.
 
 Where the format comes from: G-code files that a Seeker 3 accepted, the values
-its own file index and log then showed for them, and no Rocket code. The
+its own file index and log then showed for them, and a description in words of
+what its file reader (firmware 3.0.13.1124) looks for. No Rocket code. The
 plastic-only form is proven on real prints from November 2026. The form for jobs
 with fiber uses the same lines, but no printer has read one from Tinman yet.
 

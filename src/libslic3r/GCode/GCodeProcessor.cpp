@@ -19,6 +19,7 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/format.hpp"
@@ -1303,6 +1304,8 @@ public:
 std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &filament_mm, const std::vector<double> &filament_g) const
 {
     // The area that is printed on, in the file's own coordinates. The start and end G-code's moves don't count.
+    // The pressure advance line test is drawn in place of its object, and labels part of its lines as custom.
+    const bool    line_test = m_print->calib_mode() == CalibMode::Calib_PA_Line;
     BoundingBoxf3 printed;
     const auto    position = [this](const GCodeProcessorResult::MoveVertex &move) {
         Vec3f offset(m_x_offset, m_y_offset, 0.f);
@@ -1311,7 +1314,7 @@ std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &fila
         return Vec3f(move.position - offset).cast<double>().eval();
     };
     for (size_t i = 1; i < m_result.moves.size(); ++i)
-        if (const auto &move = m_result.moves[i]; move.type == EMoveType::Extrude && move.extrusion_role != erCustom) {
+        if (const auto &move = m_result.moves[i]; move.type == EMoveType::Extrude && (line_test || move.extrusion_role != erCustom)) {
             printed.merge(position(m_result.moves[i - 1]));
             printed.merge(position(move));
         }
@@ -1349,9 +1352,9 @@ std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &fila
                   // g/km. 0 when it isn't set: no weight rather than a guess.
                   {"weight", rounded(length * std::max(config.continuous_fiber_linear_density.value, 0.) / 1e6)}};
 
-    double height = 0.;
+    double height = line_test ? printed.max.z() : 0.;
     for (const PrintObject *object : m_print->objects())
-        if (!object->layers().empty())
+        if (!line_test && !object->layers().empty())
             height = std::max(height, double(object->layers().back()->print_z));
     const float time = m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
     const json info{
