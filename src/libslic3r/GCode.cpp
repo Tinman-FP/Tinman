@@ -1847,6 +1847,11 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             need_travel_after_change_filament_gcode = true;
         }
 
+        // The last position tracked for the head before the change G-code, in the coordinates the G-code is
+        // written in. A wall the tower prints first is not tracked, so then it is where that wall started.
+        // Taken while the old filament is still the active one, as its extruder offset is part of it.
+        const Vec2d position_before_change_gcode = gcodegen.point_to_gcode(gcodegen.last_pos()) - plate_origin_2d.cast<double>();
+
         std::string toolchange_command;
         if (tcr.priming || (new_filament_id >= 0 && gcodegen.writer().need_toolchange(new_filament_id)))
             // Orca: null-safe, layer-aware nozzle lookup — group_result may be null on
@@ -1882,7 +1887,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 wipe_next_start_point_str = start_pos_str;
             } else {
                 // BBS:change travel_path
-                Vec3f gcode_last_pos;
+                // An axis the change G-code does not name in a G0 to G3 move is taken to be where it was.
+                Vec3f gcode_last_pos(static_cast<float>(position_before_change_gcode.x()), static_cast<float>(position_before_change_gcode.y()), 0.f);
                 GCodeProcessor::get_last_position_from_gcode(toolchange_gcode_str, gcode_last_pos);
                 Vec2f       gcode_last_pos2d{gcode_last_pos[0], gcode_last_pos[1]};
                 Point       gcode_last_pos2d_object = gcodegen.gcode_to_point(gcode_last_pos2d.cast<double>() + plate_origin_2d.cast<double>());
@@ -4434,7 +4440,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         std::vector<int> physicial_first_filaments;
         physicial_first_filaments.resize(filaments.size());
         for (int extruder_id = 0; extruder_id < filaments.size(); extruder_id++) {
-            physicial_first_filaments[config.physical_extruder_map.get_at(extruder_id)] = filaments[extruder_id];
+            // The map value is a firmware tool number, so it may legitimately fall outside this table.
+            const int physical_id = config.physical_extruder_map.get_at(extruder_id);
+            if (physical_id >= 0 && physical_id < static_cast<int>(physicial_first_filaments.size()))
+                physicial_first_filaments[physical_id] = filaments[extruder_id];
         }
         filaments = physicial_first_filaments;
     };
@@ -4702,12 +4711,15 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         auto center = bbox_wo_wt.center();
         this->placeholder_parser().set("first_layer_center_no_wipe_tower", new ConfigOptionFloats{ {center.x(),center.y()}});
     }
+    // Orca: the filament's "activate_chamber_temp_control" only takes effect when the printer supports chamber
+    // temperature control. The filament option is hidden when the printer option is off, but keeps its stored value.
     bool activate_chamber_temp_control = false;
     auto max_chamber_temp              = 0;
     for (const auto &extruder : m_writer.extruders()) {
         activate_chamber_temp_control |= m_config.activate_chamber_temp_control.get_at(extruder.id());
         max_chamber_temp = std::max(max_chamber_temp, m_config.chamber_temperature.get_at(extruder.id()));
     }
+    activate_chamber_temp_control &= m_config.support_chamber_temp_control.value;
     {
         BedType curr_bed_type = m_config.curr_bed_type;
 
@@ -5481,7 +5493,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                     } else {
                         file.write(this->retract());
                     }
-                    file.write(m_writer.travel_to_z(m_max_layer_z + m_writer.config.z_hop.get_at(get_filament_config_index((int)initial_extruder_id))));
+                    double travel_z = m_max_layer_z + m_writer.config.z_hop.get_at(get_filament_config_index((int)initial_extruder_id));
+                    // Travel no lower than the change filament G-code left the nozzle, so purge on it doesn't hit the finished objects.
+                    if (prime_extruder)
+                        travel_z = std::max(travel_z, m_writer.get_position().z());
+                    // The change filament G-code can leave the nozzle at a different Z than the writer parsed from it, so write the Z after a filament change.
+                    file.write(m_writer.travel_to_z(travel_z, "", prime_extruder));
                     file.write(this->travel_to(Point(0, 0), erNone, "move to origin position for next object"));
                     m_enable_cooling_markers = true;
                     // Disable motion planner when traveling to first object point.
@@ -9253,6 +9270,7 @@ void GCode::append_full_config(const Print &print, std::string &str)
         // loaded presets, never consumed by slicing or firmware. Keep it out of the G-code config block so
         // the config key stays inert to g-code (byte-identical output).
         "filament_extruder_compatibility"sv,
+        "filament_dev_value_count"sv, // Slot boundaries belong to the project, not the G-code.
         // The fast-purge / prime-volume-mode keys are new static-member registrations. Excluding them from
         // the config block keeps registration byte-identical for the shipping fleet (default
         // prime_volume_mode==Default leaves the slicing body unchanged; only the config-dump would otherwise
@@ -9308,7 +9326,11 @@ void GCode::append_full_config(const Print &print, std::string &str)
         "printhost_password"sv,
         "printhost_port"sv
     });
-    auto is_banned = [](const std::string &key) {
+    // Orca: firmware that scans this block for "bed_temperature" (Anycubic Kobra) shows the enum name as the bed temperature.
+    const bool ban_bed_temperature_formula = !print.is_BBL_printer();
+    auto is_banned = [ban_bed_temperature_formula](const std::string &key) {
+        if (ban_bed_temperature_formula && key == "bed_temperature_formula")
+            return true;
         return banned_keys.find(key) != banned_keys.end();
     };
     std::ostringstream ss;

@@ -6,6 +6,9 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/IMEXArrange.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/GCode/WipeTower.hpp"
 
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
@@ -159,11 +162,58 @@ static WipeTower get_wipe_tower(const Plater &plater, int plate_idx)
     return WipeTower{plater.canvas3D()->get_wipe_tower_info(plate_idx)};
 }
 
-arrangement::ArrangePolygon get_wipetower_arrange_poly(WipeTower* tower)
+// Orca: the gap in mm the arranger will leave around each of the objects it is about to place, which
+// is the smallest inflation update_selected_items_inflation() gives them. It is worked out on copies,
+// since the arrange jobs only inflate the objects after the tower is in place.
+static double arranged_object_gap(const arrangement::ArrangeParams& params, const ArrangePolygons& selected, const DynamicPrintConfig* print_cfg)
+{
+    if (selected.empty())
+        return 0.;
+    arrangement::ArrangeParams params_copy   = params;
+    ArrangePolygons            selected_copy = selected;
+    update_selected_items_inflation(selected_copy, print_cfg, params_copy);
+    const auto by_inflation = [](const ArrangePolygon& lhs, const ArrangePolygon& rhs) { return lhs.inflation < rhs.inflation; };
+    return unscale<double>(std::min_element(selected_copy.begin(), selected_copy.end(), by_inflation)->inflation);
+}
+
+// Orca: a prime tower compacted by "No sparse layers" stays low, so the toolhead comes down beside it
+// at every tool change. The objects in placed have to keep from it the clearance
+// compacted_tower_arrange_clearance() gives, as they do from one another when printing by object, so
+// the arranger is given the tower grown by that much, less the gap it keeps around those objects
+// anyway. params.compacted_tower says whether the tower is compacted at all; once grown,
+// params.compacted_tower_growth holds by how much (scaled) the polygon now reaches past the tower's
+// own zone, which the arranger needs to find the tower's Y span again.
+static void grow_compacted_wipe_tower(arrangement::ArrangePolygon& ap, arrangement::ArrangeParams& params, const ArrangePolygons& placed)
+{
+    if (!params.compacted_tower || ap.poly.contour.points.empty())
+        return;
+
+    // The config init_arrange_params() read params from.
+    Plater*            plater = wxGetApp().plater();
+    const PrintConfig& config = plater->get_partplate_list().get_current_fff_print().config();
+    // The tower's polygon holds its brim already, both the one of a tower already there and the
+    // estimated one, so only the margin for the line width is left to add.
+    const Polygons footprint = offset(ap.poly.contour, float(scale_(compacted_tower_footprint_padding(config, 0.))));
+    if (footprint.empty())
+        return;
+    const CompactedTowerZone zone = compacted_wipe_tower_zone(config, footprint.front());
+    if (zone.empty())
+        return;
+    const double   clearance = compacted_tower_arrange_clearance(placed, params, zone.body_radius);
+    const coord_t  growth    = scaled(std::max(0., clearance - arranged_object_gap(params, placed, plater->config())));
+    const Polygons grown     = offset(zone.hull, float(growth), jtRound, scale_(0.1));
+    if (grown.empty())
+        return;
+    ap.poly.contour               = grown.front();
+    params.compacted_tower_growth = growth;
+}
+
+arrangement::ArrangePolygon get_wipetower_arrange_poly(WipeTower* tower, arrangement::ArrangeParams& params, const ArrangePolygons& placed)
 {
     ArrangePolygon ap = tower->get_arrange_polygon();
     ap.bed_idx = 0;
     ap.setter = NULL; // do not move wipe tower
+    grow_compacted_wipe_tower(ap, params, placed);
     return ap;
 }
 
@@ -441,7 +491,9 @@ arrangement::ArrangePolygon estimate_wipe_tower_info(int plate_index, std::set<i
 
 void ArrangeJob::add_wipe_tower(ArrangePolygon &&tower)
 {
-    (params.move_wipe_tower && !params.is_seq_print ? m_towers : m_unselected).emplace_back(std::move(tower));
+    // A tower compacted by "No sparse layers" is grown by the toolhead's clearance and keeps tall parts out of its
+    // rod span, which only arranging the parts around it does (see grow_compacted_wipe_tower()), so it stays put.
+    (params.move_wipe_tower && !params.is_seq_print && !params.compacted_tower ? m_towers : m_unselected).emplace_back(std::move(tower));
 }
 
 void ArrangeJob::keep_prime_towers_fixed()
@@ -596,7 +648,7 @@ void ArrangeJob::prepare_wipe_tower()
             continue;
         if (auto wti = get_wipe_tower(*m_plater, bedid)) {
             // wipe tower is already there
-            wipe_tower_ap = get_wipetower_arrange_poly(&wti);
+            wipe_tower_ap = get_wipetower_arrange_poly(&wti, params, m_selected);
             wipe_tower_ap.bed_idx = bedid_unlocked;
             add_wipe_tower(std::move(wipe_tower_ap));
         }
@@ -607,6 +659,7 @@ void ArrangeJob::prepare_wipe_tower()
                 extruder_ids.insert(plate_extruders.begin(), plate_extruders.end());
             }
             wipe_tower_ap = estimate_wipe_tower_info(bedid, extruder_ids);
+            grow_compacted_wipe_tower(wipe_tower_ap, params, m_selected);
             wipe_tower_ap.bed_idx = bedid_unlocked;
             add_wipe_tower(std::move(wipe_tower_ap));
         }
@@ -672,7 +725,7 @@ void ArrangeJob::prepare_partplate() {
 
     // BBS
     if (auto wti = get_wipe_tower(*m_plater, current_plate_index))
-        add_wipe_tower(get_wipetower_arrange_poly(&wti));
+        add_wipe_tower(get_wipetower_arrange_poly(&wti, params, m_selected));
 
     const DynamicPrintConfig &current_config  = wxGetApp().preset_bundle->prints.get_edited_preset().config;
     bool   enable_wrapping = current_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
@@ -785,7 +838,7 @@ void ArrangeJob::prepare()
 void ArrangeJob::check_unprintable()
 {
     for (auto it = m_selected.begin(); it != m_selected.end();) {
-        if (it->poly.area() < 0.001 || it->height>params.printable_height)
+        if (it->poly.area() < 0.001 || it->height > params.printable_height + BuildVolume::SceneEpsilon)
         {
 #if SAVE_ARRANGE_POLY
             SVG svg(data_dir() + "/SVG/arrange_unprintable_"+it->name+".svg", get_extents(it->poly));
@@ -821,11 +874,8 @@ void ArrangeJob::process(Ctl &ctl)
     if (is_bbl && params.avoid_extrusion_cali_region && global_config.opt_bool("scan_first_layer"))
         partplate_list.preprocess_nonprefered_areas(m_unselected, MAX_NUM_PLATES);
 
-    update_arrange_params(params, m_plater->config(), m_selected);
-    update_selected_items_inflation(m_selected, m_plater->config(), params);
-    update_unselected_items_inflation(m_unselected, m_plater->config(), params);
+    update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
     update_unselected_items_inflation(m_towers, m_plater->config(), params);
-    update_selected_items_axis_align(m_selected, m_plater->config(), params);
 
     Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
 
@@ -1077,6 +1127,9 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
     // BBS: update slice context and gcode result.
     m_plater->update_slicing_context_to_current_partplate();
 
+    // The plates were rebuilt in arrange order, so the GLVolume ids are stale until the scene reloads.
+    m_plater->get_view3D_canvas3D()->reload_scene(true);
+
     wxGetApp().obj_list()->reload_all_plates();
 
     m_plater->update();
@@ -1085,11 +1138,11 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
 }
 
 std::optional<arrangement::ArrangePolygon>
-get_wipe_tower_arrangepoly(const Plater &plater)
+get_wipe_tower_arrangepoly(const Plater &plater, arrangement::ArrangeParams &params, const arrangement::ArrangePolygons &placed)
 {
     int id = plater.canvas3D()->fff_print()->get_plate_index();
     if (auto wti = get_wipe_tower(plater, id))
-        return get_wipetower_arrange_poly(&wti);
+        return get_wipetower_arrange_poly(&wti, params, placed);
 
     return {};
 }
@@ -1117,6 +1170,7 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
 
     params.clearance_height_to_rod             = print_config.extruder_clearance_height_to_rod.value;
     params.clearance_height_to_lid             = print_config.extruder_clearance_height_to_lid.value;
+    params.clearance_dist_to_rod               = print_config.extruder_clearance_dist_to_rod.value;
     params.clearance_radius                    = print_config.extruder_clearance_radius.value + object_skirt_offset * 2;
     params.object_skirt_offset                 = object_skirt_offset;
     params.printable_height                    = print_config.printable_height.value;
@@ -1158,6 +1212,11 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
         params.bed_shrink_x = BED_SHRINK_SEQ_PRINT;
         params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
     }
+
+    // Orca: the same condition as the slicer's clearance check for a compacted prime tower. Smooth
+    // timelapse and wrapping detection keep the tower at full height, and printing by object has a
+    // clearance check of its own.
+    params.compacted_tower = !params.is_seq_print && wipe_tower_sparse_layers_skipped(print_config);
     return params;
 }
 

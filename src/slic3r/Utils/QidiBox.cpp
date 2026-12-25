@@ -104,7 +104,7 @@ QidiFilamentList parse_qidi_filament_list(const std::string& content)
 
 std::string qidi_box_query_path()
 {
-    std::string path = "printer/objects/query?save_variables=variables&multi_color_controller=box"
+    std::string path = "printer/objects/query?save_variables=variables&multi_color_controller=box,extra"
                        "&gcode_macro%20_CODEX_BOX_MATERIALS=types";
     for (int i = 0; i < max_slots; ++i)
         path += "&box_stepper%20slot" + std::to_string(i) + "=runout_button";
@@ -186,12 +186,20 @@ bool parse_qidi_box_status(const std::string& reply, const QidiFilamentList& lis
                 if (const auto it = list.types.find(slot.filament_number); it != list.types.end() && !it->second.empty())
                     slot.type = it->second;
                 if (filament_value.is_string()) {
-                    const nlohmann::json::json_pointer decoded("/multi_color_controller/box/box" + std::to_string(i / 4) +
-                                                               "_filament_info_" + std::to_string(i % 4) + "_filament_type");
-                    if (status.contains(decoded) && status[decoded].is_string()) {
-                        slot.name = status[decoded].get<std::string>();
+                    const std::string info  = "/multi_color_controller/box/box" + std::to_string(i / 4) + "_filament_info_" +
+                                              std::to_string(i % 4) + "_";
+                    auto              field = [&status, &info](const char* name) {
+                        const nlohmann::json::json_pointer ptr(info + name);
+                        return status.contains(ptr) && status[ptr].is_string() ? status[ptr].get<std::string>() : std::string();
+                    };
+                    if (const std::string type = field("filament_type"); !type.empty()) {
+                        slot.name = type;
                         slot.type.clear();
                     }
+                    const std::string vendor  = field("vendor_str");
+                    const std::string product = field("filament_str");
+                    if (!vendor.empty() && !product.empty())
+                        slot.product = vendor + " " + product;
                 }
                 if (slot.type.empty())
                     slot.type = slot.name;

@@ -41,6 +41,7 @@ struct QidiBoxSlot
     std::string color;                   // As reported: "#RRGGBB", "RRGGBB" or "RRGGBBAA"
     int         saved_state     = 0;     // The saved slot<index>: 0 when empty
     std::string printer_type;            // The type the printer's material table gives the slot; empty if none
+    std::string product;                 // Vendor and product as newer firmware names them ("QIDI PETG Tough"); empty if it doesn't
 };
 
 struct QidiBoxState

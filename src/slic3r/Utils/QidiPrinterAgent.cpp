@@ -7,6 +7,7 @@
 #include "bambu_networking.hpp"
 #include "libslic3r/MaterialType.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "slic3r/GUI/DeviceCore/DevDefs.h"
 #include "slic3r/GUI/GUI_App.hpp"
 
 #include "nlohmann/json.hpp"
@@ -19,6 +20,7 @@
 #include <cctype>
 #include "libslic3r/Preset.hpp"
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -58,6 +60,22 @@ bool has_usable_preset_id_for_type(const PresetCollection& filaments,
     return false;
 }
 
+// Find the filament_id of the visible, compatible base preset with the slot's filament name and type, or "" if none.
+std::string find_filament_id_by_name(const PresetCollection& filaments, const std::string& filament_name, const std::string& filament_type)
+{
+    // Numeric-slot firmware reports no name, so nothing can match
+    if (filament_name.empty())
+        return "";
+    for (const auto& p : filaments.get_presets()) {
+        if (p.is_visible && p.is_compatible
+            && filaments.get_preset_base(p) == &p
+            && !p.filament_id.empty()
+            && QidiPrinterAgent::preset_matches_slot(p.name, p.config.opt_string("filament_type", 0u), filament_name, filament_type))
+            return p.filament_id;
+    }
+    return "";
+}
+
 } // anonymous namespace
 
 const std::string QidiPrinterAgent_VERSION = "0.0.1";
@@ -95,11 +113,12 @@ bool QidiPrinterAgent::fetch_filament_info(std::string dev_id, FilamentSyncMode 
     }
 
     // 3. Fetch slot info and build AmsTrayData directly
-    std::vector<AmsTrayData> trays;
-    int                      box_count = 0;
-    bool                     slots_ok  = false;
+    std::vector<AmsTrayData>   trays;
+    std::optional<AmsTrayData> external_spool;
+    int                        box_count = 0;
+    bool                       slots_ok  = false;
     try {
-        slots_ok = fetch_slot_info(device_info.base_url, device_info.api_key, list, series_id, trays, box_count, error);
+        slots_ok = fetch_slot_info(device_info.base_url, device_info.api_key, list, series_id, trays, external_spool, box_count, error);
     } catch (const nlohmann::json::exception& e) {
         // A slot value of an unexpected type fails the sync instead of escaping to the UI
         error = e.what();
@@ -110,40 +129,66 @@ bool QidiPrinterAgent::fetch_filament_info(std::string dev_id, FilamentSyncMode 
     }
 
     // 4. Build the AMS payload
-    build_ams_payload(box_count, box_count * 4 - 1, trays);
+    build_ams_payload(box_count, box_count * 4 - 1, trays, external_spool ? &*external_spool : nullptr);
     return true;
 }
 
-std::string QidiPrinterAgent::build_tool_slot_script(const std::string& ams_mapping)
+std::string QidiPrinterAgent::build_tool_slot_script(const std::string& ams_mapping, const std::string& ams_mapping2)
 {
     // The firmware has value_t0 to value_t15 and slots 0 to 15
     constexpr int slot_count = 16;
 
-    // One entry per filament: its Box slot index, negative when no slot was chosen
-    const auto  mapping = nlohmann::json::parse(ams_mapping, nullptr, false);
-    std::string script;
+    // One entry per filament: its Box slot index, negative when no slot was chosen.
+    // The print dialog writes -1 for the external spool too, so ams_mapping2 tells it apart:
+    // {"ams_id": 255 or 254, "slot_id": 0} is the external spool, {"ams_id": 255, "slot_id": 255} no choice
+    const auto mapping  = nlohmann::json::parse(ams_mapping, nullptr, false);
+    const auto mapping2 = nlohmann::json::parse(ams_mapping2, nullptr, false);
     if (!mapping.is_array()) {
-        return script;
+        return {};
     }
+    auto is_external_spool = [&](int filament) {
+        if (!mapping2.is_array() || filament >= int(mapping2.size()) || !mapping2[filament].is_object()) {
+            return false;
+        }
+        const auto ams_id  = mapping2[filament].value("ams_id", nlohmann::json());
+        const auto slot_id = mapping2[filament].value("slot_id", nlohmann::json());
+        return ams_id.is_number_integer() && devPrinterUtil::IsVirtualSlot(ams_id.get<int>()) && slot_id == 0;
+    };
+
+    std::string slot_lines;
+    bool        uses_external_spool = false;
     for (int filament = 0; filament < int(mapping.size()) && filament < slot_count; ++filament) {
         if (!mapping[filament].is_number_integer()) {
             continue;
         }
         const int slot = mapping[filament].get<int>();
         if (slot < 0 || slot >= slot_count) {
+            // Calibration prints keep the external spool's tray id (254 or 255) in ams_mapping
+            uses_external_spool = uses_external_spool || devPrinterUtil::IsVirtualSlot(slot) || is_external_spool(filament);
             continue;
         }
-        if (!script.empty()) {
-            script += '\n';
+        if (!slot_lines.empty()) {
+            slot_lines += '\n';
         }
-        script += qidi_tool_slot_command(filament, slot);
+        slot_lines += qidi_tool_slot_command(filament, slot);
+    }
+    if (slot_lines.empty() && !uses_external_spool) {
+        return {};
+    }
+
+    // enable_box is the printer's Use QIDI Box setting. Print start and the T<n> macros read it, and it lasts across prints.
+    // As on QIDI's touchscreen, any filament on the external spool turns the Box off; the slots picked for the others are still saved.
+    // A printer without a Box offers only the external spool, so it never turns the Box on
+    std::string script = std::string("SAVE_VARIABLE VARIABLE=enable_box VALUE=") + (uses_external_spool ? "0" : "1");
+    if (!slot_lines.empty()) {
+        script += '\n' + slot_lines;
     }
     return script;
 }
 
 bool QidiPrinterAgent::print_uploaded_file(const PrintParams& params, const std::string& filename)
 {
-    const std::string script = build_tool_slot_script(params.ams_mapping);
+    const std::string script = build_tool_slot_script(params.ams_mapping, params.ams_mapping2);
     if (!script.empty() && !send_gcode_sync(device_info.dev_id, script)) {
         return false;
     }
@@ -162,13 +207,14 @@ nlohmann::json QidiPrinterAgent::print_start_request(const PrintParams& params, 
     return request;
 }
 
-bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
-                                       const std::string&        api_key,
-                                       const QidiFilamentList&   list,
-                                       const std::string&        series_id,
-                                       std::vector<AmsTrayData>& trays,
-                                       int&                      box_count,
-                                       std::string&              error)
+bool QidiPrinterAgent::fetch_slot_info(const std::string&          base_url,
+                                       const std::string&          api_key,
+                                       const QidiFilamentList&     list,
+                                       const std::string&          series_id,
+                                       std::vector<AmsTrayData>&   trays,
+                                       std::optional<AmsTrayData>& external_spool,
+                                       int&                        box_count,
+                                       std::string&                error)
 {
     const std::string url = join_url(base_url, "/" + qidi_box_query_path());
 
@@ -207,9 +253,15 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
     if (!parse_qidi_box_status(response_body, list, box, error)) {
         return false;
     }
+    // Newer firmware reports the external spool in multi_color_controller's "extra" object; older firmware has
+    // none, and its external spool is left as it was
+    const auto status       = nlohmann::json::parse(response_body, nullptr, false, true).at("result").at("status");
+    const bool has_external = status.contains(nlohmann::json::json_pointer("/multi_color_controller/extra"));
+    // A Box that is turned off keeps its slots: a print from the external spool turns it off, and one from a slot
+    // turns it back on (build_tool_slot_script)
     box_count = box.box_count;
-    if (box_count == 0 || !box.enable_box) {
-        error = "Qidi box/MMU is disabled or not present";
+    if (box_count == 0 && !has_external) {
+        error = "Qidi box/MMU is not present";
         return false;
     }
 
@@ -225,6 +277,13 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         return map_filament_type_to_setting_id(tray_type);
     };
 
+    // The type set on the printer's screen, as QIDI's filament list gives it ("PAKV" for a Nylon Kevlar the owner
+    // added), so a spool syncs to a preset of that type; its family only when the printer has none.
+    auto* bundle        = GUI::wxGetApp().preset_bundle;
+    auto  sync_material = [bundle](const std::string& type) {
+        return bundle != nullptr ? slot_material(bundle->filaments, type) : MaterialType::family(type);
+    };
+
     for (const QidiBoxSlot& slot : box.slots) {
         AmsTrayData tray;
         tray.slot_index   = slot.index;
@@ -232,23 +291,12 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         tray.has_filament = slot.has_filament;
 
         if (tray.has_filament) {
-            // The type set on the printer's screen, as QIDI's filament list gives it ("PAKV" for a Nylon Kevlar the owner
-            // added), so the slot syncs to a preset of that type; its family only when the printer has none.
-            auto* bundle   = GUI::wxGetApp().preset_bundle;
-            tray.tray_type = bundle != nullptr ? slot_material(bundle->filaments, slot.type) : MaterialType::family(slot.type);
+            tray.tray_type = sync_material(slot.type);
 
-            // Try Qidi-specific setting ID first; fall back to visible preset by type
-            std::string setting_id = build_setting_id(slot.filament_number, slot.vendor, tray.tray_type);
-            if (!bundle) {
-                tray.tray_info_idx = setting_id;
-            } else if (!setting_id.empty() && has_usable_preset_id_for_type(bundle->filaments, setting_id, tray.tray_type)) {
-                tray.tray_info_idx = setting_id;
-            } else {
-                tray.tray_info_idx = resolve_filament_id_for_tray(bundle->filaments,
-                                                                  tray.tray_type,
-                                                                  slot.vendor == 1 ? "QIDI" : "",
-                                                                  tray.tray_color);
-            }
+            const std::string setting_id = build_setting_id(slot.filament_number, slot.vendor, tray.tray_type);
+            tray.tray_info_idx = bundle != nullptr ? find_filament_id(bundle->filaments, slot.product, slot.type, setting_id,
+                                                                      slot.vendor == 1 ? "QIDI" : "") :
+                                                     setting_id;
 
             BOOST_LOG_TRIVIAL(info) << "QidiPrinterAgent::fetch_slot_info: slot " << slot.index
                                     << " raw_filament " << slot.filament_number
@@ -263,7 +311,63 @@ bool QidiPrinterAgent::fetch_slot_info(const std::string&        base_url,
         trays.push_back(tray);
     }
 
+    external_spool.reset();
+    if (has_external) {
+        AmsTrayData   spool;
+        ExternalSpool info;
+        spool.has_filament = parse_external_spool(status, info);
+        if (spool.has_filament) {
+            spool.tray_type = sync_material(info.type);
+            if (bundle != nullptr)
+                spool.tray_info_idx = find_filament_id(bundle->filaments, info.name, info.type, "");
+            spool.tray_color = info.colors.empty() ? "FFFFFFFF" : info.colors.front();
+            if (info.colors.size() > 1)
+                spool.tray_colors = info.colors;
+        }
+        external_spool = spool;
+    }
+
     return true;
+}
+
+bool QidiPrinterAgent::parse_external_spool(const nlohmann::json& status, ExternalSpool& spool)
+{
+    const nlohmann::json::json_pointer info_ptr("/multi_color_controller/extra/filament_info");
+    if (!status.contains(info_ptr) || !status[info_ptr].is_object())
+        return false;
+    const auto& info  = status[info_ptr];
+    auto        field = [&](const char* key) {
+        return info.contains(key) && info[key].is_string() ? boost::trim_copy(info[key].get<std::string>()) : std::string();
+    };
+
+    spool      = ExternalSpool{};
+    spool.type = field("filament_type");
+    if (spool.type.empty())
+        return false;
+    const std::string vendor  = field("vendor_str");
+    const std::string product = field("filament_str");
+    if (!vendor.empty() && !product.empty())
+        spool.name = vendor + " " + product;
+    if (info.contains("color_rgb_str") && info["color_rgb_str"].is_array()) {
+        for (const auto& color : info["color_rgb_str"])
+            if (color.is_string() && !color.get<std::string>().empty())
+                spool.colors.push_back(color.get<std::string>());
+    }
+    return true;
+}
+
+std::string QidiPrinterAgent::find_filament_id(const PresetCollection& filaments,
+                                               const std::string&      filament_name,
+                                               const std::string&      type,
+                                               const std::string&      setting_id,
+                                               const std::string&      vendor)
+{
+    if (auto id = find_filament_id_by_name(filaments, filament_name, type); !id.empty())
+        return id;
+    const std::string material = slot_material(filaments, type);
+    if (has_usable_preset_id_for_type(filaments, setting_id, material))
+        return setting_id;
+    return resolve_filament_id_for_tray(filaments, material, vendor);
 }
 
 bool QidiPrinterAgent::fetch_filament_list(const std::string& base_url,
@@ -306,6 +410,22 @@ bool QidiPrinterAgent::fetch_filament_list(const std::string& base_url,
 
     list = parse_qidi_filament_list(response_body);
     return !list.colors.empty();
+}
+
+bool QidiPrinterAgent::preset_matches_slot(const std::string& preset_name,
+                                           const std::string& preset_type,
+                                           const std::string& slot_name,
+                                           const std::string& slot_type)
+{
+    if (slot_name.empty() || slot_type.empty())
+        return false;
+    // Never sync a preset for a different material, even when the names agree
+    if (!boost::iequals(boost::trim_copy(preset_type), boost::trim_copy(slot_type)))
+        return false;
+    // Drop the "@<printer> <nozzle>" suffix that per-printer system presets carry
+    std::string bare = preset_name.substr(0, preset_name.find('@'));
+    boost::trim(bare);
+    return boost::iequals(bare, boost::trim_copy(slot_name));
 }
 
 std::string QidiPrinterAgent::map_filament_type_to_setting_id(const std::string& filament_type)
