@@ -26,6 +26,7 @@
 #include <wx/gdicmn.h>
 #include <wx/image.h>
 #include <wx/panel.h>
+#include <wx/window.h>
 #include <wx/dcclient.h>
 #include <wx/debug.h>
 #include <wx/settings.h>
