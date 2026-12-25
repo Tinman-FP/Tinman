@@ -18243,6 +18243,35 @@ static void print_calibration_with_edited_filament(Model &model)
                                                  *slot + 1, edited));
 }
 
+// Tinman: picking a slot's filament in the sidebar leaves the Filament tab on the one the slot held before. A calibration
+// changes the filament open there, so it changed one that no slot holds and tested nothing: a 310 C tower for PET-CF
+// edited an ABS profile (FibreSeek report, 2026-12-25). The tab now opens the filament of the slot it was last opened
+// from first. A filament with unsaved changes stays open, and the test then says that no slot holds it.
+static void open_loaded_filament_for_calibration()
+{
+    PresetBundle &bundle = *wxGetApp().preset_bundle;
+    Tab          *tab    = wxGetApp().get_tab(Preset::TYPE_FILAMENT);
+    const size_t  slots  = std::min(bundle.filament_presets.size(), bundle.num_physical_filaments());
+    if (slots < 2 || tab == nullptr || tab->current_preset_is_dirty())
+        return;
+    const std::vector<std::string> slot_presets(bundle.filament_presets.begin(), bundle.filament_presets.begin() + slots);
+    TabPresetComboBox             *combo       = tab->get_combo_box();
+    const int                      editor_slot = combo ? combo->get_filament_idx() : -1;
+    if (calibration_filament_slot(slot_presets, bundle.filaments.get_selected_preset_name(), editor_slot))
+        return;
+    const size_t slot = editor_slot >= 0 && size_t(editor_slot) < slots ? size_t(editor_slot) : 0;
+    if (tab->select_preset(slot_presets[slot]) && combo)
+        combo->set_filament_idx(int(slot));
+}
+
+int Plater::new_calibration_project(const wxString &name)
+{
+    const int result = new_project(false, false, name);
+    if (result != wxID_CANCEL)
+        open_loaded_filament_for_calibration();
+    return result;
+}
+
 void Plater::_calib_apply_belt_mode()
 {
     double angle_rad = 0.;
@@ -18356,7 +18385,7 @@ void Plater::calib_pa(const Calib_Params& params)
         }
     }
     const auto calib_pa_name = _L("Pressure Advance Test");
-    if (new_project(false, false, calib_pa_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_pa_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     auto print_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
@@ -18745,7 +18774,7 @@ void Plater::calib_adaptive_pa_check()
         return;
     }
 
-    if (new_project(false, false, _L("Adaptive Pressure Advance Check")) == wxID_CANCEL)
+    if (new_calibration_project(_L("Adaptive Pressure Advance Check")) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     // The new project drops the measurements if the user chose to discard the filament's unsaved changes.
@@ -18808,7 +18837,7 @@ static bool layer_height_test_is_possible(Plater* plater)
 
 bool Plater::calib_layer_ladder(const LayerHeightLimits& limits)
 {
-    if (!layer_height_test_is_possible(this) || new_project(false, false, _L("Layer Height Ladder")) == wxID_CANCEL)
+    if (!layer_height_test_is_possible(this) || new_calibration_project(_L("Layer Height Ladder")) == wxID_CANCEL)
         return false;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (!add_model(false, Slic3r::resources_dir() + "/calib/layer_height/layer_ladder.stl"))
@@ -18837,7 +18866,7 @@ bool Plater::calib_layer_ladder(const LayerHeightLimits& limits)
 
 bool Plater::calib_layer_height_comparison(float quality)
 {
-    if (!layer_height_test_is_possible(this) || new_project(false, false, _L("Adaptive Layer Height Comparison")) == wxID_CANCEL)
+    if (!layer_height_test_is_possible(this) || new_calibration_project(_L("Adaptive Layer Height Comparison")) == wxID_CANCEL)
         return false;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
 
@@ -19047,7 +19076,7 @@ void Plater::calib_flowrate(bool is_linear, int pass, InfillPattern pattern) {
     } else
         calib_name = wxString::Format(_L("Flowrate Test - Pass%d"), pass);
 
-    if (new_project(false, false, calib_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_name) == wxID_CANCEL)
         return;
 
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
@@ -19117,7 +19146,7 @@ void Plater::calib_temp(const Calib_Params& params) {
     }
 
     const auto calib_temp_name = _L("Nozzle temperature test");
-    if (new_project(false, false, calib_temp_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_temp_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Temp_Tower)
@@ -19395,7 +19424,7 @@ void Plater::_calib_temp_belt_sectioned(const Calib_Params& params, double belt_
 void Plater::calib_max_vol_speed(const Calib_Params& params)
 {
     const auto calib_vol_speed_name = _L("Max volumetric speed test");
-    if (new_project(false, false, calib_vol_speed_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_vol_speed_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Vol_speed_Tower)
@@ -19478,7 +19507,7 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
 void Plater::calib_retraction(const Calib_Params& params)
 {
     const auto calib_retraction_name = _L("Retraction");
-    if (new_project(false, false, calib_retraction_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_retraction_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Retraction_tower)
@@ -19549,7 +19578,7 @@ void Plater::calib_retraction(const Calib_Params& params)
 void Plater::calib_VFA(const Calib_Params& params)
 {
     const auto calib_vfa_name = _L("VFA test");
-    if (new_project(false, false, calib_vfa_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_vfa_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_VFA_Tower)
@@ -19681,7 +19710,7 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
 void Plater::calib_input_shaping_freq(const Calib_Params& params)
 {
     const auto calib_input_shaping_name = _L("Input shaping Frequency test");
-    if (new_project(false, false, calib_input_shaping_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_input_shaping_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Input_shaping_freq)
@@ -19750,7 +19779,7 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
 void Plater::calib_input_shaping_damp(const Calib_Params& params)
 {
     const auto calib_input_shaping_name = _L("Input shaping Damping test");
-    if (new_project(false, false, calib_input_shaping_name) == wxID_CANCEL)
+    if (new_calibration_project(calib_input_shaping_name) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Input_shaping_damp)
@@ -19818,7 +19847,7 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
 void Plater::Calib_Cornering(const Calib_Params& params)
 {
     const auto Calib_Cornering = _L("Cornering test");
-    if (new_project(false, false, Calib_Cornering) == wxID_CANCEL)
+    if (new_calibration_project(Calib_Cornering) == wxID_CANCEL)
         return;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     if (params.mode != CalibMode::Calib_Cornering)
