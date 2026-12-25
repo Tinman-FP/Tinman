@@ -659,6 +659,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
             Total_Wipe_Tower_Filament_Placeholder,
             Moving_Unretract_Start,
             Moving_Unretract_End,
+            Fibreseek_Print_Info_Placeholder,
         };
 
         static const std::string& reserved_tag(ETags tag) { return reserved_tag(tag, s_IsBBLPrinter); }
@@ -1498,6 +1499,9 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         // role whatever the filament ids. GCode sets them for an export; reprocessing a file takes them from the
         // file's config.
         void set_fibreseek_tool_filaments(const FibreseekToolFilaments &filaments) { m_fibreseek_tool_filaments = filaments; }
+        // The job's time, filament, layers and printed area in the line a FibreSeek printer reads them from; empty
+        // when nothing is printed. Lengths are in metres, weights in grams.
+        std::string fibreseek_print_info(const std::vector<double> &filament_mm, const std::vector<double> &filament_g) const;
         // Locates extrusions in the objects and bodies it numbers, those objects listed beforehand.
         void set_mass_locator(MassLocator locator, std::vector<GCodeProcessorResult::ObjectMass> objects)
         {

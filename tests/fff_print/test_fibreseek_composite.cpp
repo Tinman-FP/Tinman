@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include <boost/filesystem/operations.hpp>
+#include <nlohmann/json.hpp>
 
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ClipperUtils.hpp"
@@ -43,6 +45,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/calib.hpp"
 #include "libslic3r/libslic3r.h"
 #include "test_helpers.hpp"
 #include "test_utils.hpp"
@@ -1272,3 +1275,199 @@ TEST_CASE("A FibreSeek start G-code that heats the plastic tool itself keeps it 
     CHECK(count(gcode, "\nM109 ") == 1);
 }
 
+namespace {
+
+// The lines a FibreSeek printer reads its preheat temperatures from, as its firmware expects them.
+std::string preflight_header(const std::string &mode, int t0, int t1, int bed, int chamber)
+{
+    return "; TINMAN_FIBRESEEK_PREFLIGHT_V1\n"
+           "; Generated with Tinman; OEM metadata wire format only, not a Rocket slice\n"
+           "; Metadata compatibility: FibreSeek Rocket Slicer v1.4 on Tinman export\n"
+           "; PRINTING_MODE: " + mode + "\n"
+           "; Preflight temperature: M109 S" + std::to_string(t0) + " T0\n"
+           "; Preflight temperature: M109 S" + std::to_string(t1) + " T1\n"
+           "; Preflight temperature: M190 S" + std::to_string(bed) + "\n"
+           "; Preflight temperature: M141 S" + std::to_string(chamber) + "\n";
+}
+
+// The print summary, which is the file's last line.
+nlohmann::json print_info(const std::string &gcode)
+{
+    const std::string tag = "\n; PRINTINFO: ";
+    const size_t      at  = gcode.rfind(tag);
+    REQUIRE(at != std::string::npos);
+    CHECK(gcode.find('\n', at + 1) + 1 == gcode.size());
+    return nlohmann::json::parse(gcode.substr(at + tag.size()));
+}
+
+// Where the file extrudes along X or Y, from its first layer on.
+BoundingBoxf printed_area(const std::string &gcode)
+{
+    static const std::regex word(R"(([XYE])(-?[0-9.]+))");
+    BoundingBoxf            area;
+    Vec2d                   at = Vec2d::Zero();
+    std::istringstream      stream(gcode);
+    bool                    printing = false;
+    for (std::string line; std::getline(stream, line);) {
+        printing |= line == ";LAYER_CHANGE";
+        if (line.rfind("G1 ", 0) != 0 && line.rfind("G0 ", 0) != 0)
+            continue;
+        const std::string code = line.substr(0, line.find(';'));
+        Vec2d             to   = at;
+        double            e    = 0.;
+        for (std::sregex_iterator it(code.begin(), code.end(), word), end; it != end; ++it)
+            ((*it)[1] == "X" ? to.x() : (*it)[1] == "Y" ? to.y() : e) = std::stod((*it)[2]);
+        if (printing && e > 0. && to != at) {
+            area.merge(at);
+            area.merge(to);
+        }
+        at = to;
+    }
+    return area;
+}
+
+} // namespace
+
+TEST_CASE("A plastic-only FibreSeek job tells the printer not to preheat the fibre nozzle", "[Fibreseek][FibreseekSlicing]")
+{
+    // The printer heats and primes both nozzles from the file's header before it runs the file. Without one it
+    // takes the first nozzle temperature it finds for T0, the fibre tool.
+    const unsigned int materials = GENERATE(1u, 2u);
+    const bool         chamber   = GENERATE(false, true);
+    const double       plate_x   = GENERATE(0., 400.);
+    CAPTURE(materials, chamber, plate_x);
+    DynamicPrintConfig config = plastic_only_config("", materials, true);
+    const bool         two    = materials == 2;
+    config.set_deserialize_strict({
+        { "nozzle_temperature_initial_layer", two ? "261,274" : "261" },
+        { "nozzle_temperature", two ? "259,272" : "259" },
+        { "curr_bed_type", "High Temp Plate" },
+        { "hot_plate_temp_initial_layer", two ? "83,71" : "83" },
+        { "hot_plate_temp", two ? "83,71" : "83" },
+        { "support_chamber_temp_control", "1" },
+        { "activate_chamber_temp_control", chamber ? (two ? "1,1" : "1") : (two ? "0,0" : "0") },
+        { "chamber_temperature", two ? "45,45" : "45" },
+        // Priming in the start G-code is no part of the printed area.
+        { "machine_start_gcode", "G1 X95 Y95 E5 F900\n" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    print.set_plate_origin({ plate_x, 0., 0. });
+    GCodeProcessorResult result;
+    const std::string    gcode  = Test::gcode(print, &result);
+    const std::string    header = preflight_header("Plastic Only", 0, 261, 83, chamber ? 45 : 0);
+    CHECK(gcode.substr(0, header.size()) == header);
+    CHECK(count(gcode, "; Preflight temperature: ") == 4);
+    // The printer reads one slicer's lines. Tinman names itself in its own.
+    CHECK_THAT(gcode, ContainsSubstring("\n; generated by Tinman "));
+    CHECK(count(gcode, "; generated by OrcaSlicer ") == 0);
+
+    const nlohmann::json info = print_info(gcode);
+    INFO(info.dump());
+    const float time = result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    CHECK(info["time"] == int(std::round(time)));
+    CHECK(info["model_info"]["total_layers"] == 20);
+    CHECK(info["model_info"]["total_height"] == 4.);
+    CHECK(info["model_info"]["macro_layer_height"] == 0.2);
+    CHECK(info["extruders"]["0"]["nozzle_diameter"] == 0.7);
+    CHECK(info["extruders"]["0"]["p"]["length"] == 0.);
+    CHECK(info["extruders"]["0"]["f"].is_null());
+    CHECK(info["extruders"]["1"]["nozzle_diameter"] == 0.4);
+    CHECK(info["extruders"]["1"]["p"]["name"] == "PCTG");
+    CHECK(info["extruders"]["1"]["f"].is_null());
+    const double volume = result.print_statistics.total_volumes_per_extruder.at(0);
+    CHECK_THAT(info["extruders"]["1"]["p"]["length"].get<double>(),
+               Catch::Matchers::WithinAbs(volume / (PI * 0.875 * 0.875) / 1000., 0.002));
+
+    const BoundingBoxf area = printed_area(gcode);
+    REQUIRE(area.defined);
+    const nlohmann::json &low = info["model_info"]["boundingbox_min"], &high = info["model_info"]["boundingbox_max"];
+    CHECK_THAT(low["X"].get<double>(), Catch::Matchers::WithinAbs(area.min.x(), 0.002));
+    CHECK_THAT(low["Y"].get<double>(), Catch::Matchers::WithinAbs(area.min.y(), 0.002));
+    CHECK_THAT(high["X"].get<double>(), Catch::Matchers::WithinAbs(area.max.x(), 0.002));
+    CHECK_THAT(high["Y"].get<double>(), Catch::Matchers::WithinAbs(area.max.y(), 0.002));
+    CHECK(low["Z"] == 0.);
+    CHECK(high["Z"] == 4.);
+
+    // Tinman still reads its own file: the settings, and the time and filament.
+    ScopedTemporaryFile file(".gcode");
+    std::ofstream(file.string()) << gcode;
+    DynamicPrintConfig read;
+    read.load_from_gcode_file(file.string(), ForwardCompatibilitySubstitutionRule::Disable);
+    CHECK(read.opt_string("filament_type", 0u) == "PCTG");
+    GCodeProcessor processor;
+    processor.process_file(file.string());
+    check_only_material_1_used(processor.result());
+}
+
+TEST_CASE("A pressure advance line test gives a FibreSeek printer the area it draws on", "[Fibreseek][FibreseekSlicing]")
+{
+    // The printer probes its bed mesh over this area. The test's object only stands in for the lines.
+    const bool numbers = GENERATE(false, true);
+    CAPTURE(numbers);
+    Print print;
+    Model model;
+    init_plate(print, model, plastic_only_config("", 1, true));
+    Calib_Params params;
+    params.mode          = CalibMode::Calib_PA_Line;
+    params.start         = 0.;
+    params.end           = 0.02;
+    params.step          = 0.002;
+    params.print_numbers = numbers;
+    print.set_calib_params(params);
+    const std::string    gcode = Test::gcode(print);
+    const nlohmann::json info  = print_info(gcode);
+    INFO(info.dump());
+    const BoundingBoxf area = printed_area(gcode);
+    REQUIRE(area.defined);
+    const nlohmann::json &low = info["model_info"]["boundingbox_min"], &high = info["model_info"]["boundingbox_max"];
+    CHECK_THAT(low["X"].get<double>(), Catch::Matchers::WithinAbs(area.min.x(), 0.002));
+    CHECK_THAT(low["Y"].get<double>(), Catch::Matchers::WithinAbs(area.min.y(), 0.002));
+    CHECK_THAT(high["X"].get<double>(), Catch::Matchers::WithinAbs(area.max.x(), 0.002));
+    CHECK_THAT(high["Y"].get<double>(), Catch::Matchers::WithinAbs(area.max.y(), 0.002));
+    // One layer of lines, and the numbers on a second one.
+    const double height = numbers ? 0.4 : 0.2;
+    CHECK_THAT(high["Z"].get<double>(), Catch::Matchers::WithinAbs(height, 0.001));
+    CHECK_THAT(info["model_info"]["total_height"].get<double>(), Catch::Matchers::WithinAbs(height, 0.001));
+    CHECK(info["model_info"]["total_layers"] == (numbers ? 2 : 1));
+}
+
+TEST_CASE("A fibre job preheats each FibreSeek nozzle to its own temperature", "[Fibreseek][FibreseekSlicing]")
+{
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict({
+        { "plastic_nozzle_diameter", "0.4" },
+        { "composite_nozzle_diameter", "0.7" },
+        { "nozzle_temperature_initial_layer", "261,274" },
+        { "nozzle_temperature", "259,272" },
+        { "fiber_nozzle_temperature_preheat", "0,271" },
+        { "curr_bed_type", "High Temp Plate" },
+        { "hot_plate_temp_initial_layer", "83,83" },
+        { "hot_plate_temp", "83,83" },
+        { "chamber_temperature", "0,0" },
+        { "continuous_fiber_name", "Test strand" },
+        { "continuous_fiber_linear_density", "66" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    const std::string gcode = Test::gcode(print);
+    // The marker stays the first line, for the tools that look for it there.
+    const std::string start = "; ORCA_CODEX_NATIVE_FIBER_PLANNER_MERGED\n" + preflight_header("Plastic and Composite", 271, 261, 83, 0);
+    CHECK(gcode.substr(0, start.size()) == start);
+    CHECK(count(gcode, "; PRINTING_MODE: ") == 1);
+    CHECK(count(gcode, "; generated by OrcaSlicer ") == 0);
+    // The file's own commands ask for the same.
+    CHECK(count(gcode, "\nM104 S271 T0\n") >= 1);
+    CHECK(count(gcode, "\nM109 S261 T1\n") >= 1);
+
+    const nlohmann::json info = print_info(gcode);
+    INFO(info.dump());
+    CHECK(info["extruders"]["0"]["f"]["name"] == "Test strand");
+    const double strand_m = info["extruders"]["0"]["f"]["length"].get<double>();
+    CHECK(strand_m > 0.);
+    CHECK_THAT(info["extruders"]["0"]["f"]["weight"].get<double>(), Catch::Matchers::WithinAbs(strand_m * 0.066, 0.001));
+    CHECK(info["extruders"]["1"]["p"]["name"] == "PCTG");
+    CHECK(info["extruders"]["1"]["p"]["length"].get<double>() > 0.);
+}

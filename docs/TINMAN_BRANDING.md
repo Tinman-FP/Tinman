@@ -24,7 +24,8 @@ copying or signing an application.
   queries retain that compatibility version.
 - G-code has a real Tinman generator/version line plus a separate OrcaSlicer
   compatibility line for older printer metadata parsers. Do not put Tinman's
-  calendar version on that compatibility line.
+  calendar version on that compatibility line. FibreSeek jobs carry their
+  printer's own header instead of it (docs/fiberseek-gcode-contract.md).
 - OrcaFilamentLibrary vendor IDs, registered OAuth client IDs, credential-store
   names, translation catalogs, legacy migration paths and protocol keys retain
   their established spelling. Renaming these requires a separate migration or

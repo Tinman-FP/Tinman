@@ -482,6 +482,8 @@ protected:
     // Merges the overlay fibre into the finished plastic G-code at gcode_path, for a print that asks for it, and
     // has the processor read the result. The planner's summary is written next to final_path.
     void            plan_native_fiber_overlay(Print &print, const std::string &gcode_path, const std::string &final_path);
+    // The header lines a FibreSeek printer preheats its two tools from; empty for any other printer.
+    std::string     tinman_fiberseek_preflight(const Print &print, int bed_temperature, int chamber_temperature) const;
 
     static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object, bool skip_empty_first_layer = false);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);

@@ -677,6 +677,14 @@ def synthetic_radial_small_gear_hole_gcode() -> str:
 def synthetic_fiberseek_contract_gcode() -> str:
     return "\n".join(
         [
+            "; TINMAN_FIBRESEEK_PREFLIGHT_V1",
+            "; Generated with Tinman; OEM metadata wire format only, not a Rocket slice",
+            "; Metadata compatibility: FibreSeek Rocket Slicer v1.4 on Tinman export",
+            "; PRINTING_MODE: Plastic and Composite",
+            "; Preflight temperature: M109 S271 T0",
+            "; Preflight temperature: M109 S260 T1",
+            "; Preflight temperature: M190 S80",
+            "; Preflight temperature: M141 S0",
             ";FLAVOR:Marlin",
             "; nozzle_temperature = 260,275",
             "; nozzle_temperature_initial_layer = 260,275",
@@ -1546,6 +1554,24 @@ def main() -> int:
         fiber_tool_heating = re.findall(r"^M10[49] S[1-9]\d* T0\b.*$", plastic_only_merged, flags=re.MULTILINE)
         if fiber_tool_heating:
             raise SystemExit(f"Plastic-only plan heats the fibre tool: {fiber_tool_heating}")
+        # The printer preheats from the header, which follows the marker: the plan's own temperatures.
+        for merged, mode, t0 in ((contract_merged, "Plastic and Composite", 275), (plastic_only_merged, "Plastic Only", 0)):
+            header = "\n".join(
+                [
+                    "; ORCA_CODEX_NATIVE_FIBER_PLANNER_MERGED",
+                    "; TINMAN_FIBRESEEK_PREFLIGHT_V1",
+                    "; Generated with Tinman; OEM metadata wire format only, not a Rocket slice",
+                    "; Metadata compatibility: FibreSeek Rocket Slicer v1.4 on Tinman export",
+                    f"; PRINTING_MODE: {mode}",
+                    f"; Preflight temperature: M109 S{t0} T0",
+                    "; Preflight temperature: M109 S260 T1",
+                    "; Preflight temperature: M190 S80",
+                    "; Preflight temperature: M141 S35",
+                    "",
+                ]
+            )
+            if not merged.startswith(header) or merged.count("; Preflight temperature: ") != 4:
+                raise SystemExit(f"The merged file's preheat header is not at its top: {merged[:600]}")
         require_in_order(
             plastic_only_merged,
             [
