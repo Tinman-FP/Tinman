@@ -9,6 +9,7 @@
 #include "libslic3r/CommonDefs.hpp"
 #include "ExtrusionEntity.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Layer.hpp"
 #include "GCodeWriter.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/PrintBase.hpp"
@@ -36,6 +37,7 @@
 #include <boost/nowide/fstream.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/filesystem/path.hpp>
+#include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -258,7 +260,8 @@ const std::vector<std::string> GCodeProcessor::Reserved_Tags = {
     "@TOTAL_WIPE_TOWER_COST@",
     "@TOTAL_WIPE_TOWER_FILAMENT@",
     " MOVING_UNRETRACT_START",
-    " MOVING_UNRETRACT_END"
+    " MOVING_UNRETRACT_END",
+    "_GP_FIBRESEEK_PRINT_INFO_PLACEHOLDER"
 };
 
 const std::vector<std::string> GCodeProcessor::Reserved_Tags_compatible = {
@@ -293,7 +296,8 @@ const std::vector<std::string> GCodeProcessor::Reserved_Tags_compatible = {
     "@TOTAL_WIPE_TOWER_COST@",
     "@TOTAL_WIPE_TOWER_FILAMENT@",
     "MOVING_UNRETRACT_START",
-    "MOVING_UNRETRACT_END"
+    "MOVING_UNRETRACT_END",
+    "_GP_FIBRESEEK_PRINT_INFO_PLACEHOLDER"
 };
 
 
@@ -1296,6 +1300,74 @@ public:
     void reserve(size_t lines_count) { m_gcode_lines_map.reserve(lines_count); }
 };
 
+std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &filament_mm, const std::vector<double> &filament_g) const
+{
+    // The area that is printed on, in the file's own coordinates. The start and end G-code's moves don't count.
+    BoundingBoxf3 printed;
+    const auto    position = [this](const GCodeProcessorResult::MoveVertex &move) {
+        Vec3f offset(m_x_offset, m_y_offset, 0.f);
+        if (move.extruder_id < m_extruder_offsets.size())
+            offset += m_extruder_offsets[move.extruder_id];
+        return Vec3f(move.position - offset).cast<double>().eval();
+    };
+    for (size_t i = 1; i < m_result.moves.size(); ++i)
+        if (const auto &move = m_result.moves[i]; move.type == EMoveType::Extrude && move.extrusion_role != erCustom) {
+            printed.merge(position(m_result.moves[i - 1]));
+            printed.merge(position(move));
+        }
+    if (!printed.defined)
+        return {};
+
+    using nlohmann::json;
+    const auto rounded = [](double value) { return std::round(value * 1000.) / 1000.; };
+    const auto point   = [&rounded](const Vec3d &p, double z) {
+        return json{{"X", rounded(p.x())}, {"Y", rounded(p.y())}, {"Z", rounded(z)}};
+    };
+    const PrintConfig &config    = m_print->config();
+    const auto        &materials = config.filament_type.values;
+    const auto         plastic   = [&](int filament, double mm, double g) {
+        const bool known = mm > 0. && filament >= 0 && size_t(filament) < materials.size();
+        return json{{"name", known ? materials[filament] : std::string()}, {"length", rounded(mm / 1000.)}, {"weight", rounded(g)}};
+    };
+
+    // T0 prints the composite's plastic with the fibre, T1 every other filament.
+    const int composite = m_fibreseek_tool_filaments.fiber, fiber = m_orcaslicer_codex_continuous_fiber_filament_id;
+    double    t0_mm = 0., t0_g = 0., t1_mm = 0., t1_g = 0.;
+    int       t1_filament = m_fibreseek_tool_filaments.plastic;
+    for (int i = 0; i < int(filament_mm.size()); ++i) {
+        if (i == fiber || filament_mm[i] <= 0.)
+            continue;
+        (i == composite ? t0_mm : t1_mm) += filament_mm[i];
+        (i == composite ? t0_g : t1_g) += filament_g[i];
+        if (i != composite && t1_filament < 0)
+            t1_filament = i;
+    }
+    json strand; // null without fibre
+    if (const double length = m_orcaslicer_codex_continuous_fiber_path_length_mm; length > 0.)
+        strand = {{"name", config.continuous_fiber_name.value},
+                  {"length", rounded(length / 1000.)},
+                  // g/km. 0 when it isn't set: no weight rather than a guess.
+                  {"weight", rounded(length * std::max(config.continuous_fiber_linear_density.value, 0.) / 1e6)}};
+
+    double height = 0.;
+    for (const PrintObject *object : m_print->objects())
+        if (!object->layers().empty())
+            height = std::max(height, double(object->layers().back()->print_z));
+    const float time = m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    const json info{
+        {"extruders", {
+            {"0", {{"nozzle_diameter", config.composite_nozzle_diameter.value}, {"p", plastic(composite, t0_mm, t0_g)}, {"f", strand}}},
+            {"1", {{"nozzle_diameter", config.plastic_nozzle_diameter.value}, {"p", plastic(t1_filament, t1_mm, t1_g)}, {"f", nullptr}}}}},
+        {"model_info", {
+            {"total_layers", m_layer_id},
+            {"total_height", rounded(height)},
+            {"macro_layer_height", m_print->objects().empty() ? 0. : m_print->objects().front()->config().layer_height.value},
+            {"boundingbox_min", point(printed.min, 0.)},
+            {"boundingbox_max", point(printed.max, height)}}},
+        {"time", int(std::round(std::max(time, 0.f)))}};
+    return "; PRINTINFO: " + info.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+}
+
 void GCodeProcessor::run_post_process()
 {
     FilePtr in{ boost::nowide::fopen(m_result.filename.c_str(), "rb") };
@@ -1461,6 +1533,10 @@ void GCodeProcessor::run_post_process()
                 char buf[128];
                 sprintf(buf, "; total layer number: %u\n", m_layer_id);
                 export_line.append_line(buf);
+                processed = true;
+            }
+            else if (line == reserved_tag(ETags::Fibreseek_Print_Info_Placeholder)) {
+                export_line.append_line(fibreseek_print_info(filament_mm, filament_g));
                 processed = true;
             }
         }

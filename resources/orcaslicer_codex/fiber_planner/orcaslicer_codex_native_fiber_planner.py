@@ -93,6 +93,15 @@ INFILL_SOURCE_POLICIES = {"explicit", "generated-ribs", "plastic-traces"}
 # An area of the layer that gets no fiber (the slicer's "No fiber" setting): "x,y x,y ..." for its
 # contour and then each hole, separated by "|".
 NO_FIBER_AREA_PREFIX = "; NO_FIBER_AREA "
+# The header lines that a FibreSeek printer preheats its two tools from, as the slicer writes them at the
+# top of the file (tinman_fiberseek_preflight_header() in GCode.cpp).
+PREFLIGHT_HEADER_PREFIXES = (
+    "; TINMAN_FIBRESEEK_PREFLIGHT_V1",
+    "; Generated with Tinman; OEM metadata",
+    "; Metadata compatibility: ",
+    "; PRINTING_MODE: ",
+    "; Preflight temperature: ",
+)
 
 
 @dataclass
@@ -4163,6 +4172,27 @@ def part_fan_speed(line: str, current: str) -> str:
     return "0" if match.group(2) else match.group(1)
 
 
+def preflight_header(parsed: ParsedGCode, cfg: PlannerConfig, heat_fiber_tool: bool) -> list[str]:
+    """The slicer's preheat header for the planned job, which the merged file repeats above its own
+    commands. T0 stays at 0 for a plan without routes, as in emit_fiberseek_start_contract()."""
+    header: list[str] = []
+    for line in parsed.lines:
+        if not line.startswith(PREFLIGHT_HEADER_PREFIXES):
+            if header:
+                break
+            continue
+        if line.startswith("; PRINTING_MODE: "):
+            line = f"; PRINTING_MODE: {'Plastic and Composite' if heat_fiber_tool else 'Plastic Only'}"
+        elif re.match(r"^; Preflight temperature: M109 S\S+ T0$", line):
+            line = f"; Preflight temperature: M109 S{fmt_temp(cfg.fiber_nozzle_temperature if heat_fiber_tool else 0.0)} T0"
+        elif re.match(r"^; Preflight temperature: M109 S\S+ T1$", line):
+            line = f"; Preflight temperature: M109 S{fmt_temp(cfg.plastic_nozzle_temperature)} T1"
+        elif line.startswith("; Preflight temperature: M141 "):
+            line = f"; Preflight temperature: M141 S{fmt_temp(cfg.chamber_temperature)}"
+        header.append(line)
+    return header
+
+
 def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], cfg: PlannerConfig) -> str:
     by_layer: dict[int, list[FiberRoute]] = {}
     for route in routes:
@@ -4172,6 +4202,7 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
     used_g = fiber_mass_g(summary["total_length_mm"], cfg)
     output: list[str] = [
         "; ORCA_CODEX_NATIVE_FIBER_PLANNER_MERGED",
+        *preflight_header(parsed, cfg, heat_fiber_tool=bool(routes)),
         "; Experimental merged output. Validate tool ownership before live printing.",
         f"; ORCA_CODEX_NATIVE_FIBER_INPUT source={cfg.input_source} mode={cfg.reinforcement_mode} perimeters={int(cfg.generate_perimeters)} infill={int(cfg.generate_infill)} pattern={cfg.pattern}",
         f"; fiber_reinforcement_mode = {cfg.reinforcement_mode}",
@@ -4265,7 +4296,7 @@ def emit_append_after_layer(parsed: ParsedGCode, routes: Sequence[FiberRoute], c
         if line_index == end_insert_index:
             flush_layer(current_layer)
             maybe_insert_footer()
-        if raw_line.startswith(NO_FIBER_AREA_PREFIX):
+        if raw_line.startswith((NO_FIBER_AREA_PREFIX, *PREFLIGHT_HEADER_PREFIXES)):
             continue
         if raw_line.startswith(";LAYER_CHANGE"):
             flush_layer(current_layer)

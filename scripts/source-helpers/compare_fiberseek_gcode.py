@@ -124,6 +124,11 @@ def parse_config_comments(lines: list[str]) -> dict[str, str]:
 
 
 def infer_printing_mode(summary: dict[str, list[str]], config: dict[str, str]) -> str:
+    # Tinman's header names the mode as the printer knows it, "Plastic and Composite" for this one too.
+    if config.get("fiber_manufacturing_mode") == "composite_only" and "1" in (
+        config.get("fiber_generate_perimeters"), config.get("fiber_generate_infill")
+    ):
+        return "Composite Only"
     for key in ("printing_mode", "print_mode"):
         values = summary.get(key)
         if values:

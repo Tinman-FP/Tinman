@@ -421,6 +421,16 @@ static double tinman_float_at_or_default(const ConfigOptionFloats &option, size_
     return fallback;
 }
 
+// What the fibre tool, T0, is preheated to in a job with fibre.
+static int tinman_fiberseek_fiber_preheat_temperature(const PrintConfig &config)
+{
+    const size_t filament_id = config.fiber_nozzle_temperature_preheat.values.size() > 1 ||
+                               config.nozzle_temperature_initial_layer.values.size() > 1 ? 1 : 0;
+    return tinman_positive_int_at_or_default(
+        config.fiber_nozzle_temperature_preheat, filament_id,
+        tinman_positive_int_at_or_default(config.nozzle_temperature_initial_layer, filament_id, 270));
+}
+
 static int tinman_percent_to_pwm(double percent)
 {
     return int(std::lround(std::clamp(percent, 0.0, 100.0) * 255.0 / 100.0));
@@ -495,15 +505,33 @@ static double tinman_native_fiber_mass_g(double fiber_length_mm, const DynamicPr
     return fiber_length_mm * linear_density_g_per_km / 1000000.0;
 }
 
-static std::string tinman_native_fiber_merged_header(const Print &print, const DynamicPrintConfig &config)
+// The lines a FibreSeek printer reads from a file before it runs it, T0 being the fibre tool and T1 the
+// plastic tool. The printer heats both to these temperatures, then primes and cleans the ones above 0, ahead
+// of the file's own commands. Without them it takes the first nozzle temperature it finds as T0's, and so
+// heats and primes the fibre tool at the plastic's temperature. The wording is the printer's to match, so it
+// stays as it is (docs/fiberseek-gcode-contract.md).
+static std::string tinman_fiberseek_preflight_header(bool fiber, int t0_temperature, int t1_temperature, int bed_temperature, int chamber_temperature)
+{
+    std::string out;
+    out += "; TINMAN_FIBRESEEK_PREFLIGHT_V1\n";
+    out += "; Generated with Tinman; OEM metadata wire format only, not a Rocket slice\n";
+    out += "; Metadata compatibility: FibreSeek Rocket Slicer v1.4 on Tinman export\n";
+    out += Slic3r::format("; PRINTING_MODE: %s\n", fiber ? "Plastic and Composite" : "Plastic Only");
+    out += Slic3r::format("; Preflight temperature: M109 S%d T0\n", t0_temperature);
+    out += Slic3r::format("; Preflight temperature: M109 S%d T1\n", t1_temperature);
+    out += Slic3r::format("; Preflight temperature: M190 S%d\n", bed_temperature);
+    out += Slic3r::format("; Preflight temperature: M141 S%d\n", chamber_temperature);
+    return out;
+}
+
+// The marker comes first, for the tools that look for it there, then the printer's lines.
+static std::string tinman_native_fiber_merged_header(const Print &print, const DynamicPrintConfig &config, const std::string &preflight_header)
 {
     const TinmanNativeFiberGCodeSummary summary = tinman_native_fiber_gcode_summary(print);
     std::string out;
     out += "; ORCA_CODEX_NATIVE_FIBER_PLANNER_MERGED\n";
+    out += preflight_header;
     out += "; Generated with Tinman native FibreSeek composite-road planner\n";
-    out += tinman_native_composite_only_export_requested(config) ?
-        "; PRINTING_MODE: Composite Only\n" :
-        "; PRINTING_MODE: Plastic + Continuous Fiber Composite Roads\n";
     out += Slic3r::format("; continuous_fiber_route_count = %zu\n", summary.route_count);
     out += Slic3r::format("; continuous_fiber_layers = %zu\n", summary.layer_count);
     out += Slic3r::format("; continuous_fiber_used_mm = %.3f\n", summary.fiber_length_mm);
@@ -4052,6 +4080,31 @@ static std::string printer_filament_types(const PrintConfig &config)
     return any ? ConfigOptionStrings(names).serialize() : std::string();
 }
 
+std::string GCode::tinman_fiberseek_preflight(const Print &print, int bed_temperature, int chamber_temperature) const
+{
+    const std::optional<size_t> plastic = fibreseek_plastic_extruder(print.config());
+    if (!plastic)
+        return {};
+
+    // Each tool's temperature is that of the first filament it prints, and 0 for a tool the job leaves alone.
+    int t0 = 0, t1 = 0;
+    for (const unsigned int filament : m_writer.extruder_ids())
+        if (int &temperature = print.get_extruder_id(filament) == *plastic ? t1 : t0; temperature == 0)
+            temperature = m_config.nozzle_temperature_initial_layer.get_at(get_filament_config_index(int(filament)));
+
+    const bool fiber = continuous_fiber_requested(print.full_print_config());
+    if (fiber) {
+        // As in the fibre writer's own start commands. The overlay mode's planner writes T0's and the chamber's
+        // again, once it knows its routes.
+        t0 = tinman_fiberseek_fiber_preheat_temperature(m_config);
+        if (t1 == 0)
+            t1 = tinman_positive_int_at_or_default(m_config.nozzle_temperature_initial_layer, 0, 250);
+        for (const int temperature : m_config.chamber_temperature.values)
+            chamber_temperature = std::max(chamber_temperature, temperature);
+    }
+    return tinman_fiberseek_preflight_header(fiber, t0, t1, bed_temperature, chamber_temperature);
+}
+
 void GCode::plan_native_fiber_overlay(Print &print, const std::string &gcode_path, const std::string &final_path)
 {
     std::vector<std::string> warnings;
@@ -4941,8 +4994,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         imex_processed_gcode = this->placeholder_parser_process(
             "imex_mode_gcode", imex_active_mode_gcode, initial_extruder_id);
     // Tinman: the FibreSeek merged-planner marker must stay the first line of the file.
+    const std::string fiberseek_preflight_header = this->tinman_fiberseek_preflight(
+        print, compat_first_layer_bed_temp, activate_chamber_temp_control ? max_chamber_temp : 0);
     if (tinman_native_composite_export)
-        file.write(tinman_native_fiber_merged_header(print, print.full_print_config()));
+        file.write(tinman_native_fiber_merged_header(print, print.full_print_config(), fiberseek_preflight_header));
+    else
+        file.write(fiberseek_preflight_header);
 
     // Expand the file header only after the start-up placeholders and writer state are ready.
     // Use the regular custom G-code path so invalid placeholders report the template name.
@@ -4965,8 +5022,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Older Moonraker/Snapmaker metadata extractors only recognize
         // Prusa/Orca-style slicer names. Keep Tinman as the real generator,
         // but provide a compatibility identity so the printer UI can parse
-        // slicer metadata such as estimated print time.
-        file.write_format("; generated by OrcaSlicer %s on %s\n", SoftFever_VERSION, timestamp.c_str());
+        // slicer metadata such as estimated print time. A FibreSeek printer has
+        // its own lines above, and would read this one instead of them.
+        if (fiberseek_preflight_header.empty())
+            file.write_format("; generated by OrcaSlicer %s on %s\n", SoftFever_VERSION, timestamp.c_str());
         // Keep the print-time metadata close to the top of the file so older
         // Moonraker/Qidi builds can index it without scanning the footer.
         file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Estimated_Printing_Time_Placeholder).c_str());
@@ -5138,12 +5197,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     // adds tags for time estimators
     file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::First_Line_M73_Placeholder).c_str());
     if (tinman_native_composite_export) {
-        const size_t fiber_filament_id = m_config.fiber_nozzle_temperature_preheat.values.size() > 1 ? 1 :
-            (m_config.nozzle_temperature_initial_layer.values.size() > 1 ? 1 : 0);
-        const int fiber_temp = tinman_positive_int_at_or_default(
-            m_config.fiber_nozzle_temperature_preheat,
-            fiber_filament_id,
-            tinman_positive_int_at_or_default(m_config.nozzle_temperature_initial_layer, fiber_filament_id, 270));
+        const int fiber_temp = tinman_fiberseek_fiber_preheat_temperature(m_config);
         const int bed_temp = m_config.bed_temperature_formula == BedTempFormula::btfHighestTemp ?
             get_highest_bed_temperature(true, print) :
             get_bed_temperature(0, true, m_config.curr_bed_type);
@@ -5799,6 +5853,9 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
       file.write("\n");
     }
     file.write("\n");
+    // The print time, filament and printed area for a FibreSeek printer, known once the file is processed.
+    if (!fiberseek_preflight_header.empty())
+        file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Fibreseek_Print_Info_Placeholder).c_str());
 
     print.throw_if_canceled();
 }
