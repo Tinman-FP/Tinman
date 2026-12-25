@@ -1687,6 +1687,23 @@ std::vector<Preset*> PresetBundle::get_current_project_embedded_presets()
     return project_presets;
 }
 
+void PresetBundle::remember_slots_before_project(AppConfig &config, const std::string &printer_name)
+{
+    if (printer_name == this->printers.get_selected_preset_name()) {
+        m_slots_before_project = this->filament_presets;
+        return;
+    }
+    // As export_selections() writes them.
+    m_slots_before_project.clear();
+    std::string name = config.get_printer_setting(printer_name, PRESET_FILAMENT_NAME);
+    for (unsigned int i = 1; !name.empty(); ++i) {
+        m_slots_before_project.push_back(name);
+        char key[64];
+        snprintf(key, sizeof(key), "filament_%02u", i);
+        name = config.get_printer_setting(printer_name, key);
+    }
+}
+
 //BBS: reset project embedded presets
 void PresetBundle::reset_project_embedded_presets()
 {
@@ -1697,8 +1714,11 @@ void PresetBundle::reset_project_embedded_presets()
         prefer_printer = dynamic_cast<ConfigOptionString *>(inherits)->value;
     }
     // Tinman: a project's copy of a library preset hands its place back to that preset once the copies
-    // are gone, if the preset is still there and fits the printer; otherwise the defaults below apply.
+    // are gone, if the preset is still there and fits the printer. A filament that has no such preset
+    // hands its slot back to the filament it held before the project. Otherwise the defaults below apply.
     // The sources are read from the copies' names, so before they go.
+    const std::vector<std::string> slots_before = std::move(m_slots_before_project);
+    m_slots_before_project.clear();
     const std::string printer_source = this->printers.project_copy_source(this->printers.get_selected_preset_name());
     const std::string print_source   = this->prints.project_copy_source(this->prints.get_selected_preset_name());
     std::vector<std::string> filament_sources;
@@ -1750,10 +1770,16 @@ void PresetBundle::reset_project_embedded_presets()
     for (size_t i = 0; i < filament_presets.size(); ++ i)
     {
         Preset* selected_filament = this->filaments.find_preset(filament_presets[i], false);
-        if (!selected_filament && !filament_sources[i].empty()) {
-            const Preset *source = this->filaments.find_preset(filament_sources[i], false);
-            if (source != nullptr && source->is_visible && source->is_compatible) {
-                filament_presets[i] = source->name;
+        if (!selected_filament) {
+            const auto usable = [this](const std::string &name) {
+                const Preset *preset = name.empty() ? nullptr : this->filaments.find_preset(name, false);
+                return preset != nullptr && preset->is_visible && preset->is_compatible ? preset : nullptr;
+            };
+            const Preset *replacement = usable(filament_sources[i]);
+            if (replacement == nullptr && i < slots_before.size())
+                replacement = usable(slots_before[i]);
+            if (replacement != nullptr) {
+                filament_presets[i] = replacement->name;
                 continue;
             }
         }

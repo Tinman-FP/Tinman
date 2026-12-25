@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -114,6 +115,72 @@ TEST_CASE("A slot whose copy has no usable source keeps today's fallback", "[Pre
     bundle.filament_presets = {copy};
     bundle.reset_project_embedded_presets();
     CHECK(bundle.filament_presets == std::vector<std::string>{other});
+}
+
+TEST_CASE("A slot filled by a project's own filament gets back what it held before the project", "[Preset][ProjectCopy]")
+{
+    PresetBundle bundle;
+    AppConfig    config;
+    const std::string tuned    = library_preset(bundle.filaments, "TUNED - PCTG - r8").name;
+    const std::string other    = library_preset(bundle.filaments, "TUNED - PETG - r2").name;
+    const std::string fallback = library_preset(bundle.filaments, "Printer default filament").name;
+    const std::string mine     = library_preset(bundle.printers, "My printer 0.4").name;
+    const std::string another  = library_preset(bundle.printers, "Another printer 0.4").name;
+    for (const std::string &name : {mine, another})
+        bundle.printers.find_preset(name, false, true)->config.option<ConfigOptionStrings>("default_filament_profile", true)->values = {fallback};
+    REQUIRE(bundle.printers.select_preset_by_name(mine, true));
+    bundle.filament_presets = {other, tuned};
+
+    // A filament that is only in the project, so no library preset has its name.
+    const auto open_project = [&bundle, &other] {
+        const std::string name = "CANDIDATE 0.25 - r1";
+        Preset embedded(Preset::TYPE_FILAMENT, name, false);
+        embedded.config = bundle.filaments.default_preset().config;
+        embedded.config.set_key_value("filament_settings_id", new ConfigOptionStrings{name});
+        embedded.is_project_embedded = true;
+        embedded.is_external         = true;
+        bundle.load_project_embedded_presets({&embedded}, ForwardCompatibilitySubstitutionRule::Disable);
+        REQUIRE(bundle.filaments.find_preset(name, false) != nullptr);
+        bundle.filament_presets = {other, name, name};
+    };
+
+    SECTION("on the selected printer") {
+        bundle.remember_slots_before_project(config, mine);
+        open_project();
+        bundle.reset_project_embedded_presets();
+        // The third slot is new with the project, so it has nothing to go back to.
+        CHECK(bundle.filament_presets == std::vector<std::string>{other, tuned, fallback});
+
+        // The next project doesn't get this one's slots.
+        open_project();
+        bundle.reset_project_embedded_presets();
+        CHECK(bundle.filament_presets == std::vector<std::string>{other, fallback, fallback});
+    }
+    SECTION("on another printer, from the slots the app remembers for it") {
+        bundle.export_selections(config);
+        REQUIRE(bundle.printers.select_preset_by_name(another, true));
+        bundle.filament_presets = {other, other};
+        bundle.remember_slots_before_project(config, mine);
+        REQUIRE(bundle.printers.select_preset_by_name(mine, true));
+        open_project();
+        bundle.reset_project_embedded_presets();
+        CHECK(bundle.filament_presets == std::vector<std::string>{other, tuned, fallback});
+    }
+    SECTION("unless that filament no longer fits the printer") {
+        bundle.remember_slots_before_project(config, mine);
+        open_project();
+        bundle.filaments.find_preset(tuned, false, true)->is_compatible = false;
+        bundle.reset_project_embedded_presets();
+        CHECK(bundle.filament_presets == std::vector<std::string>{other, fallback, fallback});
+    }
+    SECTION("but a copy of a library preset still goes to that preset") {
+        bundle.remember_slots_before_project(config, mine);
+        const std::string copy = project_copy(bundle.filaments, other, "job.3mf", "fan_max_speed", new ConfigOptionFloats{10.},
+                                              PresetCollection::LoadAndSelect::Never);
+        bundle.filament_presets = {tuned, copy};
+        bundle.reset_project_embedded_presets();
+        CHECK(bundle.filament_presets == std::vector<std::string>{tuned, other});
+    }
 }
 
 TEST_CASE("Clearing a selected process or printer copy selects the preset it was copied from", "[Preset][ProjectCopy]")

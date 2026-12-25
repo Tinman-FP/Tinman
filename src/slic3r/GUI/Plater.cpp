@@ -10627,6 +10627,9 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                     for (std::string& id : ids->values)
                                         id = agent->to_orca_filament_id(id);
                             }
+                            // Tinman: closing the project gives the slots it fills back what they hold now.
+                            if (const auto *printer = config.option<ConfigOptionString>("printer_settings_id"))
+                                preset_bundle->remember_slots_before_project(*wxGetApp().app_config, printer->value);
                             preset_bundle->load_config_model(filename.string(), std::move(config), file_version, &published_config);
                             if (config_loaded_out != nullptr)
                                 *config_loaded_out = true;
