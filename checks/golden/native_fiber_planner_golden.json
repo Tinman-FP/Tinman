@@ -95,8 +95,8 @@
         }
       },
       "command_counts": {
-        "CLEAN_NOZZLE": 4,
-        "G0": 16,
+        "CLEAN_NOZZLE": 5,
+        "G0": 17,
         "G1": 33,
         "G21": 2,
         "G4": 3,
@@ -114,8 +114,8 @@
         "M2800": 3,
         "M400": 9,
         "M83": 2,
-        "MOVE_OUT_BRUSH_STATION": 4,
-        "MOVE_TO_BRUSH_STATION": 4,
+        "MOVE_OUT_BRUSH_STATION": 5,
+        "MOVE_TO_BRUSH_STATION": 5,
         "SET_PRESSURE_ADVANCE": 1,
         "SET_PRINT_STATS_INFO": 3,
         "SET_TOOL_CORNER_VELOCITY": 1,

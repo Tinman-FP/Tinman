@@ -565,6 +565,17 @@ static const char *const tinman_fiberseek_initial_plastic_tool_gcode =
     "; ORCA_CODEX_FIBERSEEK_INITIAL_PLASTIC_TOOL\n"
     "T1 ; switch extruder type to:PLASTIC\n";
 
+// The printer's own start sequence cleans the fibre nozzle only. The plastic nozzle heats up in the file and
+// oozes, so it is cleaned before its first line, as on each return to it in a fibre job. The lift keeps it off
+// the plate on the way to the brush, wherever the start G-code left it.
+static std::string tinman_fiberseek_initial_plastic_clean_gcode(double printable_height)
+{
+    return Slic3r::format("G0 Z%g F900\n", printable_height > 0. ? std::min(10., printable_height) : 10.) +
+           "MOVE_TO_BRUSH_STATION\n"
+           "CLEAN_NOZZLE\n"
+           "MOVE_OUT_BRUSH_STATION\n";
+}
+
 static std::string tinman_fiberseek_initial_plastic_gcode(
     int plastic_temperature,
     int bed_temperature,
@@ -5379,6 +5390,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Set initial extruder only after custom start G-code.
         // Ugly hack: Do not set the initial extruder if the extruder is primed using the MMU priming towers at the edge of the print bed.
         file.write(this->set_extruder(initial_extruder_id, 0.));
+        if (tinman_fiberseek_selects_plastic_tool(&print, m_tinman_fiberseek_plastic_filament, initial_extruder_id))
+            file.write(tinman_fiberseek_initial_plastic_clean_gcode(print.config().printable_height.value));
 
         // IMEX parallel modes only: emit PA for all secondary active tools.
         // In primary mode, regular tool-change PA handles each tool as it becomes active.

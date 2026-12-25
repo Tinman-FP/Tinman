@@ -1196,6 +1196,23 @@ void check_only_material_1_used(const GCodeProcessorResult &result)
         CHECK((filament == 0 || volume == 0.));
 }
 
+// What the file runs between the last plastic tool select before the first layer and that layer: the lines
+// that move Z or clean the nozzle.
+std::vector<std::string> initial_plastic_cleaning(const std::string &gcode)
+{
+    std::vector<std::string> steps;
+    std::istringstream       stream(gcode);
+    for (std::string line; std::getline(stream, line) && line != ";LAYER_CHANGE";) {
+        if (line == "T1 ; switch extruder type to:PLASTIC")
+            steps.clear();
+        else if (line.rfind("G0 Z", 0) == 0 || line.find("BRUSH_STATION") != std::string::npos || line == "CLEAN_NOZZLE")
+            steps.push_back(line);
+    }
+    return steps;
+}
+
+const std::vector<std::string> cleaned_at_z10{ "G0 Z10 F900", "MOVE_TO_BRUSH_STATION", "CLEAN_NOZZLE", "MOVE_OUT_BRUSH_STATION" };
+
 // The tool selected at the first move that extrudes is the plastic tool, by its managed command, and
 // was waited for. No nozzle temperature leaves the tool to whichever is active, and none heats T0.
 void check_plastic_tool_only(const std::string &gcode)
@@ -1251,6 +1268,9 @@ TEST_CASE("A plastic-only job on a two-tool FibreSeek printer selects and heats 
     GCodeProcessorResult result;
     const std::string    gcode = Test::gcode(print, &result);
     check_plastic_tool_only(gcode);
+    // The printer cleans only the fibre nozzle before it runs the file.
+    CHECK(initial_plastic_cleaning(gcode) == cleaned_at_z10);
+    CHECK(count(gcode, "\nCLEAN_NOZZLE\n") == 1);
 
     // The processor reads that T1 as material 1, in the export and from the file.
     check_only_material_1_used(result);
@@ -1273,6 +1293,25 @@ TEST_CASE("A FibreSeek start G-code that heats the plastic tool itself keeps it 
     const std::string gcode = Test::gcode(print);
     check_plastic_tool_only(gcode);
     CHECK(count(gcode, "\nM109 ") == 1);
+    CHECK(initial_plastic_cleaning(gcode) == cleaned_at_z10);
+}
+
+TEST_CASE("A composite FibreSeek job cleans the plastic nozzle before its first layer", "[Fibreseek][FibreseekSlicing]")
+{
+    // The start G-code leaves the nozzle at the plate, and a 6 mm printable height caps the lift.
+    const double       printable_height = GENERATE(250., 6.);
+    DynamicPrintConfig config           = composite_only_config();
+    config.set_deserialize_strict({
+        { "machine_start_gcode", "G1 Z0.3 F900\n" },
+        { "printable_height", printable_height > 10. ? "250" : "6" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    std::vector<std::string> expected = cleaned_at_z10;
+    if (printable_height < 10.)
+        expected.front() = "G0 Z6 F900";
+    CHECK(initial_plastic_cleaning(Test::gcode(print)) == expected);
 }
 
 namespace {
