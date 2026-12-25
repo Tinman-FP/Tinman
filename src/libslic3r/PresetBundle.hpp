@@ -415,6 +415,10 @@ public:
     PresetsConfigSubstitutions load_project_embedded_presets(std::vector<Preset*> project_presets, ForwardCompatibilitySubstitutionRule substitution_rule);
     std::vector<Preset*> get_current_project_embedded_presets();
     void reset_project_embedded_presets();
+    // Tinman: notes the filaments printer_name's slots hold before a project takes them over, for
+    // reset_project_embedded_presets() to give back: the live slots of the selected printer, or the ones
+    // config remembers for another.
+    void remember_slots_before_project(AppConfig &config, const std::string &printer_name);
 
     // What importing a file's settings replaces, so that an import which fails part-way, or whose
     // file is then rejected, can be undone without copying every preset.
@@ -1027,6 +1031,9 @@ private:
 
     // The live SelectionExportBlockers.
     int m_selection_export_blockers = 0;
+
+    // The filaments the slots held before the open project (remember_slots_before_project()).
+    std::vector<std::string> m_slots_before_project;
 
     // Helper function: save preset to bundle directory with common logic
     bool save_preset_to_bundle_dir(Preset& preset, PresetCollection* collection,
