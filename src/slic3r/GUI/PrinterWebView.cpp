@@ -496,7 +496,10 @@ void PrinterWebView::load_url(wxString& url, wxString apikey)
     m_credentials = credentials;
     set_printer_webview_credentials(m_browser, m_credentials);
 
-    if (this->IsShown()) {
+    // Orca: IsShownOnScreen(), not IsShown(): the idle prebuild builds this view inside the hidden
+    // Device tab, and a new panel counts as shown, so the page and its camera stream would start
+    // before the tab is opened. Show() loads the deferred page.
+    if (this->IsShownOnScreen()) {
         m_browser->LoadURL(url);
         m_url_deferred.clear();
     }

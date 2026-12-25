@@ -27,10 +27,10 @@ struct SnapmakerHeadState;
 //   GET  /server/info                      -- connection test, reads klippy_state
 //   POST /server/files/upload (multipart)  -- upload gcode (form fields: file, root, print,
 //                                             plateindex)
-//   POST /printer/print/start (json)       -- {"filename":"<name>.gcode"} starts print
 //   GET  /server/files/config/officiall_filas_list.cfg, /printer/objects/query
 //                                          -- read a QIDI Box (QidiBox.hpp)
 //   POST /printer/gcode/script (json)      -- saves a QIDI job's Box slots before it starts
+//   POST /printer/print/start (json)       -- filename and optional 1-based plateindex for 3MF
 //
 // Auth: Send X-Api-Key when `printhost_apikey` is non-empty. Without a key,
 // requests rely on Moonraker's `[authorization] trusted_clients`; `force_logins`
@@ -68,11 +68,11 @@ protected:
 
     void set_auth(Http &http) const;
     std::string make_url(const std::string &path) const;
-    bool start_print(wxString &error_msg, const std::string &filename) const;
     // Runs Klipper commands, one per line, through /printer/gcode/script.
     bool run_gcode_script(wxString &error_msg, const std::string &script) const;
     // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
     bool get_text(const std::string &path, std::string &body, std::string &error) const;
+    bool start_print(wxString &error_msg, const std::string &filename, const std::string &plateindex) const;
 };
 
 }

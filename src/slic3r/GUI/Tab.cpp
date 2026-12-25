@@ -411,10 +411,11 @@ void Tab::create_preset_tab()
         if (m_presets_choice) m_presets_choice->Show();
 
         m_btn_save_preset->Show();
-        m_btn_delete_preset->Show(); // ORCA: fixes delete preset button visible while search box focused
         m_undo_btn->Show();          // ORCA: fixes revert preset button visible while search box focused
         m_btn_search->Show();
         m_search_item->Hide();
+        m_searching = false;
+        update_btns_enabling();
 
         m_search_item->Refresh();
         m_search_item->Update();
@@ -445,6 +446,7 @@ void Tab::create_preset_tab()
          m_undo_btn->Hide();          // ORCA: fixes revert preset button visible while search box focused
          m_btn_search->Hide();
          m_search_item->Show();
+         m_searching = true;
 
          this->GetParent()->Refresh();
          this->GetParent()->Update();
@@ -1635,6 +1637,7 @@ void Tab::update_tab_ui(bool update_plater_presets)
 {
     if (m_presets_choice) {
         m_presets_choice->update();
+        update_btns_enabling();
         if (update_plater_presets)
             on_presets_changed();
     }
@@ -5122,7 +5125,8 @@ void TabFilament::update_filament_overrides_page(const DynamicPrintConfig* print
 
     for (const std::string& opt_key : opt_keys)
     {
-        const bool dependency_enabled = opt_key == "filament_retraction_length" || have_retract_length;
+        const bool dependency_enabled = have_retract_length || opt_key == "filament_retraction_length" ||
+                                        opt_key == "filament_retract_length_toolchange" || opt_key == "filament_retract_restart_extra_toolchange";
         bool is_checked = dependency_enabled;
         m_overrides_options[opt_key]->Enable(is_checked);
 
@@ -6730,7 +6734,7 @@ if (is_marlin_flavor)
         optgroup->append_single_option_line("imex_firmware_managed_zones", "printer_multimaterial_idex_iqex#firmware-managed-zones");
         optgroup->append_single_option_line("imex_gantry_count", "printer_multimaterial_idex_iqex#gantry-count");
         optgroup->append_single_option_line("imex_tools_per_gantry", "printer_multimaterial_idex_iqex#tools-per-gantry");
-        optgroup->append_single_option_line("imex_tool_layout", "printer_multimaterial_idex_iqex#tool-0-position");
+        optgroup->append_single_option_line("imex_tool_layout", "printer_multimaterial_idex_iqex#tool-1-position");
         optgroup->append_single_option_line("imex_nozzle_clearance_x", "printer_multimaterial_idex_iqex#nozzle-clearance-x");
         optgroup->append_single_option_line("imex_nozzle_clearance_y", "printer_multimaterial_idex_iqex#nozzle-clearance-y");
         optgroup->append_single_option_line("imex_carriage_margin", "printer_multimaterial_idex_iqex#safety-margin");
@@ -8061,19 +8065,17 @@ void Tab::update_btns_enabling()
     // we can delete any preset from the physical printer
     // and any user preset
     const Preset& preset = m_presets->get_edited_preset();
-    m_btn_delete_preset->Show((m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection())
-                              || preset.can_overwrite());
+    if (m_btn_delete_preset) {
+        const bool can_delete = (m_type == Preset::TYPE_PRINTER && m_preset_bundle->physical_printers.has_selection())
+                                || preset.can_overwrite();
+        // A hidden button has no room in the sizer until the toolbar is laid out again.
+        if (m_btn_delete_preset->Show(can_delete && !m_searching))
+            m_top_panel->Layout();
+    }
 
     //if (m_btn_edit_ph_printer)
     //    m_btn_edit_ph_printer->SetToolTip( m_preset_bundle->physical_printers.has_selection() ?
     //                                       _L("Edit physical printer") : _L("Add physical printer"));
-}
-
-void Tab::update_preset_choice()
-{
-    if (m_presets_choice)
-        m_presets_choice->update();
-    update_btns_enabling();
 }
 
 // Called by the UI combo box when the user switches profiles, and also to delete the current profile.
@@ -8378,7 +8380,13 @@ bool Tab::select_preset(
         if (m_type == Preset::TYPE_PRINTER && wxGetApp().app_config->get_bool("remember_printer_config") &&
             (delete_current || m_presets->get_selected_preset_name() != previous_preset)) {
             m_preset_bundle->update_selections(*wxGetApp().app_config);
-            wxGetApp().plater()->sidebar().on_filament_count_change(m_preset_bundle->filament_presets.size());
+            const size_t filament_count = m_preset_bundle->filament_presets.size();
+            wxGetApp().plater()->sidebar().on_filament_count_change(filament_count);
+            // Model paint and filament assignments past the new count must survive, so switching back restores them.
+            PartPlateList &plate_list = wxGetApp().plater()->get_partplate_list();
+            plate_list.set_filament_count(filament_count);
+            for (int i = 0; i < plate_list.get_plate_count(); ++i)
+                plate_list.get_plate(i)->update_first_layer_print_sequence(filament_count);
         }
         load_current_preset();
 
@@ -9002,10 +9010,6 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     if (made_afresh) {
         wxGetApp().plater()->sidebar().update_presets_from_to(m_type, curr_preset_name, new_preset->name);
     }
-
-    // If current profile is saved, "delete preset" button have to be enabled
-    m_btn_delete_preset->Show();
-    m_btn_delete_preset->GetParent()->Layout();
 
     if (m_type == Preset::TYPE_PRINTER)
         static_cast<TabPrinter*>(this)->m_initial_extruders_count = static_cast<TabPrinter*>(this)->m_extruders_count;

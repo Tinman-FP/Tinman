@@ -75,6 +75,7 @@ add_executable(${_TEST_NAME}_tests
     test_fibreseek_route_planner.cpp
     test_fibreseek_route_coupons.cpp
     test_geometry.cpp
+    test_measure.cpp
     test_kdtree.cpp
     test_lightning.cpp
     test_imex_arrange.cpp

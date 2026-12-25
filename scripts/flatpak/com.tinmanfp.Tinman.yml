@@ -122,6 +122,7 @@ modules:
       - type: git
         url: https://github.com/OrcaSlicer/Orca-deps-wxWidgets.git
         commit: b44c39c100975a0ac0e46f937aa3f3eae5e18631
+        disable-shallow-clone: true
 
   # OrcaSlicer C++ dependencies (built offline with pre-downloaded archives)
   - name: orca_deps

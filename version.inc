@@ -14,8 +14,8 @@ if(NOT DEFINED BBL_INTERNAL_TESTING)
 set(BBL_INTERNAL_TESTING "0")
 endif()
 # Upstream compatibility identity for profiles, 3MF files and updater protocols.
-# Never substitute Tinman's calendar version here. Tinman is merged with OrcaSlicer 2.5.1.
-set(SoftFever_VERSION "2.5.1")
+# Never substitute Tinman's calendar version here. Tinman is merged with OrcaSlicer 2.5.4.
+set(SoftFever_VERSION "2.5.4")
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)"
        SoftFever_VERSION_MATCH ${SoftFever_VERSION})
 set(ORCA_VERSION_MAJOR ${CMAKE_MATCH_1})
