@@ -9236,8 +9236,10 @@ void GUI_App::apply_keeped_preset_modifications()
 {
     PrinterTechnology printer_technology = preset_bundle->printers.get_edited_preset().printer_technology();
     for (Tab* tab : tabs_list) {
-        if (tab->supports_printer_technology(printer_technology))
+        if (tab->supports_printer_technology(printer_technology)) {
+            tab->discard_unselected_edits();
             tab->apply_config_from_cache();
+        }
     }
     load_current_presets(false);
 }
@@ -9328,6 +9330,10 @@ bool GUI_App::check_and_keep_current_preset_changes(const wxString& caption, con
                     tab->cache_config_diff(selected_options);
                     if (!is_called_from_configwizard)
                         tab->m_presets->discard_current_changes();
+                    else if (dlg.has_unselected_options())
+                        // Tinman: not yet, as the caller applies the cache later. A new project keeps its presets until
+                        // then, and kept the edits that the user left out as well.
+                        tab->mark_unselected_edits();
                 }
                 if (is_called_from_configwizard)
                     *postponed_apply_of_keeped_changes = true;

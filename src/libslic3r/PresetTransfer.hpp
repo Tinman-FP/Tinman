@@ -14,8 +14,12 @@ struct PresetTransferCache {
     DynamicPrintConfig config;
     std::vector<std::string> options;
     size_t extruder_count = 0;
+    // The user left some edits out. Staging options clears it, so set it after that.
+    bool has_unselected = false;
 
     void stage_options(const DynamicPrintConfig &source, const std::vector<std::string> &selected_options);
+    // Before the staged options are applied: undoes the preset's edits if the user left some out. True if it did.
+    bool discard_unselected(PresetCollection &presets);
     void swap(PresetTransferCache &other) noexcept;
 };
 
