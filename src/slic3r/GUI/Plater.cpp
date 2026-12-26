@@ -18853,7 +18853,7 @@ void Plater::calib_adaptive_pa_check()
                 return true;
         return false;
     };
-    const wxString no_readings = _L("This filament has no adaptive pressure advance measurements yet. Print the patterns and save their readings first.");
+    const wxString no_readings = _L("This filament has no adaptive pressure advance measurements yet. Print the test and save their readings first.");
     if (!has_adaptive_pa()) {
         show(no_readings);
         return;
