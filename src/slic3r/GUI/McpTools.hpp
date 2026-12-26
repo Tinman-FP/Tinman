@@ -52,6 +52,11 @@ nlohmann::json mcp_conflict_warning(const ConflictResult& conflict);
 // call that ran out of time there looked like a failed send. Throws McpError when the upload failed.
 std::optional<nlohmann::json> mcp_print_reply(nlohmann::json upload);
 
+// Makes the folder a file is about to be written to, as `mkdir -p` would, if it doesn't exist yet. Otherwise saving a
+// project fails without naming the folder, and an export on macOS blames a write-locked SD card. Throws McpError when
+// the folder can't be made.
+void mcp_make_parent_folder(const std::string& path);
+
 // change_settings' `values` in the order of `options`, the preset type's settings, where a setting comes before the ones
 // that changing it resets: support_type resets support_style.
 std::vector<std::pair<std::string, std::string>> mcp_ordered_settings(const nlohmann::json& values, const std::vector<std::string>& options);

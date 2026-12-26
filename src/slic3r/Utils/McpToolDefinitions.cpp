@@ -81,7 +81,8 @@ json build_definitions()
                                        {"path"})));
     tools.push_back(tool("new_project", "Starts a new, empty project.", object_schema({{"discard_changes", DISCARD}})));
     tools.push_back(tool("save_project",
-                         "Saves the project, to `path` if given (a .3mf), otherwise to its current file.",
+                         "Saves the project, to `path` if given (a .3mf), otherwise to its current file. A folder that doesn't "
+                         "exist yet is created.",
                          object_schema({{"path", {{"type", "string"}}}})));
     tools.push_back(tool("list_objects",
                          "The objects in the project: number, name, plate, filament slot, size, instances, bounds on the plate, "
