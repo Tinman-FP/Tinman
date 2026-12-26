@@ -1327,13 +1327,15 @@ std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &fila
         return json{{"X", rounded(p.x())}, {"Y", rounded(p.y())}, {"Z", rounded(z)}};
     };
     const PrintConfig &config    = m_print->config();
-    const auto        &materials = config.filament_type.values;
-    const auto         plastic   = [&](int filament, double mm, double g) {
-        const bool known = mm > 0. && filament >= 0 && size_t(filament) < materials.size();
-        return json{{"name", known ? materials[filament] : std::string()}, {"length", rounded(mm / 1000.)}, {"weight", rounded(g)}};
+    const double       strand_mm = m_orcaslicer_codex_continuous_fiber_path_length_mm;
+    const auto         plastic   = [&](int filament, double mm, double g, bool used) {
+        return json{{"name", used && filament >= 0 ? fibreseek_material_name(config, size_t(filament)) : std::string()},
+                    {"length", rounded(mm / 1000.)},
+                    {"weight", rounded(g)}};
     };
 
-    // T0 prints the composite's plastic with the fibre, T1 every other filament.
+    // T0 prints the composite's plastic with the fibre, T1 every other filament. The plastic that the fibre routes
+    // feed isn't counted as filament, so the fibre tells that the composite is used.
     const int composite = m_fibreseek_tool_filaments.fiber, fiber = m_orcaslicer_codex_continuous_fiber_filament_id;
     double    t0_mm = 0., t0_g = 0., t1_mm = 0., t1_g = 0.;
     int       t1_filament = m_fibreseek_tool_filaments.plastic;
@@ -1346,11 +1348,11 @@ std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &fila
             t1_filament = i;
     }
     json strand; // null without fibre
-    if (const double length = m_orcaslicer_codex_continuous_fiber_path_length_mm; length > 0.)
-        strand = {{"name", config.continuous_fiber_name.value},
-                  {"length", rounded(length / 1000.)},
+    if (strand_mm > 0.)
+        strand = {{"name", fibreseek_fiber_name(config.continuous_fiber_name.value)},
+                  {"length", rounded(strand_mm / 1000.)},
                   // g/km. 0 when it isn't set: no weight rather than a guess.
-                  {"weight", rounded(length * std::max(config.continuous_fiber_linear_density.value, 0.) / 1e6)}};
+                  {"weight", rounded(strand_mm * std::max(config.continuous_fiber_linear_density.value, 0.) / 1e6)}};
 
     double height = line_test ? printed.max.z() : 0.;
     for (const PrintObject *object : m_print->objects())
@@ -1359,8 +1361,8 @@ std::string GCodeProcessor::fibreseek_print_info(const std::vector<double> &fila
     const float time = m_time_processor.machines[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
     const json info{
         {"extruders", {
-            {"0", {{"nozzle_diameter", config.composite_nozzle_diameter.value}, {"p", plastic(composite, t0_mm, t0_g)}, {"f", strand}}},
-            {"1", {{"nozzle_diameter", config.plastic_nozzle_diameter.value}, {"p", plastic(t1_filament, t1_mm, t1_g)}, {"f", nullptr}}}}},
+            {"0", {{"nozzle_diameter", config.composite_nozzle_diameter.value}, {"p", plastic(composite, t0_mm, t0_g, t0_mm > 0. || strand_mm > 0.)}, {"f", strand}}},
+            {"1", {{"nozzle_diameter", config.plastic_nozzle_diameter.value}, {"p", plastic(t1_filament, t1_mm, t1_g, t1_mm > 0.)}, {"f", nullptr}}}}},
         {"model_info", {
             {"total_layers", m_layer_id},
             {"total_height", rounded(height)},
@@ -4597,17 +4599,18 @@ void GCodeProcessor::process_gcode_line(const GCodeReader::GCodeLine& line, bool
     m_start_position = m_end_position;
 
     const std::string_view cmd = line.cmd();
+// ORCA: Add Pressure Advance visualization support
+    // Tinman: whatever the flavor. FibreSeek profiles write it with Marlin's.
+    if (ascii_iequals(cmd, "SET_PRESSURE_ADVANCE"))
+    {
+        process_SET_PRESSURE_ADVANCE(line);
+        return;
+    }
     if (m_flavor == gcfKlipper)
     {
         if (ascii_iequals(cmd, "SET_VELOCITY_LIMIT"))
         {
             process_SET_VELOCITY_LIMIT(line);
-            return;
-        }
-// ORCA: Add Pressure Advance visualization support
-        if (ascii_iequals(cmd, "SET_PRESSURE_ADVANCE"))
-        {
-            process_SET_PRESSURE_ADVANCE(line);
             return;
         }
         if (ascii_iequals(cmd, "SAVE_GCODE_STATE"))

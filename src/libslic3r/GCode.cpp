@@ -4215,6 +4215,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     // Belt printer: initialize belt-specific writer via virtual hook.
     this->init_belt_writer(print);
     m_writer.set_is_bbl_machine(is_bbl_printers);
+    const bool is_fibreseek = is_fibreseek_printer(print.config());
+    m_writer.set_klipper_pressure_advance(is_fibreseek);
+    m_fibreseek_fiber_filament = is_fibreseek && continuous_fiber_requested(print.full_print_config()) ?
+        continuous_fiber_composite_slot(print.full_print_config()) : std::nullopt;
+    // Klipper's start macro heats the nozzle and the bed. A FibreSeek has none that does: the file heats them.
+    const bool start_macro_heats = print.config().gcode_flavor == gcfKlipper && !is_fibreseek;
 
     // G-code axis remap. Only belt printers get one (see
     // BeltTransformPipeline::axis_remap_enabled): a remap left in a profile must
@@ -5232,7 +5238,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     if (is_creality_k2_printer)
         machine_start_template = sanitize_legacy_k2_cfs_start_gcode(machine_start_template);
     std::string machine_start_gcode = this->placeholder_parser_process("machine_start_gcode", machine_start_template, initial_extruder_id);
-    if (!tinman_native_composite_export && print.config().gcode_flavor != gcfKlipper) {
+    if (!tinman_native_composite_export && !start_macro_heats) {
         // Set bed temperature if the start G-code does not contain any bed temp control G-codes.
         this->_print_first_layer_bed_temperature(file, print, machine_start_gcode, initial_extruder_id, true);
         // Set extruder(s) temperature before and after start G-code.
@@ -5253,8 +5259,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         file.write(tinman_fiberseek_initial_plastic_tool_gcode);
         int       temp_by_gcode = -1;
         const int temp = print.config().nozzle_temperature_initial_layer.get_at(get_filament_config_index(int(*m_tinman_fiberseek_plastic_filament)));
-        if (temp > 0 && print.config().gcode_flavor != gcfKlipper &&
-            !custom_gcode_sets_temperature(machine_start_gcode, 104, 109, print.config().gcode_flavor == gcfRepRapFirmware, temp_by_gcode))
+        if (temp > 0 && !custom_gcode_sets_temperature(machine_start_gcode, 104, 109, print.config().gcode_flavor == gcfRepRapFirmware, temp_by_gcode))
             file.write(m_writer.set_temperature(temp, true));
     }
 
@@ -13612,6 +13617,9 @@ std::string GCode::set_filament_pressure_advance(unsigned int filament_id, int t
 {
     const size_t fi = get_filament_config_index(filament_id);
     if (!m_config.enable_pressure_advance.get_at(fi))
+        return {};
+    // Tinman: the FibreSeek's fibre tool runs without pressure advance, as the start of a fibre job sets it.
+    if (m_fibreseek_fiber_filament == filament_id)
         return {};
     // Orca: Adaptive PA
     // Reset Adaptive PA processor last PA value

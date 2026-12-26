@@ -111,6 +111,16 @@ bool continuous_fiber_requested(const ConfigBase &config);
 // set the two apart), the plastic nozzle's 0-based extruder; nothing for another printer. Fiber
 // enabled doesn't matter: it turns fibre planning on, and the firmware's tools stay the same.
 std::optional<size_t> fibreseek_plastic_extruder(const ConfigBase &config);
+// True for a printer with the FibreSeek firmware: the Seeker 3 by its printer_model, or any two-tool printer
+// as above. It is Klipper, although the shipped profiles have Marlin's G-code flavor.
+bool is_fibreseek_printer(const ConfigBase &config);
+// The name of a filament's material for the printer, which refuses a job whose names aren't those of its
+// loaded materials: the filament's "Name on printer", or its Type as FibreSeek spells it. A composite adds
+// its plastic ("CFC PETG"), and carbon or glass filling follows a space ("PET CF", not "PET-CF").
+std::string fibreseek_material_name(const PrintConfig &config, size_t filament);
+// Likewise for the strand: the shipped profiles' "X-CCF Carbon fiber 0.25 mm" is the printer's "X-CCF". Any
+// other name stays as it is.
+std::string fibreseek_fiber_name(const std::string &name);
 // For the G-code processor, the filaments that such a printer's tools print; -1 for a tool whose number is
 // read as a filament's, as on any other printer. T1 prints the only plastic that filament_map puts on the
 // plastic nozzle. T0 prints the composite, and only in a job that asks for fibre. Both are -1 when none or

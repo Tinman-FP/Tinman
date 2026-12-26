@@ -1487,6 +1487,7 @@ TEST_CASE("A fibre job preheats each FibreSeek nozzle to its own temperature", "
         { "chamber_temperature", "0,0" },
         { "continuous_fiber_name", "Test strand" },
         { "continuous_fiber_linear_density", "66" },
+        { "fiber_plastic_type", ";PETG" },
     });
     Print print;
     Model model;
@@ -1509,4 +1510,84 @@ TEST_CASE("A fibre job preheats each FibreSeek nozzle to its own temperature", "
     CHECK_THAT(info["extruders"]["0"]["f"]["weight"].get<double>(), Catch::Matchers::WithinAbs(strand_m * 0.066, 0.001));
     CHECK(info["extruders"]["1"]["p"]["name"] == "PCTG");
     CHECK(info["extruders"]["1"]["p"]["length"].get<double>() > 0.);
+    // The composite's name has its plastic, as the printer's own name for it does.
+    CHECK(info["extruders"]["0"]["p"]["name"] == "CFC PETG");
+}
+
+namespace {
+
+// The file's pressure advance lines without their comments. The firmware is Klipper and has no M900.
+std::vector<std::string> pressure_advance_lines(const std::string &gcode)
+{
+    CHECK(count(gcode, "\nM900") == 0);
+    std::vector<std::string> lines;
+    std::istringstream       stream(gcode);
+    for (std::string line; std::getline(stream, line);)
+        if (line.rfind("SET_PRESSURE_ADVANCE", 0) == 0)
+            lines.push_back(line.substr(0, line.find(';')));
+    return lines;
+}
+
+} // namespace
+
+TEST_CASE("A plastic-only FibreSeek job sets the pressure advance and heats, whatever the flavor", "[Fibreseek][FibreseekSlicing]")
+{
+    // The profiles have Marlin's flavor. A user who knows that the printer runs Klipper may pick that one, for
+    // which other printers' files leave the heating to a start macro.
+    const std::string flavor  = GENERATE("marlin", "marlin2", "klipper");
+    const std::string printer = GENERATE("", "FibreSeek Seeker 3 0.4+0.7 composite nozzle");
+    // The filament's own name for the printer, or its Type as the printer spells it.
+    const std::string name = flavor == "klipper" ? "Fiberon PET CF" : "";
+    CAPTURE(flavor, printer);
+    DynamicPrintConfig config = plastic_only_config(printer, 2, true);
+    config.set_deserialize_strict({
+        { "gcode_flavor", flavor },
+        { "filament_type", "PET-CF;CFC" },
+        { "filament_printer_type", "\"" + name + "\";\"\"" },
+        { "enable_pressure_advance", "1,1" },
+        { "pressure_advance", "0.031,0.02" },
+        { "nozzle_temperature_initial_layer", "261,274" },
+        { "nozzle_temperature", "261,274" },
+        { "curr_bed_type", "High Temp Plate" },
+        { "hot_plate_temp_initial_layer", "83,71" },
+        { "hot_plate_temp", "83,71" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    GCodeProcessorResult result;
+    const std::string    gcode = Test::gcode(print, &result);
+    check_plastic_tool_only(gcode);
+    CHECK(pressure_advance_lines(gcode) == std::vector<std::string>{"SET_PRESSURE_ADVANCE ADVANCE=0.031"});
+    // It goes to the active tool, so it follows the select of the plastic one and precedes the first layer.
+    const size_t advance = gcode.find("\nSET_PRESSURE_ADVANCE "), layer = gcode.find("\n;LAYER_CHANGE");
+    CHECK(gcode.find("\nT1 ; switch extruder type to:PLASTIC") < advance);
+    CHECK(advance < layer);
+    CHECK(gcode.find("\nM190 S83") < layer);
+    CHECK(gcode.find("\nM109 S261 T1") < layer);
+    // The preview shows it.
+    for (const GCodeProcessorResult::MoveVertex &move : result.moves)
+        if (move.type == EMoveType::Extrude && move.extrusion_role == erExternalPerimeter) {
+            CHECK_THAT(move.pressure_advance, Catch::Matchers::WithinAbs(0.031, 1e-6));
+            break;
+        }
+    CHECK(print_info(gcode)["extruders"]["1"]["p"]["name"] == (name.empty() ? "PET CF" : name));
+}
+
+TEST_CASE("A fibre job sets the plastic tool's pressure advance and leaves the fibre tool at 0", "[Fibreseek][FibreseekSlicing]")
+{
+    DynamicPrintConfig config = composite_only_config();
+    config.set_deserialize_strict({
+        { "plastic_nozzle_diameter", "0.4" },
+        { "composite_nozzle_diameter", "0.7" },
+        { "enable_pressure_advance", "1,1" },
+        { "pressure_advance", "0.031,0.02" },
+    });
+    Print print;
+    Model model;
+    init_plate(print, model, config);
+    const std::string gcode = Test::gcode(print);
+    CHECK(pressure_advance_lines(gcode) ==
+          std::vector<std::string>{"SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0", "SET_PRESSURE_ADVANCE ADVANCE=0.031"});
+    CHECK(gcode.find("\nT1 ") < gcode.find("\nSET_PRESSURE_ADVANCE ADVANCE=0.031"));
 }

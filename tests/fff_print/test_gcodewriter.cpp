@@ -1311,6 +1311,16 @@ SCENARIO("set_pressure_advance emits Marlin 2.x form with optional T<N>", "[GCod
     }
 }
 
+// Tinman: a FibreSeek runs Klipper behind a Marlin flavor.
+TEST_CASE("set_pressure_advance writes Klipper's command for a FibreSeek whatever the flavor", "[GCodeWriter][PressureAdvance]")
+{
+    GCodeWriter writer;
+    writer.config.gcode_flavor.value = GENERATE(gcfMarlinLegacy, gcfMarlinFirmware, gcfKlipper);
+    writer.set_klipper_pressure_advance(true);
+    CHECK(writer.set_pressure_advance(0.05) == "SET_PRESSURE_ADVANCE ADVANCE=0.05; Override pressure advance value\n");
+    CHECK(writer.set_pressure_advance(-1.).empty());
+}
+
 SCENARIO("set_pressure_advance emits Marlin Legacy form without tool qualifier even when tool index is supplied",
          "[GCodeWriter][PressureAdvance]") {
     GIVEN("A Marlin Legacy-flavored GCodeWriter") {

@@ -606,7 +606,7 @@ std::string GCodeWriter::set_pressure_advance(double pa, int tool) const
     if (m_is_bbl_printers) {
         // SoftFever: set L1000 to use linear model
         gcode << "M900 K" << std::setprecision(4) << pa << " L1000 M10 ; Override pressure advance value\n";
-    } else if (FLAVOR_IS(gcfKlipper)) {
+    } else if (FLAVOR_IS(gcfKlipper) || m_klipper_pressure_advance) {
         // Klipper routes PA by extruder name, not active tool.
         // Convention: first extruder is "extruder", subsequent are "extruder1", "extruder2", etc.
         gcode << "SET_PRESSURE_ADVANCE ADVANCE=" << std::setprecision(4) << pa;

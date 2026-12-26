@@ -174,6 +174,9 @@ public:
     //SoftFever
     void set_is_bbl_machine(bool bval) {m_is_bbl_printers = bval;}
     const bool is_bbl_printers() const {return m_is_bbl_printers;}
+    // Tinman: writes Klipper's pressure advance command whatever the flavor, for a FibreSeek: its firmware is
+    // Klipper, but its profiles have Marlin's flavor. Klipper has no M900.
+    void set_klipper_pressure_advance(bool on) { m_klipper_pressure_advance = on; }
     void set_is_first_layer(bool bval) { m_is_first_layer = bval; }
     GCodeFlavor get_gcode_flavor() const { return config.gcode_flavor; }
     void invalidate_acceleration() { m_last_acceleration = 0; m_last_travel_acceleration = 0; }
@@ -314,6 +317,7 @@ private:
 
     //SoftFever
     bool            m_is_bbl_printers = false;
+    bool            m_klipper_pressure_advance = false;
 
     enum class Acceleration {
         Travel,
