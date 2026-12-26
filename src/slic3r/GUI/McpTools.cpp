@@ -597,6 +597,7 @@ McpToolOutcome save_project(const json& args)
         throw McpError("The project has no file yet; give a `path` ending in .3mf.");
     if (!path.empty() && !boost::algorithm::iends_with(path, ".3mf"))
         throw McpError("A project `path` ends in .3mf.");
+    mcp_make_parent_folder(path);
     if (p.save_project(false, from_u8(path)) != wxID_YES)
         throw McpError("Tinman did not save the project.");
     return {json{{"saved", into_u8(p.get_project_filename(".3mf"))}}};
@@ -927,17 +928,9 @@ McpToolOutcome export_sliced(const json& args)
     for (int i : indices)
         if (!plates.get_plate(i)->is_slice_result_valid())
             throw McpError("Plate " + std::to_string(i + 1) + " is not sliced; slice first.");
-    // A folder that doesn't exist yet is made, as `mkdir -p` would. Otherwise the copy into it fails, and on
-    // macOS the message blames a write-locked SD card.
-    const auto make_folder = [&path]() {
-        const fs::path            folder = fs::path(path).parent_path();
-        boost::system::error_code ec;
-        if (!fs::is_directory(folder, ec) && !fs::create_directories(folder, ec) && ec)
-            throw McpError("Tinman could not create the folder \"" + folder.string() + "\": " + ec.message());
-    };
 
     if (boost::algorithm::iends_with(path, ".gcode.3mf")) {
-        make_folder();
+        mcp_make_parent_folder(path);
         SaveStrategy strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel;
         if (wxGetApp().app_config->get_bool("export_statistics"))
             strategy = strategy | SaveStrategy::WithStatistics;
@@ -950,7 +943,7 @@ McpToolOutcome export_sliced(const json& args)
     if (all_plates)
         throw McpError("G-code is exported one plate at a time; select the plate with `show`.");
 
-    make_folder();
+    mcp_make_parent_folder(path);
     boost::system::error_code ignored;
     fs::remove(fs::path(path), ignored); // So a finished export is the new file
     p.export_gcode(false, fs::path(path));
@@ -1151,6 +1144,14 @@ std::optional<json> mcp_print_reply(json upload)
         upload["note"] = "The file is on the printer and its start was sent, so don't send it again. The printer is preparing the "
                          "job, which can take many minutes. `uploads` in `status` shows it as completed once it prints.";
     return upload;
+}
+
+void mcp_make_parent_folder(const std::string& path)
+{
+    const fs::path            folder = fs::path(path).parent_path();
+    boost::system::error_code ec;
+    if (!folder.empty() && !fs::is_directory(folder, ec) && !fs::create_directories(folder, ec) && ec)
+        throw McpError("Tinman could not create the folder \"" + folder.string() + "\": " + ec.message());
 }
 
 std::vector<std::pair<std::string, std::string>> mcp_ordered_settings(const json& values, const std::vector<std::string>& options)

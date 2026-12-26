@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <nlohmann/json.hpp>
@@ -330,6 +331,27 @@ TEST_CASE("MCP list_objects: each part's type and its bounds on the object's pla
     CHECK(parts[1] == json::parse(R"({"part": 2, "name": "Generic-Cube", "type": "support_blocker",
                                       "bounds_mm": {"min": [13, 48, 0], "max": [17, 52, 6]}})"));
     CHECK(parts[2]["type"] == "precise_seam_center"); // Types add_part doesn't make keep the project file's name
+}
+
+// The Snapmaker U1 report of 2026-12-26: export made a missing folder, save_project failed on one.
+TEST_CASE("MCP save_project and export: a missing folder is made", "[mcp]")
+{
+    namespace fs       = boost::filesystem;
+    const fs::path dir = fs::temp_directory_path() / fs::unique_path("tinman-mcp-%%%%-%%%%");
+    const fs::path job = dir / "prints" / "2026-12-26 bracket" / "job.3mf";
+
+    GUI::mcp_make_parent_folder(job.string());
+    CHECK(fs::is_directory(job.parent_path()));
+    CHECK_FALSE(fs::exists(job));
+    CHECK_NOTHROW(GUI::mcp_make_parent_folder(job.string())); // Already there
+    CHECK_NOTHROW(GUI::mcp_make_parent_folder("job.3mf"));    // Names no folder
+
+    // A file where the folder should go is reported, not replaced.
+    fs::ofstream(dir / "taken") << "keep";
+    CHECK_THROWS_WITH(GUI::mcp_make_parent_folder((dir / "taken" / "job.3mf").string()),
+                      Catch::Matchers::ContainsSubstring("could not create the folder"));
+    CHECK(fs::file_size(dir / "taken") == 4);
+    fs::remove_all(dir);
 }
 
 TEST_CASE("MCP bridge: stdio loop answers line by line and survives bad input", "[mcp]")
