@@ -7508,6 +7508,36 @@ DynamicConfig GCode::timelapse_gcode_config(const Print &print, coordf_t print_z
     return config;
 }
 
+// Tinman: support on the "default" filament takes the object's own, on layers printed with it anyway, rather than
+// whichever tool comes first: that of the walls of the object's first part, or else of other walls it has on the layer.
+// avoid_extruder is a filament chosen for the interface alone. -1 if there is none, then any filament of the layer will do.
+static int own_support_extruder(const PrintObject &object, const Layer *object_layer, const LayerTools &layer_tools, int avoid_extruder)
+{
+    const PrintConfig &config = object.print()->config();
+    const auto         usable = [&](unsigned int extruder_id) {
+        return int(extruder_id) != avoid_extruder && layer_tools.has_extruder(extruder_id) &&
+               ! config.filament_soluble.get_at(extruder_id) && ! config.filament_is_support.get_at(extruder_id);
+    };
+    for (const PrintObjectRegions::LayerRangeRegions &range : object.shared_regions()->layer_ranges) {
+        if (object_layer != nullptr && (object_layer->slice_z < range.layer_height_range.first || object_layer->slice_z >= range.layer_height_range.second))
+            continue;
+        const auto part = std::find_if(range.volume_regions.begin(), range.volume_regions.end(), [](const PrintObjectRegions::VolumeRegion &region) {
+            return region.region != nullptr && region.model_volume->is_model_part();
+        });
+        if (part == range.volume_regions.end())
+            continue;
+        if (const unsigned int extruder_id = layer_tools.wall_extruder_id(*part->region); usable(extruder_id))
+            return int(extruder_id);
+        break;
+    }
+    if (object_layer != nullptr)
+        for (const LayerRegion *layerm : object_layer->regions())
+            if (! layerm->perimeters.empty())
+                if (const unsigned int extruder_id = layer_tools.wall_extruder_id(layerm->region()); usable(extruder_id))
+                    return int(extruder_id);
+    return -1;
+}
+
 // In sequential mode, process_layer is called once per each object and its copy,
 // therefore layers will contain a single entry and single_object_instance_idx will point to the copy of the object.
 // In non-sequential mode, process_layer is called per each print_z height with all object and support layers accumulated.
@@ -7999,6 +8029,17 @@ LayerResult GCode::process_layer(
                     if (extruder_override >= 0) {
                         interface_extruder = extruder_override;
                         interface_dontcare = false;
+                    }
+                }
+
+                if (support_dontcare || interface_dontcare) {
+                    const int interface_only = support_dontcare ? object.config().support_interface_filament.value - 1 : -1;
+                    if (const int own_extruder = own_support_extruder(object, layer_to_print.object_layer, layer_tools, interface_only); own_extruder >= 0) {
+                        if (support_dontcare)
+                            support_extruder = own_extruder;
+                        if (interface_dontcare)
+                            interface_extruder = own_extruder;
+                        support_dontcare = interface_dontcare = false;
                     }
                 }
 
