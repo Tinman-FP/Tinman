@@ -8,8 +8,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Point.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/MultiMaterialSegmentation.hpp"
 
@@ -22,6 +24,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <initializer_list>
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Model.hpp"
@@ -454,6 +458,166 @@ static std::set<int> tools_for_feature(const std::string& gcode, std::string_vie
 }
 
 // Choosing the filament of one infill or surface must not move the others off "Default", the object's filament.
+namespace {
+
+// A 6 mm post under a 20 x 20 x 4 mm plate, 20 mm high, which needs support all around the post.
+TriangleMesh table_mesh()
+{
+    TriangleMesh post = make_cube(6., 6., 16.);
+    post.translate(7.f, 7.f, 0.f);
+    TriangleMesh plate = make_cube(20., 20., 4.);
+    plate.translate(0.f, 0.f, 16.f);
+    post.merge(plate);
+    return post;
+}
+
+struct SupportMove
+{
+    int    object; // The tables stand 60 mm apart in X.
+    int    tool;
+    double z;
+    ExtrusionRole role;
+};
+
+// Slices one table per filament given (1-based), side by side, and returns the moves printing their support.
+std::vector<SupportMove> slice_tables(const std::vector<int> &filaments, const DynamicPrintConfig &config,
+                                      const std::function<void(ModelObject &, int)> &edit = {})
+{
+    Print print;
+    Model model;
+    for (size_t i = 0; i < filaments.size(); ++i) {
+        ModelObject *object = model.add_object();
+        object->add_volume(table_mesh());
+        object->add_instance()->set_offset(Vec3d(60. * double(i) + 30., 100., 0.));
+        object->ensure_on_bed();
+        object->config.set_key_value("extruder", new ConfigOptionInt(filaments[i]));
+        if (edit)
+            edit(*object, int(i));
+    }
+    // A second apply lets the prime tower see all filaments, see slice_with_prime_tower() in test_wipe_tower.cpp.
+    print.apply(model, config);
+    print.apply(model, config);
+    REQUIRE(print.validate().string == "");
+    print.set_status_silent();
+    GCodeProcessorResult result;
+    gcode(print, &result);
+
+    std::vector<SupportMove> moves;
+    const double             left = result.moves.empty() ? 0. : model.objects.front()->instance_bounding_box(0).min.x() - 15.;
+    Vec3f                    previous = Vec3f::Zero();
+    for (const GCodeProcessorResult::MoveVertex &move : result.moves) {
+        // Toolchange purges extrude in place under the previous feature's role.
+        if (move.type == EMoveType::Extrude && (move.position - previous).head<2>().norm() > 0.f &&
+            (move.extrusion_role == erSupportMaterial || move.extrusion_role == erSupportMaterialInterface))
+            moves.push_back({ int(std::floor((move.position.x() - left) / 60.)), int(move.extruder_id), move.position.z(), move.extrusion_role });
+        previous = move.position;
+    }
+    return moves;
+}
+
+std::set<int> support_tools(const std::vector<SupportMove> &moves, int object, double from_z = 0., double to_z = 100., ExtrusionRole role = erNone)
+{
+    std::set<int> tools;
+    for (const SupportMove &move : moves)
+        if (move.object == object && move.z > from_z && move.z < to_z && (role == erNone || move.role == role))
+            tools.insert(move.tool);
+    return tools;
+}
+
+DynamicPrintConfig support_filament_config(unsigned int filaments, std::initializer_list<Slic3r::ConfigBase::SetDeserializeItem> extra = {})
+{
+    DynamicPrintConfig config = multifilament_config(filaments, {
+        { "enable_support",      1 },
+        { "support_type",        "normal(auto)" },
+        { "enable_prime_tower",  0 },
+        { "flush_into_support",  0 }, // Purging into support takes over the choice of its filament.
+        { "independent_support_layer_height", 0 }, // A layer with nothing but support keeps the current filament.
+        { "skirt_loops",         0 },
+        { "brim_type",           "no_brim" },
+        { "layer_change_gcode",  "G92 E0\n" }, // validate() relative-E reset
+    });
+    config.set_deserialize_strict(extra);
+    return config;
+}
+
+} // namespace
+
+TEST_CASE("Support on Default prints with the filament of its own object", "[MultiFilament][SupportMaterial]")
+{
+    const std::string type = GENERATE("normal(auto)", "tree(auto)");
+    CAPTURE(type);
+    const std::vector<SupportMove> moves = slice_tables({ 1, 2, 3 }, support_filament_config(3, { { "support_type", type } }));
+    for (int object = 0; object < 3; ++object) {
+        CAPTURE(object);
+        CHECK(support_tools(moves, object, 0., 100., erSupportMaterial) == std::set<int>{ object });
+        CHECK(support_tools(moves, object, 0., 100., erSupportMaterialInterface) == std::set<int>{ object });
+    }
+}
+
+TEST_CASE("Support on Default follows an object that changes its filament", "[MultiFilament][SupportMaterial]")
+{
+    // The first table goes on with filament 2 above 8 mm. The others keep theirs, one of them filament 1.
+    const std::vector<SupportMove> moves = slice_tables({ 1, 3, 1 }, support_filament_config(3), [](ModelObject &object, int idx) {
+        if (idx == 0) {
+            DynamicPrintConfig range;
+            range.set_key_value("extruder", new ConfigOptionInt(2));
+            range.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+            object.layer_config_ranges[{ 8., 20. }].assign_config(std::move(range));
+        }
+    });
+    CHECK(support_tools(moves, 0, 0., 7.9) == std::set<int>{ 0 });
+    CHECK(support_tools(moves, 0, 8.3, 100.) == std::set<int>{ 1 });
+    CHECK(support_tools(moves, 1) == std::set<int>{ 2 });
+    CHECK(support_tools(moves, 2) == std::set<int>{ 0 });
+}
+
+TEST_CASE("Chosen support filaments are kept, and the base stays off the interface filament", "[MultiFilament][SupportMaterial]")
+{
+    SECTION("A chosen interface filament leaves the base on Default to the object's own") {
+        const std::vector<SupportMove> moves = slice_tables({ 1, 2 }, support_filament_config(3, { { "support_interface_filament", 3 } }));
+        for (int object = 0; object < 2; ++object) {
+            CHECK(support_tools(moves, object, 0., 100., erSupportMaterial) == std::set<int>{ object });
+            CHECK(support_tools(moves, object, 0., 100., erSupportMaterialInterface) == std::set<int>{ 2 });
+        }
+    }
+    SECTION("The object's own filament, chosen for the interface, is not used for the base") {
+        const std::vector<SupportMove> moves = slice_tables({ 1, 2 }, support_filament_config(2, { { "support_interface_filament", 1 } }));
+        CHECK(support_tools(moves, 0, 0., 100., erSupportMaterial) == std::set<int>{ 1 });
+        CHECK(support_tools(moves, 0, 0., 100., erSupportMaterialInterface) == std::set<int>{ 0 });
+    }
+    SECTION("A chosen base filament leaves the interface on Default to the object's own") {
+        const std::vector<SupportMove> moves = slice_tables({ 1, 2 }, support_filament_config(3, { { "support_filament", 3 } }));
+        for (int object = 0; object < 2; ++object) {
+            CHECK(support_tools(moves, object, 0., 100., erSupportMaterial) == std::set<int>{ 2 });
+            CHECK(support_tools(moves, object, 0., 100., erSupportMaterialInterface) == std::set<int>{ object });
+        }
+    }
+}
+
+TEST_CASE("Support on Default does not take a soluble or support filament from its object", "[MultiFilament][SupportMaterial]")
+{
+    const std::string key = GENERATE("filament_soluble", "filament_is_support");
+    CAPTURE(key);
+    const std::vector<SupportMove> moves = slice_tables({ 1, 2 }, support_filament_config(2, { { key, std::string("1,0") } }));
+    CHECK(support_tools(moves, 0) == std::set<int>{ 1 });
+    CHECK(support_tools(moves, 1) == std::set<int>{ 1 });
+}
+
+TEST_CASE("Purging into support still prints support on Default with the filament being loaded", "[MultiFilament][SupportMaterial][WipeTower]")
+{
+    const bool                     flush = GENERATE(false, true);
+    const std::vector<SupportMove> moves = slice_tables({ 1, 2 }, support_filament_config(2, {
+        { "enable_prime_tower",              1 },
+        { "single_extruder_multi_material",  1 },
+        { "purge_in_prime_tower",            1 },
+        { "flush_into_support",              flush },
+        { "wipe_tower_x",                    50 },
+        { "wipe_tower_y",                    150 },
+    }));
+    const std::set<int> tools = support_tools(moves, 0);
+    CHECK(tools == (flush ? std::set<int>{ 0, 1 } : std::set<int>{ 0 }));
+}
+
 TEST_CASE("Infill and surfaces left on Default print with the object filament", "[MultiFilament]")
 {
     const std::pair<const char *, std::string_view> features[] = {
