@@ -2,17 +2,24 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Slic3r {
 
 class DynamicPrintConfig;
+class Model;
+class ModelObject;
 
-// Tinman: the adaptive pressure advance (PA) test. It prints one PA pattern for each speed and acceleration of a
-// process, turns the best PA read from each pattern into the filament's adaptive PA measurements, and prints a tower
-// whose bands alternate between fixed and adaptive PA to compare the two on one part.
+// Tinman: the adaptive pressure advance (PA) test. It prints one part for each speed and acceleration of a process, all
+// on one plate, turns the best PA read from each into the filament's adaptive PA measurements, and prints a tower whose
+// bands alternate between fixed and adaptive PA to compare the two on one part.
 
-// One pattern: what it prints at, and the best PA read from it once it is printed.
+// The part printed for each speed and acceleration. Towers raise the PA by one step for each millimetre of height, the
+// whole plate at once, so towers of different speeds share a print. A PA pattern has a line for each step.
+enum class AdaptivePaShape { Towers, Patterns };
+
+// One tower or pattern: what it prints at, and the best PA read from it once it is printed.
 struct AdaptivePaPoint
 {
     double                speed{0.};        // mm/s, within the filament's max volumetric speed
@@ -23,6 +30,7 @@ struct AdaptivePaPoint
 
 struct AdaptivePaPlan
 {
+    AdaptivePaShape              shape{AdaptivePaShape::Towers};
     double                       start{0.};
     double                       end{0.};
     double                       step{0.};
@@ -31,23 +39,41 @@ struct AdaptivePaPlan
     std::vector<AdaptivePaPoint> points;        // every speed at the first acceleration, then at the next one
 };
 
-// The patterns that cover the flows and accelerations full_config prints a part's walls, infill and solid layers at.
+// The parts that cover the flows and accelerations full_config prints a part's walls, infill and solid layers at.
 // Adaptive PA holds the nearest measured value outside the measured range, so the range starts at half the highest flow
 // or below: a wall slowed down for a short layer or an overhang prints there. One acceleration is enough for a process
 // whose accelerations are within 10 % of each other. The PA range is around the filament's own PA, if it has one.
-AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &full_config, int filament_idx = 0, int extruder_idx = 0);
+AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &full_config, AdaptivePaShape shape, int filament_idx = 0, int extruder_idx = 0);
 
-// The points of patterns printed at these speeds and accelerations with full_config, in the order the patterns are laid out.
-std::vector<AdaptivePaPoint> adaptive_pa_points(const DynamicPrintConfig &full_config, const std::vector<double> &speeds,
+// The highest acceleration a wall prints at, by the printer's limits as the G-code writer applies them. 0 is no limit.
+double adaptive_pa_max_acceleration(const DynamicPrintConfig &full_config, int extruder_idx = 0);
+
+// The points of parts printed at these speeds and accelerations with full_config, in the order the parts are laid out.
+std::vector<AdaptivePaPoint> adaptive_pa_points(const DynamicPrintConfig &full_config, AdaptivePaShape shape, const std::vector<double> &speeds,
                                                 const std::vector<double> &accelerations, int filament_idx = 0);
 
+// The PA a tower prints with at a height above the bed: start in the first millimetre, then one step more in each. And the
+// height, in whole millimetres, at which it changes to a PA.
+double adaptive_pa_tower_value(const AdaptivePaPlan &plan, double height);
+double adaptive_pa_tower_height(const AdaptivePaPlan &plan, double pa);
+
+// The smallest and the preferred width of the towers of these speeds and accelerations. The edges that meet at the front
+// corner are long enough to reach the highest speed at the lowest acceleration, and in the preferred width to hold it.
+std::pair<double, double> adaptive_pa_tower_widths(const std::vector<double> &speeds, const std::vector<double> &accelerations, double nozzle_diameter);
+
+// Adds a tower centred on its origin and standing on the bed. It is as deep as it is wide, with a square corner to the
+// front, where the PA is read, and a ridge down the middle of the back, which takes a rear seam. Raised on the back are its speed (on the left) and
+// its acceleration (on the right), and on both sides a tick at every 5 mm of height, twice as long at every 10 mm. Its
+// walls print at that speed and acceleration.
+ModelObject &add_adaptive_pa_tower(Model &model, double speed, double acceleration, double width, double height, double nozzle_diameter);
+
 enum class AdaptivePaIssue {
-    NoReadings,       // error: no pattern has a PA value
+    NoReadings,       // error: no part has a PA value
     OutOfRange,       // error: a PA below 0, or 2 and above
     SingleFlow,       // error: an acceleration with one reading only, which the model would leave out
-    MissingReadings,  // some patterns have no value
+    MissingReadings,  // some parts have no value
     AtRangeEdge,      // the best value is the first or last printed, so a better one may lie outside the range
-    RisesWithFlow,    // PA rises with the flow by more than a step: a misread pattern, or a slipping or starved extruder
+    RisesWithFlow,    // PA rises with the flow by more than a step: a misread part, or a slipping or starved extruder
     FixedIsEnough,    // every reading is within one step, so adaptive PA would change nothing that can be seen
 };
 
@@ -60,11 +86,11 @@ struct AdaptivePaReview
     bool has_error() const { return has(AdaptivePaIssue::NoReadings) || has(AdaptivePaIssue::OutOfRange) || has(AdaptivePaIssue::SingleFlow); }
 };
 
-// start, end and step are the PA range the patterns were printed with.
+// start, end and step are the PA range the parts were printed with.
 AdaptivePaReview review_adaptive_pa(const std::vector<AdaptivePaPoint> &points, double start, double end, double step);
 
 // The points as text, so the readings can be entered after the print, in another session. Reading returns no points for
-// text it can't read.
+// text it can't read. Text without a shape is from a build that printed patterns only.
 std::string                  adaptive_pa_points_to_json(const AdaptivePaPlan &plan);
 std::optional<AdaptivePaPlan> adaptive_pa_points_from_json(const std::string &json);
 

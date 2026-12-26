@@ -1,9 +1,17 @@
 #include "AdaptivePaTest.hpp"
 
+#include "BoundingBox.hpp"
 #include "Config.hpp"
+#include "Emboss.hpp"
+#include "ExPolygon.hpp"
 #include "Flow.hpp"
 #include "LocalesUtils.hpp"
+#include "Model.hpp"
+#include "Point.hpp"
+#include "Polygon.hpp"
 #include "PrintConfig.hpp"
+#include "TriangleMesh.hpp"
+#include "admesh/stl.h"
 #include "calib.hpp"
 #include "libslic3r.h"
 
@@ -12,6 +20,7 @@
 #include <cstddef>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,13 +50,18 @@ double flow_ratio(const DynamicPrintConfig &config, int filament_idx)
 double line_area(const DynamicPrintConfig &config, double width, double nozzle)
 {
     if (width <= 0.)
+        width = config.get_abs_value("line_width", nozzle);
+    if (width <= 0.)
         width = Flow::auto_extrusion_width(frPerimeter, float(nozzle));
     return Flow(float(width), float(config.opt_float("layer_height")), float(nozzle)).mm3_per_mm();
 }
 
-// The PA pattern draws its lines at 112.5 % of the nozzle (SuggestedConfigCalibPAPattern).
-double pattern_line_area(const DynamicPrintConfig &config, double nozzle)
+// The lines the PA is read from: a tower's outer wall, or a PA pattern's lines, which are drawn at 112.5 % of the nozzle
+// (SuggestedConfigCalibPAPattern).
+double test_line_area(const DynamicPrintConfig &config, AdaptivePaShape shape, double nozzle)
 {
+    if (shape == AdaptivePaShape::Towers)
+        return line_area(config, config.get_abs_value("outer_wall_line_width", nozzle), nozzle);
     double ratio = 112.5;
     for (const auto &[key, percent] : SuggestedConfigCalibPAPattern().nozzle_ratio_pairs)
         if (key == "line_width")
@@ -97,13 +111,21 @@ std::string number(double value, int decimals)
     return text;
 }
 
+indexed_triangle_set extrude(const ExPolygons &shape, double height)
+{
+    return Emboss::polygons2model(shape, Emboss::ProjectScale(std::make_unique<Emboss::ProjectZ>(height / SCALING_FACTOR), SCALING_FACTOR));
+}
+
+// The towers are no wider than the PA tower of the Calibration menu.
+constexpr double max_tower_width = 70.;
+
 } // namespace
 
-std::vector<AdaptivePaPoint> adaptive_pa_points(const DynamicPrintConfig &config, const std::vector<double> &speeds,
+std::vector<AdaptivePaPoint> adaptive_pa_points(const DynamicPrintConfig &config, AdaptivePaShape shape, const std::vector<double> &speeds,
                                                 const std::vector<double> &accelerations, int filament_idx)
 {
-    // The PA pattern is drawn for the first nozzle, whichever extruder prints it.
-    const double                 area = pattern_line_area(config, nozzle_diameter(config, 0));
+    // The test is made for the first nozzle, whichever extruder prints it.
+    const double                 area = test_line_area(config, shape, nozzle_diameter(config, 0));
     const double                 mvs  = option_at<ConfigOptionFloats>(config, "filament_max_volumetric_speed", filament_idx);
     std::vector<AdaptivePaPoint> points;
     points.reserve(speeds.size() * accelerations.size());
@@ -118,15 +140,108 @@ std::vector<AdaptivePaPoint> adaptive_pa_points(const DynamicPrintConfig &config
     return points;
 }
 
-AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &config, int filament_idx, int extruder_idx)
+double adaptive_pa_max_acceleration(const DynamicPrintConfig &config, int extruder_idx)
+{
+    const auto       *flavor_option = config.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+    const GCodeFlavor flavor        = flavor_option != nullptr ? flavor_option->value : gcfMarlinLegacy;
+    if (flavor != gcfMarlinLegacy && flavor != gcfMarlinFirmware && flavor != gcfKlipper && flavor != gcfRepRapFirmware)
+        return 0.;
+    double limit = option_at<ConfigOptionFloats>(config, "machine_max_acceleration_extruding", extruder_idx);
+    if (flavor == gcfKlipper && limit > 0.)
+        for (const char *key : {"machine_max_acceleration_x", "machine_max_acceleration_y"})
+            if (const double axis = option_at<ConfigOptionFloats>(config, key, extruder_idx); axis > 0.)
+                limit = std::min(limit, axis);
+    return std::max(0., std::round(limit));
+}
+
+double adaptive_pa_tower_value(const AdaptivePaPlan &plan, double height)
+{
+    const double pa = plan.start + plan.step * std::floor(std::max(0., height));
+    return std::round(std::min(pa, plan.end) * 1e5) / 1e5;
+}
+
+double adaptive_pa_tower_height(const AdaptivePaPlan &plan, double pa)
+{
+    return plan.step > 0. ? std::max(0., std::round((pa - plan.start) / plan.step)) : 0.;
+}
+
+std::pair<double, double> adaptive_pa_tower_widths(const std::vector<double> &speeds, const std::vector<double> &accelerations, double nozzle_diameter)
+{
+    // Speeding up from a corner and slowing down for the next one take v^2 / a together. The front edges are 1 / sqrt(2) of the width.
+    double needed = 0.;
+    if (!speeds.empty() && !accelerations.empty()) {
+        const double speed        = *std::max_element(speeds.begin(), speeds.end());
+        const double acceleration = *std::min_element(accelerations.begin(), accelerations.end());
+        if (acceleration > 0.)
+            needed = std::sqrt(2.) * speed * speed / acceleration;
+    }
+    const double smallest = std::clamp(needed, 35., max_tower_width);
+    // The numbers on the back are two lines thick.
+    return {smallest, std::clamp(std::max(needed + 20., 100. * nozzle_diameter), smallest, max_tower_width)};
+}
+
+ModelObject &add_adaptive_pa_tower(Model &model, double speed, double acceleration, double width, double height, double nozzle_diameter)
+{
+    const std::string speed_text = number(speed, 0), acceleration_text = number(acceleration, 0);
+    ModelObject      &tower      = *model.add_object();
+    tower.name                   = "pa_tower_" + speed_text + "_" + acceleration_text;
+    tower.add_instance();
+
+    // The front corner and the two at the back are square, as in the Calibration menu's PA tower. A rear seam goes to the
+    // point furthest back, so the ridge stands out more than the numbers beside it.
+    const double    half  = 0.5 * width;
+    const double    ridge = 2. * nozzle_diameter;
+    const ExPolygon outline(Polygon{Point::new_scale(0., -half), Point::new_scale(half, 0.), Point::new_scale(half, half),
+                                    Point::new_scale(ridge, half), Point::new_scale(0., half + ridge), Point::new_scale(-ridge, half),
+                                    Point::new_scale(-half, half), Point::new_scale(-half, 0.)});
+    tower.add_volume(TriangleMesh(extrude({outline}, height)));
+
+    // The marks stand out by a little more than a line, from inside the tower. They keep clear of the ridge and the corners.
+    constexpr double     sunk = 0.2, clearance = 1.;
+    const double         depth = sunk + 1.25 * nozzle_diameter;
+    indexed_triangle_set marks;
+    for (const bool on_left : {true, false}) {
+        const std::string &text   = on_left ? speed_text : acceleration_text;
+        const Vec2d        size   = unscaled(get_extents(segment_digits(text, 1.)).size());
+        const double       stroke = std::min({2. * nozzle_diameter, (half - ridge - 2. * clearance) / size.x(), (height - 2. * clearance) / size.y()});
+        if (stroke <= 0.)
+            continue;
+        indexed_triangle_set digits = extrude(segment_digits(text, stroke), depth);
+        // Upright on the back and read from behind: the text runs towards -X. The front corner points the other way.
+        const double centre = 0.5 * (half + ridge);
+        for (stl_vertex &v : digits.vertices)
+            v = stl_vertex(float((on_left ? centre : -centre) - v.x()), float(half - sunk + v.z()), float(clearance + 0.5 * size.y() * stroke + v.y()));
+        its_merge(marks, digits);
+    }
+    constexpr double tick_height = 0.6;
+    for (int z = 5; z + tick_height < height; z += 5) {
+        const double length = z % 10 == 0 ? 4. : 2.;
+        for (const double x : {-half - depth + sunk, half - sunk}) {
+            indexed_triangle_set tick = its_make_cube(depth, length, tick_height);
+            its_translate(tick, Vec3f(float(x), float(half - clearance - length), float(z)));
+            its_merge(marks, tick);
+        }
+    }
+    tower.add_volume(TriangleMesh(std::move(marks)));
+
+    // The acceleration is that of both walls. The default one goes with it, as no acceleration is set while that is zero.
+    for (const char *key : {"outer_wall_speed", "inner_wall_speed"})
+        tower.config.set_key_value(key, new ConfigOptionFloatsNullable{speed});
+    for (const char *key : {"default_acceleration", "outer_wall_acceleration", "inner_wall_acceleration"})
+        tower.config.set_key_value(key, new ConfigOptionFloatsNullable{acceleration});
+    return tower;
+}
+
+AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &config, AdaptivePaShape shape, int filament_idx, int extruder_idx)
 {
     AdaptivePaPlan plan;
+    plan.shape = shape;
 
     const double nozzle      = nozzle_diameter(config, extruder_idx);
     const double ratio       = flow_ratio(config, filament_idx);
     const double mvs         = option_at<ConfigOptionFloats>(config, "filament_max_volumetric_speed", filament_idx);
     const double default_acc = positive_value_at(config, "default_acceleration", extruder_idx);
-    const double machine_acc = option_at<ConfigOptionFloats>(config, "machine_max_acceleration_extruding", extruder_idx);
+    const double machine_acc = adaptive_pa_max_acceleration(config, extruder_idx);
 
     double min_flow = 0., max_flow = 0., min_acc = 0., max_acc = 0.;
     for (const Feature &feature : features) {
@@ -149,7 +264,7 @@ AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &config, int filam
         }
     }
 
-    const double area = pattern_line_area(config, nozzle) * ratio;
+    const double area = test_line_area(config, shape, nozzle) * ratio;
     double       high = std::floor(cap_speed_at_max_volumetric_speed(std::round(max_flow / area), area / ratio, mvs));
     for (const char *key : {"machine_max_speed_x", "machine_max_speed_y"})
         if (const double limit = option_at<ConfigOptionFloats>(config, key, extruder_idx); limit > 0.)
@@ -161,7 +276,10 @@ AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &config, int filam
         low = std::max(1., std::round(0.5 * high));
     plan.speeds = {low, std::round(0.5 * (low + high)), high};
 
-    const auto round_acc = [](double acc) { return std::max(100., std::round(acc / 100.) * 100.); };
+    const auto round_acc = [machine_acc](double acc) {
+        const double rounded = std::max(100., std::round(acc / 100.) * 100.);
+        return machine_acc > 0. ? std::min(rounded, machine_acc) : rounded;
+    };
     if (max_acc <= 0.)
         min_acc = max_acc = 1000.;
     plan.accelerations = max_acc > 1.1 * min_acc ? std::vector<double>{round_acc(min_acc), round_acc(max_acc)} :
@@ -184,7 +302,7 @@ AdaptivePaPlan plan_adaptive_pa_test(const DynamicPrintConfig &config, int filam
         plan.step  = 0.005;
     }
 
-    plan.points = adaptive_pa_points(config, plan.speeds, plan.accelerations, filament_idx);
+    plan.points = adaptive_pa_points(config, shape, plan.speeds, plan.accelerations, filament_idx);
     return plan;
 }
 
@@ -194,7 +312,7 @@ AdaptivePaReview review_adaptive_pa(const std::vector<AdaptivePaPoint> &points, 
 {
     AdaptivePaReview review;
 
-    // Flow and PA by acceleration, in ascending order of both. Patterns lowered to the same flow count once.
+    // Flow and PA by acceleration, in ascending order of both. Parts lowered to the same flow count once.
     std::map<double, std::map<double, double>> by_acceleration;
     bool   missing = false, out_of_range = false, at_edge = false;
     double min_pa = 0., max_pa = 0.;
@@ -255,6 +373,7 @@ AdaptivePaReview review_adaptive_pa(const std::vector<AdaptivePaPoint> &points, 
 std::string adaptive_pa_points_to_json(const AdaptivePaPlan &plan)
 {
     nlohmann::json j;
+    j["shape"]  = plan.shape == AdaptivePaShape::Towers ? "towers" : "patterns";
     j["start"]  = plan.start;
     j["end"]    = plan.end;
     j["step"]   = plan.step;
@@ -275,6 +394,7 @@ std::optional<AdaptivePaPlan> adaptive_pa_points_from_json(const std::string &js
         return std::nullopt;
     AdaptivePaPlan plan;
     try {
+        plan.shape = j.value("shape", "patterns") == "towers" ? AdaptivePaShape::Towers : AdaptivePaShape::Patterns;
         plan.start = j.at("start").get<double>();
         plan.end   = j.at("end").get<double>();
         plan.step  = j.at("step").get<double>();

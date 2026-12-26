@@ -1156,6 +1156,7 @@ private:
     void _calib_pa_pattern(const Calib_Params& params);
     void _calib_pa_pattern_gen_gcode();
     void _calib_pa_tower(const Calib_Params& params);
+    bool _calib_adaptive_pa_towers(const Calib_Params& params);
     void _calib_pa_select_added_objects();
     void _calib_apply_belt_mode();
     // new_project() for a test that changes the filament open in the Filament tab: opens a loaded one first.

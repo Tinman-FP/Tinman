@@ -3,17 +3,21 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "libslic3r/AdaptivePaTest.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Point.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -227,5 +231,134 @@ TEST_CASE("The adaptive pressure advance check tower switches between fixed and 
         }
         for (const double value : speed_by_layer[top])
             CHECK_THAT(value, Catch::Matchers::WithinAbs(adaptive_pa_check_band_is_slow(mid, adaptive_pa_check_band_height) ? 50. : 100., 0.5));
+    }
+}
+
+// Tinman: the towers of the adaptive PA test share a plate. Each prints at its own speed and acceleration, and all of them
+// at the PA of their height.
+TEST_CASE("Adaptive pressure advance towers print side by side, each at its own speed and acceleration", "[AdaptivePressureAdvance][Calib]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "gcode_flavor",                      "klipper" },
+        { "printable_area",                    "0x0,300x0,300x300,0x300" },
+        { "machine_max_acceleration_extruding", "10000" },
+        { "machine_max_acceleration_x",        "10000" },
+        { "machine_max_acceleration_y",        "10000" },
+        { "enable_pressure_advance",           "1" },
+        { "pressure_advance",                  "0.05" },
+        // Measurements the filament already has must not get into the test.
+        { "adaptive_pressure_advance",         "1" },
+        { "adaptive_pressure_advance_model",   "0.04,2,1000\n0.02,20,1000\n0.04,2,10000\n0.02,20,10000" },
+        { "layer_height",                      0.2 },
+        { "initial_layer_print_height",        0.2 },
+        { "wall_loops",                        2 },
+        { "top_shell_layers",                  0 },
+        { "bottom_shell_layers",               0 },
+        { "sparse_infill_density",             0 },
+        { "outer_wall_speed",                  300 },
+        { "inner_wall_speed",                  300 },
+        { "default_acceleration",              "9000" },
+        { "outer_wall_acceleration",           "7000" },
+        { "inner_wall_acceleration",           "7000" },
+        { "initial_layer_acceleration",        "500" },
+        { "filament_max_volumetric_speed",     "50" },
+        { "slow_down_for_layer_cooling",       "0" },
+        { "small_perimeter_speed",             "100%" },
+        { "skirt_loops",                       0 },
+        { "brim_type",                         "no_brim" },
+        { "seam_position",                     "back" },
+        { "print_sequence",                    "by layer" },
+    });
+    const std::vector<double> speeds{ 40., 60., 80. }, accelerations{ 800., 2500. };
+    AdaptivePaPlan plan;
+    plan.start = 0.01;
+    plan.end   = 0.03;
+    plan.step  = 0.002;
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Tower;
+    params.start = plan.start;
+    params.end   = plan.end;
+    params.step  = plan.step;
+    const int height = calibration_step_count(params.start, params.end, params.step);
+    REQUIRE(height == 11);
+
+    // Columns of 60 mm for the speeds, rows for the accelerations.
+    Model model;
+    for (size_t a = 0; a < accelerations.size(); ++a)
+        for (size_t s = 0; s < speeds.size(); ++s)
+            add_adaptive_pa_tower(model, speeds[s], accelerations[a], 40., height, 0.4).instances.front()->set_offset(Vec3d(60. * s + 50., 60. * a + 50., 0.));
+    Print print;
+    for (ModelObject *object : model.objects)
+        print.auto_assign_extruders(object);
+    print.apply(model, config);
+    REQUIRE(print.validate().string.empty());
+    print.set_calib_params(params);
+    std::istringstream lines(Test::gcode(print));
+    for (const PrintObject *object : print.objects())
+        CHECK(object->step_state_with_warnings(posSupportMaterial).warnings.empty());
+
+    struct Walls { std::set<double> speeds, accelerations; double length{ 0. }; int seams{ 0 }, seams_on_ridge{ 0 }; };
+    std::map<std::pair<int, int>, Walls> towers;
+    std::map<double, std::set<double>>   pa_by_layer;
+    double pa = -1., z = 0., speed = 0., acceleration = 0., x = 0., y = 0.;
+    bool   wall = false, outer = false, travelled = false;
+    for (std::string line; std::getline(lines, line);) {
+        double value = 0.;
+        if (std::sscanf(line.c_str(), ";Z:%lf", &value) == 1)
+            z = value;
+        else if (line.rfind("SET_PRESSURE_ADVANCE ADVANCE=", 0) == 0)
+            pa = std::stod(line.substr(std::string("SET_PRESSURE_ADVANCE ADVANCE=").size()));
+        else if (std::sscanf(line.c_str(), "SET_VELOCITY_LIMIT ACCEL=%lf", &value) == 1 || std::sscanf(line.c_str(), "M204 S%lf", &value) == 1)
+            acceleration = value;
+        else if (line.rfind(";TYPE:", 0) == 0) {
+            outer = line == ";TYPE:Outer wall";
+            wall  = outer || line == ";TYPE:Inner wall";
+        }
+        else if (line.rfind("G1 ", 0) == 0) {
+            const double from_x = x, from_y = y;
+            if (const size_t at = line.find(" X"); at != std::string::npos)
+                x = std::stod(line.substr(at + 2));
+            if (const size_t at = line.find(" Y"); at != std::string::npos)
+                y = std::stod(line.substr(at + 2));
+            if (const size_t at = line.find(" F"); at != std::string::npos)
+                speed = std::stod(line.substr(at + 2)) / 60.;
+            const double length   = std::hypot(x - from_x, y - from_y);
+            const bool   extrudes = line.find(" E") != std::string::npos && line.find(" E-") == std::string::npos && length > 0.;
+            if (wall && extrudes && z > 0.3) {
+                Walls &tower = towers[{ int(std::lround((x - 50.) / 60.)), int(std::lround((y - 50.) / 60.)) }];
+                tower.length += length;
+                if (outer && travelled) {
+                    ++tower.seams;
+                    if (std::abs(std::remainder(from_x - 50., 60.)) < 0.5 && std::remainder(from_y - 50., 60.) > 20.)
+                        ++tower.seams_on_ridge;
+                }
+                // The undersides of the marks are overhangs, which may slow down.
+                if (length > 5.) {
+                    tower.speeds.insert(std::round(speed));
+                    tower.accelerations.insert(acceleration);
+                }
+                pa_by_layer[z].insert(pa);
+            }
+            if (length > 0.)
+                travelled = !extrudes;
+        }
+    }
+    REQUIRE(towers.size() == speeds.size() * accelerations.size());
+    for (const auto &[place, walls] : towers) {
+        CAPTURE(place.first, place.second);
+        CHECK(walls.speeds == std::set<double>{ speeds[place.first] });
+        CHECK(walls.accelerations == std::set<double>{ accelerations[place.second] });
+        // The seam keeps to the ridge at the back, off the numbers and the corners.
+        CHECK(walls.seams == 54);
+        CHECK(walls.seams_on_ridge == walls.seams);
+        // Two loops of about 135 mm on each of 54 layers.
+        CHECK(walls.length > 54. * 2. * 125.);
+    }
+    REQUIRE(pa_by_layer.size() == 54);
+    for (const auto &[top, values] : pa_by_layer) {
+        CAPTURE(top);
+        REQUIRE(values.size() == 1);
+        CHECK_THAT(*values.begin(), Catch::Matchers::WithinAbs(adaptive_pa_tower_value(plan, top - 0.1), 1e-5));
     }
 }
