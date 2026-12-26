@@ -1,5 +1,7 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <set>
 #include <sstream>
@@ -238,6 +240,30 @@ TEST_CASE("MCP get_settings: printer connection secrets read as hidden", "[mcp]"
     CHECK(GUI::mcp_setting_value(config, "printhost_password").empty()); // Unset stays empty
     CHECK(GUI::mcp_setting_value(config, "print_host") == "(hidden)");
     CHECK(GUI::mcp_setting_value(config, "layer_height") == "0.2");
+}
+
+// The FibreSeek report of 2026-12-26: `print` waited 15 minutes for the printer to finish preparing, then
+// answered with an error although the job had started.
+TEST_CASE("MCP print: a printer that is preparing the job ends the wait", "[mcp]")
+{
+    const auto upload = [](const char* state) { return json{{"host", "printer.test"}, {"file", "a.gcode"}, {"state", state}}; };
+    for (const char* state : {"queued", "uploading", "cancelling"})
+        CHECK_FALSE(GUI::mcp_print_reply(upload(state)));
+
+    const auto starting = GUI::mcp_print_reply(upload("starting"));
+    REQUIRE(starting);
+    CHECK((*starting)["sent"] == true);
+    CHECK((*starting)["note"].get<std::string>().find("don't send it again") != std::string::npos);
+
+    const auto completed = GUI::mcp_print_reply(upload("completed"));
+    REQUIRE(completed);
+    CHECK((*completed)["sent"] == true);
+    CHECK_FALSE(completed->contains("note"));
+    CHECK((*GUI::mcp_print_reply(upload("cancelled")))["sent"] == false);
+
+    json failed     = upload("error");
+    failed["error"] = "No space left.";
+    CHECK_THROWS_WITH(GUI::mcp_print_reply(failed), Catch::Matchers::ContainsSubstring("printer.test failed: No space left."));
 }
 
 // The K2 Plus report of 2026-12-23: changing support_type and support_style in one call left the style at "default".

@@ -177,8 +177,9 @@ json build_definitions()
                          "Tinman then opens its send dialog: "
                          "read it and answer it with the `dialog` tool. A button such as \"Upload and Print\" starts the printer, "
                          "\"Upload\" only stores the file, Cancel sends nothing. The reply follows the upload until it has finished "
-                         "or failed; some printers finish only once they report printing, which can take minutes. If the "
-                         "reply comes before that, the upload carries on and `status` lists it.",
+                         "or failed. State `starting` means the printer has the job and is preparing it, which can take many "
+                         "minutes: don't send it again, `status` lists it until it prints. If the reply comes before the "
+                         "upload ends, the upload carries on and `status` lists it.",
                          object_schema({{"timeout_s", {{"type", "integer"}, {"minimum", 30}, {"description", "Default 900."}}}})));
     tools.push_back(tool("calibrate",
                          "Starts a test from the Calibration menu for the selected printer and filament. Most tests open their "

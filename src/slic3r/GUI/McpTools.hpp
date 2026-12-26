@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +46,11 @@ std::pair<std::string, std::vector<double>> mcp_primitive(const std::string& sha
 // A G-code path conflict the slice found, as an entry of slice's `warnings`. The window shows it only as a
 // notification, so without it an assistant slices a plate whose prime tower or objects print into each other.
 nlohmann::json mcp_conflict_warning(const ConflictResult& conflict);
+
+// What `print` replies for the job it sent, an entry of status's `uploads`; empty while the upload is still running. A
+// printer that is preparing a started job ends the wait: a FibreSeek takes 10 to 15 minutes to report printing, and a
+// call that ran out of time there looked like a failed send. Throws McpError when the upload failed.
+std::optional<nlohmann::json> mcp_print_reply(nlohmann::json upload);
 
 // change_settings' `values` in the order of `options`, the preset type's settings, where a setting comes before the ones
 // that changing it resets: support_type resets support_style.

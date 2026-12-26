@@ -106,11 +106,13 @@ public:
     bool has_active_job(const std::string &host);
     // Every job as the list shows it, oldest first, for the assistant tools. `state` is queued,
     // uploading, error, cancelling, cancelled or completed; `status` is the list's text for it, such as
-    // a host's own status line.
+    // a host's own status line. `starting` marks an uploading job whose file is stored and whose print
+    // start was sent: the host is only watching the printer prepare it.
     struct JobStatus
     {
         std::string state, host, file, error, status;
         int         progress = 0;
+        bool        starting = false;
     };
     std::vector<JobStatus> job_statuses();
 
@@ -176,6 +178,8 @@ private:
     void update_queue_positions();
     // This vector keep adress and filename of uploads. It is used when checking for running uploads during exit.
     std::vector<std::pair<std::string, std::string>> upload_names;
+    // Tinman: jobs whose print start was sent, and whether the host has reported on the printer since.
+    std::map<size_t, bool> m_starts;
     void save_user_data(int);
     bool load_user_data(int, std::vector<int>&);
 };
