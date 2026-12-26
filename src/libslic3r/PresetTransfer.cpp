@@ -14,6 +14,15 @@ void PresetTransferCache::stage_options(const DynamicPrintConfig &source,
     auto options_candidate = selected_options;
     config.swap(candidate);
     options.swap(options_candidate);
+    has_unselected = false;
+}
+
+bool PresetTransferCache::discard_unselected(PresetCollection &presets)
+{
+    if (!std::exchange(has_unselected, false) || !presets.current_is_dirty())
+        return false;
+    presets.discard_current_changes();
+    return true;
 }
 
 void PresetTransferCache::swap(PresetTransferCache &other) noexcept
@@ -21,6 +30,7 @@ void PresetTransferCache::swap(PresetTransferCache &other) noexcept
     config.swap(other.config);
     options.swap(other.options);
     std::swap(extruder_count, other.extruder_count);
+    std::swap(has_unselected, other.has_unselected);
 }
 
 PresetTransferCacheScope::PresetTransferCacheScope(const std::vector<PresetTransferCache *> &caches)

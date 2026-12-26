@@ -18,6 +18,7 @@ void check_cache(const PresetTransferCache &actual, const PresetTransferCache &e
     CHECK(actual.config == expected.config);
     CHECK(actual.options == expected.options);
     CHECK(actual.extruder_count == expected.extruder_count);
+    CHECK(actual.has_unselected == expected.has_unselected);
 }
 
 void configure_transfer(PresetCollection &presets)
@@ -61,6 +62,34 @@ TEST_CASE("Keeping material variant edits preserves other destination variants",
     CHECK(destination.option<ConfigOptionFloats>("filament_flow_ratio")->values ==
           std::vector<double>{1.0, 1.02, 1.01, 0.94});
     CHECK(cache.options == std::vector<std::string>{"filament_flow_ratio#1", "filament_flow_ratio#3"});
+}
+
+// A new project stages the edits that the user ticked and applies them later. Those left out stayed in the preset.
+TEST_CASE("Edits left out of a transfer are undone before the others are applied", "[TinMan][Preset][SetupTransfer][Regression]")
+{
+    PresetBundle bundle;
+    configure_transfer(bundle.prints);
+    DynamicPrintConfig &edited = bundle.prints.get_edited_preset().config; // layer_height is edited
+    const double        saved  = bundle.prints.get_selected_preset().config.opt_float("layer_height");
+    const int           loops  = edited.opt_int("wall_loops") + 3;
+    edited.set_key_value("wall_loops", new ConfigOptionInt(loops));
+
+    PresetTransferCache cache;
+    cache.stage_options(edited, {"wall_loops"});
+    const bool left_out = GENERATE(true, false);
+    CAPTURE(left_out);
+    cache.has_unselected = left_out;
+    CHECK(cache.discard_unselected(bundle.prints) == left_out);
+    edited.apply_only(cache.config, cache.options);
+    CHECK(edited.opt_int("wall_loops") == loops);
+    CHECK(edited.opt_float("layer_height") == (left_out ? saved : 0.18));
+
+    // Once only, and not for edits staged after it.
+    CHECK_FALSE(cache.discard_unselected(bundle.prints));
+    cache.has_unselected = true;
+    cache.stage_options(edited, {"wall_loops"});
+    CHECK_FALSE(cache.discard_unselected(bundle.prints));
+    CHECK(edited.opt_int("wall_loops") == loops);
 }
 
 TEST_CASE("Failed transfer preparation retains the previous pending options", "[TinMan][Preset][SetupTransfer]")

@@ -520,6 +520,9 @@ public:
 	virtual void	activate_option(const std::string& opt_key, const wxString& category);
     void			apply_searcher();
 	void			cache_config_diff(const std::vector<std::string>& selected_options, const DynamicPrintConfig* config = nullptr);
+	// Tinman: the user left some edits out of the cache, and discard_unselected_edits() undoes them.
+	void			mark_unselected_edits() { m_transfer_cache.has_unselected = true; }
+	void			discard_unselected_edits();
 	void			apply_config_from_cache();
     void            show_timelapse_warning_dialog();
 

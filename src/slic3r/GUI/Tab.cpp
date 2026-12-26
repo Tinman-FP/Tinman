@@ -3013,6 +3013,12 @@ void Tab::cache_config_diff(const std::vector<std::string>& selected_options, co
     m_transfer_cache.stage_options(config ? *config : m_presets->get_edited_preset().config, selected_options);
 }
 
+void Tab::discard_unselected_edits()
+{
+    if (m_transfer_cache.discard_unselected(*m_presets))
+        update_dirty();
+}
+
 void Tab::apply_config_from_cache()
 {
     bool was_applied = false;
