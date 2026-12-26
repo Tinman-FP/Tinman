@@ -18369,21 +18369,61 @@ void Plater::_calib_apply_belt_mode()
     changed_objects(obj_idxs);
 }
 
+// Tinman: where the towers of an adaptive PA test stand on the first plate, and their width: the widest that fits them
+// all on it. No places if even the smallest don't fit, as towers that are compared have to share a print.
+struct PaTowerLayout
+{
+    double                       width{0.};
+    arrangement::ArrangePolygons places;
+};
+static constexpr double pa_tower_brim = 6.;
+
+static PaTowerLayout place_pa_towers(const Calib_Params& params, const DynamicPrintConfig& config)
+{
+    const auto [smallest, preferred] = adaptive_pa_tower_widths(params.speeds, params.accelerations, config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0));
+    // Room for the brim, the numbers on the back and a gap.
+    const double                     margin = calibration_brim(btEar, pa_tower_brim, config).width + 2.;
+    const arrangement::ArrangeParams arrange_params;
+    const Points                     bed = arrangement::get_shrink_bedpts(&config, arrange_params);
+    for (double width = preferred;; width = std::max(smallest, width - 5.)) {
+        const double                half = 0.5 * width + margin;
+        arrangement::ArrangePolygon place;
+        place.poly    = ExPolygon(Polygon{Point::new_scale(-half, -half), Point::new_scale(half, -half), Point::new_scale(half, half), Point::new_scale(-half, half)});
+        place.bed_idx = 0;
+        arrangement::ArrangePolygons places(params.speeds.size() * params.accelerations.size(), place);
+        arrangement::arrange(places, bed, arrange_params);
+        if (std::all_of(places.begin(), places.end(), [](const arrangement::ArrangePolygon& item) { return item.bed_idx == 0; }))
+            return {width, std::move(places)};
+        if (width <= smallest)
+            return {};
+    }
+}
+
 void Plater::calib_pa(const Calib_Params& params)
 {
+    // Tinman: PA Tower with speeds is the adaptive PA test's: a tower for each speed and acceleration.
+    const bool adaptive_towers = params.mode == CalibMode::Calib_PA_Tower && !params.speeds.empty();
     // ORCA-Belt: PA Line / PA Pattern have the belt plumbing in place
     // (belt kinematics in world-coordinates mode draws them on the belt surface)
     // but are not validated yet — keep them gated to the PA Tower for now.
     {
         double angle_rad = 0.;
         Vec3d  axis      = Vec3d::UnitX();
-        if (belt_calib_rotation_params(angle_rad, axis) && params.mode != CalibMode::Calib_PA_Tower) {
-            MessageDialog msg_dlg(nullptr, _L("PA Line and PA Pattern tests are not enabled yet on belt printers.\nPlease use the PA Tower method instead."),
+        if (belt_calib_rotation_params(angle_rad, axis) && (params.mode != CalibMode::Calib_PA_Tower || adaptive_towers)) {
+            MessageDialog msg_dlg(nullptr,
+                                  adaptive_towers ? _L("The adaptive pressure advance test is not enabled yet on belt printers.") :
+                                                    _L("PA Line and PA Pattern tests are not enabled yet on belt printers.\nPlease use the PA Tower method instead."),
                                   wxEmptyString, wxICON_WARNING | wxOK);
             msg_dlg.ShowModal();
             return;
         }
     }
+    const auto towers_dont_fit = [this]() {
+        MessageDialog(this, _L("The towers don't fit on one print. Enter fewer speeds or accelerations, or print the patterns."),
+                      _L("Adaptive pressure advance"), wxICON_WARNING | wxOK).ShowModal();
+    };
+    if (adaptive_towers && place_pa_towers(params, wxGetApp().preset_bundle->full_config()).places.empty())
+        return towers_dont_fit();
     const auto calib_pa_name = _L("Pressure Advance Test");
     if (new_calibration_project(calib_pa_name) == wxID_CANCEL)
         return;
@@ -18404,7 +18444,11 @@ void Plater::calib_pa(const Calib_Params& params)
             _calib_pa_pattern(params);
             break;
         case CalibMode::Calib_PA_Tower:
-            _calib_pa_tower(params);
+            if (!adaptive_towers)
+                _calib_pa_tower(params);
+            else if (!_calib_adaptive_pa_towers(params))
+                // The new project dropped changes the towers needed to fit.
+                return towers_dont_fit();
             break;
         default: break;
     }
@@ -18695,6 +18739,63 @@ static void set_calibration_brim(ModelConfig &obj_cfg, BrimType type, double wid
     obj_cfg.set_key_value("brim_object_gap", new ConfigOptionFloat(0.));
 }
 
+// The settings of a PA tower: two walls and nothing else, with the seam at the back.
+static void set_pa_tower_settings(ModelConfig &obj_cfg, const DynamicPrintConfig &print_config)
+{
+    obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    obj_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+    obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(2));
+    obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
+    obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+    set_calibration_brim(obj_cfg, btEar, pa_tower_brim, print_config);
+    obj_cfg.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.f));
+    obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+}
+
+// Tinman: the towers of an adaptive PA test, side by side on one plate and printed layer by layer. The PA goes by height for
+// the whole plate, so towers of different speeds are read alike. False, with nothing added, if they don't fit on one plate.
+bool Plater::_calib_adaptive_pa_towers(const Calib_Params& params)
+{
+    PresetBundle&            bundle      = *wxGetApp().preset_bundle;
+    const DynamicPrintConfig full_config = bundle.full_config();
+    const PaTowerLayout      layout      = place_pa_towers(params, full_config);
+    if (layout.places.empty())
+        return false;
+
+    DynamicPrintConfig& print_config    = bundle.prints.get_edited_preset().config;
+    DynamicPrintConfig& filament_config = bundle.filaments.get_edited_preset().config;
+    print_config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
+    print_config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+    // Slowed down for cooling, the towers would not print at their own speeds.
+    filament_config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{1.0f});
+
+    // The object list, the plate and the 3D view take them as they take a loaded file's objects.
+    Model        towers;
+    const double height = calibration_step_count(params.start, params.end, params.step); // one step for each millimetre
+    const double nozzle = full_config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
+    const Vec3d  origin = get_partplate_list().get_plate(0)->get_origin();
+    for (size_t i = 0; i < layout.places.size(); ++i) {
+        const arrangement::ArrangePolygon& place = layout.places[i];
+        ModelObject& tower = add_adaptive_pa_tower(towers, params.speeds[i % params.speeds.size()], params.accelerations[i / params.speeds.size()],
+                                                   layout.width, height, nozzle);
+        tower.instances.front()->set_offset(origin + Vec3d(unscale<double>(place.translation(X)), unscale<double>(place.translation(Y)), 0.));
+        set_pa_tower_settings(tower.config, print_config);
+    }
+    const std::vector<size_t> added = p->load_model_objects(towers.objects);
+
+    disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
+    changed_objects(added);
+    for (const Preset::Type type : {Preset::TYPE_PRINT, Preset::TYPE_FILAMENT, Preset::TYPE_PRINTER}) {
+        wxGetApp().get_tab(type)->update_dirty();
+        wxGetApp().get_tab(type)->reload_config();
+    }
+    _calib_pa_select_added_objects();
+    return true;
+}
+
 void Plater::_calib_pa_tower(const Calib_Params& params) {
     if (!add_model(false, Slic3r::resources_dir() + "/calib/pressure_advance/tower_with_seam.drc"))
         return;
@@ -18709,20 +18810,10 @@ void Plater::_calib_pa_tower(const Calib_Params& params) {
     filament_config->set_key_value("slow_down_layer_time", new ConfigOptionFloats{ 1.0f });
 
 
-    auto& obj_cfg = model().objects[0]->config;
-
-    obj_cfg.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
     auto full_config = wxGetApp().preset_bundle->full_config();
     update_speed_parameter("outer_wall_speed");
     update_speed_parameter("inner_wall_speed");
-    obj_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
-    obj_cfg.set_key_value("wall_loops", new ConfigOptionInt(2));
-    obj_cfg.set_key_value("top_shell_layers", new ConfigOptionInt(0));
-    obj_cfg.set_key_value("bottom_shell_layers", new ConfigOptionInt(0));
-    obj_cfg.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
-    set_calibration_brim(obj_cfg, btEar, 6., print_config);
-    obj_cfg.set_key_value("brim_ears_max_angle", new ConfigOptionFloat(135.f));
-    obj_cfg.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    set_pa_tower_settings(model().objects[0]->config, print_config);
     print_config.set_key_value("max_volumetric_extrusion_rate_slope", new ConfigOptionFloat(0));
 
     disable_calibration_support(model());

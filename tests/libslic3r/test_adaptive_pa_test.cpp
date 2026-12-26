@@ -4,21 +4,29 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "libslic3r/AdaptivePaTest.hpp"
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/Flow.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
 #include "libslic3r/calib.hpp"
+#include "libslic3r/libslic3r.h"
 
 using namespace Slic3r;
 using Catch::Matchers::WithinAbs;
@@ -67,11 +75,13 @@ std::vector<AdaptivePaPoint> readings(const std::vector<std::pair<double, std::v
     return points;
 }
 
+ExPolygons slice_at(const TriangleMesh &mesh, double z) { return slice_mesh_ex(mesh.its, std::vector<float>{float(z)}).front(); }
+
 } // namespace
 
 TEST_CASE("The adaptive PA test covers the flows and accelerations of the process", "[Calib][AdaptivePaTest]")
 {
-    const AdaptivePaPlan plan = plan_adaptive_pa_test(process());
+    const AdaptivePaPlan plan = plan_adaptive_pa_test(process(), AdaptivePaShape::Patterns);
     REQUIRE(plan.speeds.size() == 3);
     CHECK(plan.speeds[0] < plan.speeds[1]);
     CHECK(plan.speeds[1] < plan.speeds[2]);
@@ -95,7 +105,7 @@ TEST_CASE("The adaptive PA test's flows are the ones the PA pattern prints besid
     const double       mvs    = GENERATE(0., 18., 6.);
     DynamicPrintConfig config = process({{"filament_max_volumetric_speed", std::to_string(mvs)}});
     CAPTURE(mvs);
-    const std::vector<AdaptivePaPoint> points = adaptive_pa_points(config, {60., 150., 300.}, {4000.});
+    const std::vector<AdaptivePaPoint> points = adaptive_pa_points(config, AdaptivePaShape::Patterns, {60., 150., 300.}, {4000.});
 
     // The Calibration menu sets these before it draws a pattern.
     for (const auto &[key, percent] : SuggestedConfigCalibPAPattern().nozzle_ratio_pairs)
@@ -119,29 +129,38 @@ TEST_CASE("The adaptive PA test's flows are the ones the PA pattern prints besid
 
 TEST_CASE("The adaptive PA test keeps to one acceleration, and to usable speeds, where the process gives no more", "[Calib][AdaptivePaTest]")
 {
-    const AdaptivePaPlan one = plan_adaptive_pa_test(process({{"outer_wall_acceleration", "0"}, {"inner_wall_acceleration", "0"}}));
+    const AdaptivePaPlan one = plan_adaptive_pa_test(process({{"outer_wall_acceleration", "0"}, {"inner_wall_acceleration", "0"}}), AdaptivePaShape::Patterns);
     CHECK(one.accelerations == std::vector<double>{8000.});
     CHECK(one.points.size() == 3);
 
     // The machine's own limit counts.
-    const AdaptivePaPlan limited = plan_adaptive_pa_test(process({{"machine_max_acceleration_extruding", "5000"}}));
+    const AdaptivePaPlan limited = plan_adaptive_pa_test(process({{"machine_max_acceleration_extruding", "5000"}}), AdaptivePaShape::Patterns);
     CHECK(limited.accelerations == std::vector<double>{3000., 5000.});
 
+    // Klipper's one acceleration is held to the X and Y limits too, so a higher one would never be printed.
+    const DynamicPrintConfig klipper = process({{"gcode_flavor", "klipper"}, {"machine_max_acceleration_extruding", "20000"},
+                                                {"machine_max_acceleration_x", "5250"}, {"machine_max_acceleration_y", "6000"}});
+    CHECK(adaptive_pa_max_acceleration(klipper) == 5250.);
+    CHECK(plan_adaptive_pa_test(klipper, AdaptivePaShape::Towers).accelerations == std::vector<double>{3000., 5250.});
+    CHECK(adaptive_pa_max_acceleration(process({{"machine_max_acceleration_extruding", "5000"}, {"machine_max_acceleration_x", "500"}})) == 5000.);
+    CHECK(adaptive_pa_max_acceleration(process({{"machine_max_acceleration_extruding", "0"}})) == 0.);
+    CHECK(adaptive_pa_max_acceleration(process({{"gcode_flavor", "smoothie"}, {"machine_max_acceleration_extruding", "5000"}})) == 0.);
+
     // TPU: a flow limit that keeps every feature slow still gets three different flows.
-    const AdaptivePaPlan slow = plan_adaptive_pa_test(process({{"filament_max_volumetric_speed", "2.5"}}));
+    const AdaptivePaPlan slow = plan_adaptive_pa_test(process({{"filament_max_volumetric_speed", "2.5"}}), AdaptivePaShape::Patterns);
     REQUIRE(slow.points.size() == 6);
     CHECK(slow.points[0].flow < slow.points[1].flow);
     CHECK(slow.points[1].flow < slow.points[2].flow);
     CHECK(slow.points[2].flow <= 2.5);
 
     // No PA of its own: the PA pattern's usual range.
-    const AdaptivePaPlan fresh = plan_adaptive_pa_test(process({{"enable_pressure_advance", "0"}}));
+    const AdaptivePaPlan fresh = plan_adaptive_pa_test(process({{"enable_pressure_advance", "0"}}), AdaptivePaShape::Patterns);
     CHECK(fresh.start == 0.);
     CHECK(fresh.end == 0.08);
     CHECK(fresh.step == 0.005);
 
     // A Bowden extruder's PA gets a range of its own size.
-    const AdaptivePaPlan bowden = plan_adaptive_pa_test(process({{"pressure_advance", "0.5"}}));
+    const AdaptivePaPlan bowden = plan_adaptive_pa_test(process({{"pressure_advance", "0.5"}}), AdaptivePaShape::Patterns);
     CHECK(bowden.start <= 0.2);
     CHECK(bowden.end >= 0.9);
     CHECK(calibration_step_count(bowden.start, bowden.end, bowden.step) <= 17);
@@ -194,10 +213,11 @@ TEST_CASE("Adaptive PA readings that cannot be used are refused, and doubtful on
 
 TEST_CASE("The adaptive PA test's patterns and readings survive being stored", "[Calib][AdaptivePaTest]")
 {
-    AdaptivePaPlan plan = plan_adaptive_pa_test(process());
+    AdaptivePaPlan plan = plan_adaptive_pa_test(process(), AdaptivePaShape::Patterns);
     plan.points[1].pa   = 0.025;
     const std::optional<AdaptivePaPlan> read = adaptive_pa_points_from_json(adaptive_pa_points_to_json(plan));
     REQUIRE(read.has_value());
+    CHECK(read->shape == plan.shape);
     CHECK(read->start == plan.start);
     CHECK(read->end == plan.end);
     CHECK(read->step == plan.step);
@@ -210,6 +230,128 @@ TEST_CASE("The adaptive PA test's patterns and readings survive being stored", "
     }
     for (const char *bad : {"", "{}", "[]", "{\"points\":[]}", "{\"points\":[{\"speed\":1}],\"start\":0,\"end\":1,\"step\":1}", "not json"})
         CHECK_FALSE(adaptive_pa_points_from_json(bad).has_value());
+}
+
+TEST_CASE("Adaptive PA readings stored before there were towers are those of patterns", "[Calib][AdaptivePaTest]")
+{
+    const std::optional<AdaptivePaPlan> read = adaptive_pa_points_from_json(
+        R"({"start":0,"end":0.02,"step":0.002,"points":[{"speed":60,"acceleration":800,"flow":4.9,"pa":0.012}]})");
+    REQUIRE(read.has_value());
+    CHECK(read->shape == AdaptivePaShape::Patterns);
+
+    const AdaptivePaPlan towers = plan_adaptive_pa_test(process(), AdaptivePaShape::Towers);
+    const std::optional<AdaptivePaPlan> stored = adaptive_pa_points_from_json(adaptive_pa_points_to_json(towers));
+    REQUIRE(stored.has_value());
+    CHECK(stored->shape == AdaptivePaShape::Towers);
+}
+
+TEST_CASE("The adaptive PA test's towers cover the same flows with the outer wall's line", "[Calib][AdaptivePaTest]")
+{
+    const DynamicPrintConfig config = process();
+    const AdaptivePaPlan     towers = plan_adaptive_pa_test(config, AdaptivePaShape::Towers), patterns = plan_adaptive_pa_test(config, AdaptivePaShape::Patterns);
+    CHECK(towers.accelerations == patterns.accelerations);
+    CHECK(towers.start == patterns.start);
+    CHECK(towers.end == patterns.end);
+    CHECK(towers.step == patterns.step);
+    REQUIRE(towers.points.size() == patterns.points.size());
+    const double area = Flow(0.42f, 0.2f, 0.4f).mm3_per_mm();
+    for (size_t i = 0; i < towers.points.size(); ++i) {
+        CHECK_THAT(towers.points[i].flow, WithinRel(towers.points[i].speed * area * 0.95, 1e-6));
+        // Whole mm/s, so the flows of the two differ by less than one of them.
+        CHECK_THAT(towers.points[i].flow, WithinAbs(patterns.points[i].flow, 0.1));
+    }
+    // A wall without a width of its own takes the process's line width.
+    const DynamicPrintConfig wide = process({{"outer_wall_line_width", "0"}, {"line_width", "0.5"}});
+    const std::vector<AdaptivePaPoint> points = adaptive_pa_points(wide, AdaptivePaShape::Towers, {50.}, {3000.});
+    CHECK_THAT(points.front().flow, WithinRel(50. * Flow(0.5f, 0.2f, 0.4f).mm3_per_mm() * 0.95, 1e-6));
+}
+
+TEST_CASE("A height on an adaptive PA tower stands for the PA it prints there", "[Calib][AdaptivePaTest]")
+{
+    AdaptivePaPlan plan;
+    std::tie(plan.start, plan.end, plan.step) = GENERATE(std::tuple{0., 0.06, 0.002}, std::tuple{0.008, 0.036, 0.002}, std::tuple{0., 0.08, 0.005}, std::tuple{0.2, 1., 0.05});
+    const double layer_height = GENERATE(0.1, 0.2, 0.25);
+    CAPTURE(plan.start, plan.step, layer_height);
+    const int bands  = calibration_step_count(plan.start, plan.end, plan.step); // the tower's height in mm
+    const int layers = int(std::lround(bands / layer_height));
+    for (int layer = 0; layer < layers; ++layer) {
+        CAPTURE(layer);
+        const double printed = calibration_value_for_layer(float(plan.start), float(plan.end), float(plan.step), layer, unsigned(layers));
+        CHECK_THAT(adaptive_pa_tower_value(plan, (layer + 0.5) * layer_height), WithinAbs(printed, 1e-5));
+    }
+    for (int band = 0; band < bands; ++band) {
+        CHECK(adaptive_pa_tower_height(plan, adaptive_pa_tower_value(plan, band)) == band);
+        CHECK(adaptive_pa_tower_height(plan, adaptive_pa_tower_value(plan, band + 0.9)) == band);
+    }
+    CHECK_THAT(adaptive_pa_tower_value(plan, bands + 20.), WithinAbs(plan.end, 1e-9));
+}
+
+TEST_CASE("The adaptive PA towers are as small as their speeds allow", "[Calib][AdaptivePaTest]")
+{
+    using Widths = std::pair<double, double>;
+    CHECK(adaptive_pa_tower_widths({39., 59., 78.}, {800., 2500.}, 0.4) == Widths(35., 40.));
+    // From a corner to 200 mm/s and back takes 200^2 / 1000 = 40 mm of an edge that is 1 / sqrt(2) of the width.
+    const Widths fast = adaptive_pa_tower_widths({100., 200.}, {1000., 8000.}, 0.4);
+    CHECK_THAT(fast.first, WithinAbs(56.57, 0.01));
+    CHECK(fast.second == 70.);
+    CHECK(adaptive_pa_tower_widths({500.}, {1000.}, 0.4) == Widths(70., 70.));
+    CHECK(adaptive_pa_tower_widths({78.}, {2500.}, 0.6).second == 60.);
+}
+
+TEST_CASE("An adaptive PA tower carries its speed, its acceleration and a scale", "[Calib][AdaptivePaTest]")
+{
+    const double nozzle = GENERATE(0.2, 0.4, 0.8);
+    const double height = GENERATE(3., 15., 41.);
+    CAPTURE(nozzle, height);
+    Model              model;
+    const ModelObject &tower = add_adaptive_pa_tower(model, 39., 12000., 40., height, nozzle);
+    CHECK(tower.name == "pa_tower_39_12000");
+    CHECK(tower.config.get().option<ConfigOptionFloatsNullable>("outer_wall_speed")->values == std::vector<double>{39.});
+    CHECK(tower.config.get().option<ConfigOptionFloatsNullable>("outer_wall_acceleration")->values == std::vector<double>{12000.});
+    REQUIRE(tower.instances.size() == 1);
+    REQUIRE(tower.volumes.size() == 2);
+    for (const ModelVolume *volume : tower.volumes) {
+        CHECK(its_num_open_edges(volume->mesh().its) == 0);
+        CHECK(its_volume(volume->mesh().its) > 0.f);
+        CHECK(volume->is_model_part());
+    }
+
+    TriangleMesh body = tower.volumes[0]->mesh(), marks = tower.volumes[1]->mesh();
+    body.transform(tower.volumes[0]->get_matrix());
+    marks.transform(tower.volumes[1]->get_matrix());
+    const BoundingBoxf3 outer = body.bounding_box(), marked = marks.bounding_box();
+    CHECK(is_approx(outer.min, Vec3d(-20., -20., 0.), 1e-3));
+    CHECK(is_approx(outer.max, Vec3d(20., 20. + 2. * nozzle, height), 1e-3)); // to the top of the ridge
+    // The marks stand out at the back and the sides only, clear of the bed, the top and the front corner.
+    CHECK_THAT(marked.max.y(), WithinAbs(20. + 1.25 * nozzle, 1e-3));
+    CHECK(marked.min.y() > 10.);
+    CHECK(marked.min.z() > 0.9);
+    CHECK(marked.max.z() < height);
+    if (height > 6.)
+        CHECK_THAT(marked.max.x(), WithinAbs(20. + 1.25 * nozzle, 1e-3));
+    else // too low for a tick: the numbers only
+        CHECK(marked.max.x() < 20.);
+
+    // Every layer is one island: the marks grow out of the walls, clear of the ridge.
+    for (const double z : {0.5, 1.5, 0.5 * height, height - 0.1}) {
+        CAPTURE(z);
+        ExPolygons slice = slice_at(body, z);
+        append(slice, slice_at(marks, z));
+        slice = union_ex(slice);
+        CHECK(slice.size() == 1);
+        CHECK(slice.front().contains(Point::new_scale(0., 20. + 1.9 * nozzle)));
+        for (const double side : {-1., 1.})
+            CHECK_FALSE(slice.front().contains(Point::new_scale(side * (2. * nozzle + 0.5), 20.1)));
+    }
+
+    // Read from behind, the speed is on the left: at larger x.
+    if (height == 15. && nozzle == 0.4) {
+        double left = 0., right = 0.;
+        for (const ExPolygon &shape : slice_at(marks, 2.))
+            (shape.contour.centroid().x() > 0 ? left : right) += shape.area();
+        CHECK(left > 0.);
+        CHECK(right > left); // 12000 against 39
+    }
 }
 
 TEST_CASE("The adaptive PA check tower alternates fixed and adaptive bands and slows its upper half", "[Calib][AdaptivePaTest]")

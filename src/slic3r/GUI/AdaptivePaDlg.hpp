@@ -11,6 +11,7 @@
 
 #include "CalibStepsDlg.hpp"
 #include "Widgets/Button.hpp"
+#include "Widgets/RadioGroup.hpp"
 #include "Widgets/TextInput.hpp"
 #include "libslic3r/AdaptivePaTest.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -19,8 +20,9 @@ namespace Slic3r { namespace GUI {
 
 class Plater;
 
-// Tinman: the three steps of the adaptive pressure advance test: print a pattern for each flow and acceleration, save the
-// best value read from each to the filament, and print a tower that compares the result with the fixed value.
+// Tinman: the three steps of the adaptive pressure advance test: print a tower or a pattern for each speed and acceleration,
+// all on one print, save the best value read from each to the filament, and print a tower that compares the result with the
+// fixed value.
 class Adaptive_PA_Dlg : public CalibStepsDlg
 {
 public:
@@ -32,16 +34,18 @@ private:
     void show_readings();
     void show_review();
     void on_suggest();
-    void on_print_patterns();
+    void on_print_test();
+    AdaptivePaShape selected_shape() const;
     void on_save();
     void on_print_check();
     void store_plan() const;
 
-    std::string             m_key;        // the printer and filament the patterns are printed with
+    std::string             m_key;        // the printer and filament the test is printed with
     size_t                  m_variant{0}; // the nozzle variant of the filament that is measured
     DynamicPrintConfig      m_config;     // the printer, process and filament without a calibration's own changes
     AdaptivePaPlan          m_plan;
     bool                    m_printed{false}; // whether m_plan was printed, now or before, so its readings can be entered
+    RadioGroup*             m_shape{nullptr};
     TextInput*              m_speeds{nullptr};
     TextInput*              m_accelerations{nullptr};
     TextInput*              m_start{nullptr};

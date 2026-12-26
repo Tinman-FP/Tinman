@@ -367,8 +367,13 @@ void PA_Calibration_Dlg::on_start(wxCommandEvent& event) {
     }
 
     m_params.print_numbers = m_cbPrintNum->GetValue();
-    ParseStringValues(m_tiBMAccels->GetTextCtrl()->GetValue().ToStdString(), m_params.accelerations);
-    ParseStringValues(m_tiBMSpeeds->GetTextCtrl()->GetValue().ToStdString(), m_params.speeds);
+    m_params.accelerations.clear();
+    m_params.speeds.clear();
+    // Tinman: only the pattern uses these. What was typed for it stays in the fields when another method is chosen.
+    if (m_params.mode == CalibMode::Calib_PA_Pattern) {
+        ParseStringValues(m_tiBMAccels->GetTextCtrl()->GetValue().ToStdString(), m_params.accelerations);
+        ParseStringValues(m_tiBMSpeeds->GetTextCtrl()->GetValue().ToStdString(), m_params.speeds);
+    }
 
     if (!m_params.accelerations.empty() && !m_params.speeds.empty()) {
         // Guard against swapped inputs by ensuring acceleration magnitudes exceed speeds.

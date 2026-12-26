@@ -184,7 +184,7 @@ json build_definitions()
                          "Starts a test from the Calibration menu for the selected printer and filament. Most tests open their "
                          "settings dialog: read it and answer it with the `dialog` tool (fill the fields, press OK). Tuning Guide "
                          "tests are added to a new project directly. \"adaptive_pressure_advance\" has a button for each of its "
-                         "steps: print the patterns, then open it again to save their readings and to print the check tower. "
+                         "steps: print the test, then open it again to save its readings and to print the check tower. "
                          "\"adaptive_layer_height\" has one for its ladder, its limits and its comparison part; the command "
                          "obj_adaptive_layer_height gives the selected objects adaptive layer height.",
                          object_schema({{"test",
