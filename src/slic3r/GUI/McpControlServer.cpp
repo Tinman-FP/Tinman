@@ -288,8 +288,8 @@ bool check_value(wxWindow* window)
     return false;
 }
 
-// Preferences names the controls only the user may change, such as the option that lets assistants
-// send jobs to printers.
+// The controls only the user may change are given this name, such as the option that lets assistants
+// send jobs to printers, and so are the buttons only the user may press (Skip, in the Skip Object window).
 bool user_only(const wxWindow* window) { return window->GetName() == "user_only"; }
 
 json describe_dialog(wxDialog* dialog)
@@ -339,10 +339,12 @@ json describe_dialog(wxDialog* dialog)
     description["text"] = texts;
     if (!controls.empty())
         description["controls"] = controls;
-    json buttons = json::array();
+    json buttons = json::array(), user_only_buttons = json::array();
     for (wxWindow* button : parts.buttons)
-        buttons.push_back(plain_label(button->GetLabel()));
+        (user_only(button) ? user_only_buttons : buttons).push_back(plain_label(button->GetLabel()));
     description["buttons"] = buttons;
+    if (!user_only_buttons.empty())
+        description["user_only_buttons"] = user_only_buttons;
     return description;
 }
 
@@ -860,6 +862,8 @@ json McpControlServer::dialog_tool(const json& arguments)
                 throw McpError("This is a system dialog that only the user can answer.");
             throw McpError("No button \"" + arguments.value("button", "") + "\". Buttons: " + describe_dialog(dialog)["buttons"].dump());
         }
+        if (button != parts.buttons.end() && user_only(*button))
+            throw McpError("Only the user can press \"" + plain_label((*button)->GetLabel()) + "\".");
         const json set = arguments.value("set", json::object()); // Kept alive for the loop
         for (const auto& [key, value] : set.items()) {
             size_t index = parts.controls.size();

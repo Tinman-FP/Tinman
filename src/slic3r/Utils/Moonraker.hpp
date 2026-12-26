@@ -14,8 +14,10 @@ namespace Slic3r {
 
 class DynamicPrintConfig;
 class Http;
+struct ObjectsPrint;
 struct QidiBoxState;
 struct SnapmakerHeadState;
+enum class SkipObjectCheck;
 
 // Moonraker is the JSON / WebSocket gateway that ships in front of Klipper
 // (and on Klipper-API-compatible firmwares like the Prusa-Firmware-Buddy
@@ -29,7 +31,8 @@ struct SnapmakerHeadState;
 //                                             plateindex)
 //   GET  /server/files/config/officiall_filas_list.cfg, /printer/objects/query
 //                                          -- read a QIDI Box (QidiBox.hpp)
-//   POST /printer/gcode/script (json)      -- saves a QIDI job's Box slots before it starts
+//   POST /printer/gcode/script (json)      -- saves a QIDI job's Box slots before it starts, and skips an
+//                                             object of a running print (SkipObjects.hpp)
 //   POST /printer/print/start (json)       -- filename and optional 1-based plateindex for 3MF
 //
 // Auth: Send X-Api-Key when `printhost_apikey` is non-empty. Without a key,
@@ -60,6 +63,17 @@ public:
     // Reads a Snapmaker U1's print heads and its extruder map (print_task_config).
     bool read_snapmaker_heads(SnapmakerHeadState& state, std::string& error) const;
 
+    // Reads the running job and its objects.
+    bool read_printed_objects(ObjectsPrint& print, std::string& error) const;
+    enum class SkipResult {
+        Skipped,     // The printer lists the object as skipped
+        NotSent,     // check_skip_object() refused it, for the reason in `check`
+        Refused,     // The printer couldn't be read, or refused the command, for the reason in `error`
+        Unconfirmed, // Sent, but the printer hasn't listed it: it answers only once it has finished what it is doing
+    };
+    // Skips an object of the job in `seen`, an earlier read. Reads the job again first and after, into `now`.
+    SkipResult skip_object(const ObjectsPrint& seen, const std::string& name, ObjectsPrint& now, SkipObjectCheck& check, std::string& error) const;
+
 protected:
     std::string m_host;
     std::string m_apikey;
@@ -68,8 +82,9 @@ protected:
 
     void set_auth(Http &http) const;
     std::string make_url(const std::string &path) const;
-    // Runs Klipper commands, one per line, through /printer/gcode/script.
-    bool run_gcode_script(wxString &error_msg, const std::string &script) const;
+    // Runs Klipper commands, one per line, through /printer/gcode/script. `http_status` gets a failed reply's status, 0
+    // when none came.
+    bool run_gcode_script(wxString &error_msg, const std::string &script, unsigned *http_status = nullptr) const;
     // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
     bool get_text(const std::string &path, std::string &body, std::string &error) const;
     bool start_print(wxString &error_msg, const std::string &filename, const std::string &plateindex) const;

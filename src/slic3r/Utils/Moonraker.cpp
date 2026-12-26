@@ -1,8 +1,11 @@
 #include "Moonraker.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <exception>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include <boost/format.hpp>
 #include <boost/log/trivial.hpp>
@@ -14,11 +17,13 @@
 
 #include "PrintHost.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/format.hpp"
 #include "Http.hpp"
 #include "MoonrakerStorage.hpp"
 #include "QidiBox.hpp"
+#include "SkipObjects.hpp"
 #include "SnapmakerHeads.hpp"
 
 namespace pt = boost::property_tree;
@@ -219,7 +224,7 @@ bool Moonraker::start_print(wxString &error_msg, const std::string &filename, co
     return res;
 }
 
-bool Moonraker::run_gcode_script(wxString &error_msg, const std::string &script) const
+bool Moonraker::run_gcode_script(wxString &error_msg, const std::string &script, unsigned *http_status) const
 {
     const char *name = get_name();
     bool res = true;
@@ -245,6 +250,8 @@ bool Moonraker::run_gcode_script(wxString &error_msg, const std::string &script)
                 % name % url % error % status % body;
             res = false;
             error_msg = format_error(body, error, status);
+            if (http_status != nullptr)
+                *http_status = status;
         })
 #ifdef WIN32
         .ssl_revoke_best_effort(m_ssl_revoke_best_effort)
@@ -282,6 +289,43 @@ bool Moonraker::read_snapmaker_heads(SnapmakerHeadState &state, std::string &err
 {
     std::string body;
     return get_text(snapmaker_heads_query_path(), body, error) && parse_snapmaker_heads(body, state, error);
+}
+
+bool Moonraker::read_printed_objects(ObjectsPrint &print, std::string &error) const
+{
+    std::string body;
+    return get_text(printed_objects_query_path(), body, error) && parse_printed_objects(body, print, error);
+}
+
+Moonraker::SkipResult Moonraker::skip_object(
+    const ObjectsPrint &seen, const std::string &name, ObjectsPrint &now, SkipObjectCheck &check, std::string &error) const
+{
+    if (!read_printed_objects(now, error))
+        return SkipResult::Refused;
+    check = check_skip_object(seen, now, name);
+    if (check != SkipObjectCheck::Ok)
+        return SkipResult::NotSent;
+
+    wxString   script_msg;
+    unsigned   status = 0;
+    const bool sent   = run_gcode_script(script_msg, skip_object_script(name), &status);
+    // A gateway's timeout, or no reply at all, doesn't say whether Klipper has the command.
+    if (!sent && status != 0 && status != 502 && status != 504) {
+        error = GUI::into_u8(script_msg);
+        return SkipResult::Refused;
+    }
+    // Klipper renews its status a few times a second.
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        ObjectsPrint latest;
+        std::string  read_error;
+        if (!read_printed_objects(latest, read_error))
+            continue;
+        now = std::move(latest);
+        if (std::any_of(now.objects.begin(), now.objects.end(), [&name](const PrintedObject &o) { return o.name == name && o.skipped; }))
+            return SkipResult::Skipped;
+    }
+    return SkipResult::Unconfirmed;
 }
 
 bool Moonraker::read_qidi_box(QidiBoxState &box, std::string &error) const

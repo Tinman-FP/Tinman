@@ -8,8 +8,11 @@
 #include "DeviceManager.hpp"
 #include "DeviceCore/DevManager.h"
 #include "MediaPlayCtrl.h"
+#include "SkipObjectDialog.hpp"
 
 #include "slic3r/GUI/PrinterWebView.hpp"
+#include "slic3r/Utils/Moonraker.hpp"
+#include "slic3r/Utils/SkipObjects.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
 #include "slic3r/GUI/wxMediaCtrl3.h"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -19,6 +22,7 @@
 
 #include "libslic3r_version.h"
 #include <libslic3r/PrintConfig.hpp>
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -287,6 +291,7 @@ PrinterWebView::PrinterWebView(wxWindow *parent)
     , m_prusa_camera_player(nullptr)
     , m_prusa_camera_refresh(nullptr)
     , m_prusa_camera_settings(nullptr)
+    , m_skip_panel(nullptr)
     , m_zoomFactor(100)
     , m_apikey()
     , m_apikey_sent(false)
@@ -334,6 +339,18 @@ PrinterWebView::PrinterWebView(wxWindow *parent)
         prompt_for_prusa_camera_url();
     });
 
+    m_skip_panel = new wxPanel(this);
+    m_skip_panel->SetBackgroundColour(*wxWHITE);
+    auto* skip_button = new Button(m_skip_panel, _L("Skip Object"), "print_control_partskip", 0, 16);
+    skip_button->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
+    skip_button->SetToolTip(_L("Leave out an object that failed, and go on printing the others"));
+    skip_button->Bind(wxEVT_COMMAND_BUTTON_CLICKED, [this](wxCommandEvent&) { skip_object(); });
+    auto* skip_sizer = new wxBoxSizer(wxHORIZONTAL);
+    skip_sizer->AddStretchSpacer();
+    skip_sizer->Add(skip_button, 0, wxALIGN_CENTER_VERTICAL | wxALL, FromDIP(5));
+    m_skip_panel->SetSizer(skip_sizer);
+    m_skip_panel->Hide();
+
       // Create the webview
     create_browser();
     m_reset_on_show = WebView::NeedsRecreateOnShow();
@@ -341,6 +358,7 @@ PrinterWebView::PrinterWebView(wxWindow *parent)
     SetSizer(topsizer);
 
     topsizer->Add(m_prusa_camera_panel, 0, wxEXPAND);
+    topsizer->Add(m_skip_panel, 0, wxEXPAND);
     topsizer->Add(m_browser, wxSizerFlags().Expand().Proportion(1));
 
     // Log backend information
@@ -439,6 +457,7 @@ void PrinterWebView::load_url(wxString& url, wxString apikey)
     const PrintHostType host_type = active_host_type();
     const PrinterWebViewCredentials credentials = active_printer_credentials();
     update_prusa_camera_title();
+    update_skip_panel();
 
     // Separate machine and status event paths may express the same address
     // with a scheme, trailing slash, or API key. Reloading for those duplicate
@@ -543,6 +562,29 @@ void PrinterWebView::update_prusa_camera_title()
         m_prusa_camera_title->SetLabel(title);
         m_prusa_camera_panel->Layout();
     }
+}
+
+void PrinterWebView::update_skip_panel()
+{
+    const bool show = wxGetApp().preset_bundle != nullptr &&
+                      can_skip_objects(wxGetApp().preset_bundle->printers.get_edited_preset().config);
+    if (m_skip_panel->IsShown() != show) {
+        m_skip_panel->Show(show);
+        Layout();
+    }
+}
+
+void PrinterWebView::skip_object()
+{
+    const PresetBundle& bundle  = *wxGetApp().preset_bundle;
+    Preset              printer = bundle.printers.get_edited_preset();
+    if (!can_skip_objects(printer.config)) // Its connection has been changed since the page was loaded
+        return update_skip_panel();
+    const std::string name = bundle.physical_printers.has_selection() ? bundle.physical_printers.get_selected_printer_name() : printer.name;
+    // The printer answers Moonraker's requests under the OctoPrint host type too.
+    SkipObjectDialog(this, Moonraker(&printer.config), from_u8(name),
+                     BoundingBoxf(printer.config.option<ConfigOptionPoints>("printable_area")->values))
+        .ShowModal();
 }
 
 void PrinterWebView::set_prusa_camera_url(const std::string& camera_url, bool persist)
