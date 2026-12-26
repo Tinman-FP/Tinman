@@ -802,7 +802,7 @@ std::string CalibPressureAdvance::convert_number_to_string(double num, unsigned 
 }
 
 std::string CalibPressureAdvance::draw_digit(
-    double startx, double starty, char c, CalibPressureAdvance::DrawDigitMode mode, double line_width, double e_per_mm, GCodeWriter &writer)
+    double startx, double starty, char c, CalibPressureAdvance::DrawDigitMode mode, double line_width, double e_per_mm, double speed, GCodeWriter &writer)
 {
     const double len = digit_segment_len();
     const double gap = line_width / 2.0;
@@ -855,21 +855,25 @@ std::string CalibPressureAdvance::draw_digit(
     }
 
     std::stringstream gcode;
+    // A move leaves the speed at the retraction's.
+    const auto start_at = [&](const Vec2d &pt, const std::string &comment = std::string()) {
+        return move_to(pt, writer, comment) + writer.set_speed(speed);
+    };
 
     switch (c) {
     case '0':
-        gcode << move_to(p0, writer, "Glyph: 0");
+        gcode << start_at(p0, "Glyph: 0");
         gcode << writer.extrude_to_xy(p1, dE);
         gcode << writer.extrude_to_xy(p5, two_dE);
         gcode << writer.extrude_to_xy(p4, dE);
         gcode << writer.extrude_to_xy(gap_p0_toward_p3, two_dE);
         break;
     case '1':
-        gcode << move_to(p0_5, writer, "Glyph: 1");
+        gcode << start_at(p0_5, "Glyph: 1");
         gcode << writer.extrude_to_xy(p4_5, two_dE);
         break;
     case '2':
-        gcode << move_to(p0, writer, "Glyph: 2");
+        gcode << start_at(p0, "Glyph: 2");
         gcode << writer.extrude_to_xy(p1, dE);
         gcode << writer.extrude_to_xy(p2, dE);
         gcode << writer.extrude_to_xy(p3, dE);
@@ -877,22 +881,22 @@ std::string CalibPressureAdvance::draw_digit(
         gcode << writer.extrude_to_xy(p5, dE);
         break;
     case '3':
-        gcode << move_to(p0, writer, "Glyph: 3");
+        gcode << start_at(p0, "Glyph: 3");
         gcode << writer.extrude_to_xy(p1, dE);
         gcode << writer.extrude_to_xy(p5, two_dE);
         gcode << writer.extrude_to_xy(p4, dE);
-        gcode << move_to(gap_p2_toward_p3, writer);
+        gcode << start_at(gap_p2_toward_p3);
         gcode << writer.extrude_to_xy(p3, dE);
         break;
     case '4':
-        gcode << move_to(p0, writer, "Glyph: 4");
+        gcode << start_at(p0, "Glyph: 4");
         gcode << writer.extrude_to_xy(p3, dE);
         gcode << writer.extrude_to_xy(p2, dE);
-        gcode << move_to(p1, writer);
+        gcode << start_at(p1);
         gcode << writer.extrude_to_xy(p5, two_dE);
         break;
     case '5':
-        gcode << move_to(p1, writer, "Glyph: 5");
+        gcode << start_at(p1, "Glyph: 5");
         gcode << writer.extrude_to_xy(p0, dE);
         gcode << writer.extrude_to_xy(p3, dE);
         gcode << writer.extrude_to_xy(p2, dE);
@@ -900,7 +904,7 @@ std::string CalibPressureAdvance::draw_digit(
         gcode << writer.extrude_to_xy(p4, dE);
         break;
     case '6':
-        gcode << move_to(p1, writer, "Glyph: 6");
+        gcode << start_at(p1, "Glyph: 6");
         gcode << writer.extrude_to_xy(p0, dE);
         gcode << writer.extrude_to_xy(p4, two_dE);
         gcode << writer.extrude_to_xy(p5, dE);
@@ -908,12 +912,12 @@ std::string CalibPressureAdvance::draw_digit(
         gcode << writer.extrude_to_xy(p3, dE);
         break;
     case '7':
-        gcode << move_to(p0, writer, "Glyph: 7");
+        gcode << start_at(p0, "Glyph: 7");
         gcode << writer.extrude_to_xy(p1, dE);
         gcode << writer.extrude_to_xy(p5, two_dE);
         break;
     case '8':
-        gcode << move_to(p2, writer, "Glyph: 8");
+        gcode << start_at(p2, "Glyph: 8");
         gcode << writer.extrude_to_xy(p3, dE);
         gcode << writer.extrude_to_xy(p4, dE);
         gcode << writer.extrude_to_xy(p5, dE);
@@ -922,14 +926,14 @@ std::string CalibPressureAdvance::draw_digit(
         gcode << writer.extrude_to_xy(p3, dE);
         break;
     case '9':
-        gcode << move_to(p5, writer, "Glyph: 9");
+        gcode << start_at(p5, "Glyph: 9");
         gcode << writer.extrude_to_xy(p1, two_dE);
         gcode << writer.extrude_to_xy(p0, dE);
         gcode << writer.extrude_to_xy(p3, dE);
         gcode << writer.extrude_to_xy(p2, dE);
         break;
     case '.':
-        gcode << move_to(p4_5, writer, "Glyph: .");
+        gcode << start_at(p4_5, "Glyph: .");
         gcode << writer.extrude_to_xy(p4_5 + dot_direction, dE);
         break;
     default: break;
@@ -949,7 +953,6 @@ std::string CalibPressureAdvance::draw_number(double                            
 {
     auto              sNumber = convert_number_to_string(value, m_number_len);
     std::stringstream gcode;
-    gcode << writer.set_speed(speed);
 
     for (std::string::size_type i = 0; i < sNumber.length(); ++i) {
         if (i >= m_number_len) {
@@ -957,9 +960,9 @@ std::string CalibPressureAdvance::draw_number(double                            
         }
         switch (mode) {
         case DrawDigitMode::Bottom_To_Top:
-            gcode << draw_digit(startx, starty + i * number_spacing(), sNumber[i], mode, line_width, e_per_mm, writer);
+            gcode << draw_digit(startx, starty + i * number_spacing(), sNumber[i], mode, line_width, e_per_mm, speed, writer);
             break;
-        default: gcode << draw_digit(startx + i * number_spacing(), starty, sNumber[i], mode, line_width, e_per_mm, writer);
+        default: gcode << draw_digit(startx + i * number_spacing(), starty, sNumber[i], mode, line_width, e_per_mm, speed, writer);
         }
     }
 
@@ -1015,6 +1018,17 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
 
     gcode << move_to(Vec2d(min_x, min_y), writer, "Move to box start");
 
+    // As in a print, a step shorter than the filament's shortest travel with a retraction goes without one. The fill
+    // steps about a line width between short lines, and pulling the filament back after each of them wears it.
+    const auto *min_travel = m_config.option<ConfigOptionFloats>("retraction_minimum_travel");
+    const auto  step_to    = [&](const std::string &comment) {
+        const Vec2d to(x, y);
+        if (min_travel == nullptr || get_distance(Vec2d(m_last_pos.x(), m_last_pos.y()), to) >= min_travel->get_at(m_filament_idx))
+            return move_to(to, writer, comment);
+        m_last_pos = Vec3d(x, y, 0);
+        return writer.travel_to_xy(to, comment);
+    };
+
     // DrawLineOptArgs line_opt_args(*this);
     auto line_arg_height     = opt_args.height;
     auto line_arg_line_width = opt_args.line_width;
@@ -1025,7 +1039,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
         if (i != 0) { // after first perimeter, step inwards to start next perimeter
             x += spacing;
             y += spacing;
-            gcode << move_to(Vec2d(x, y), writer, "Step inwards to print next perimeter");
+            gcode << step_to("Step inwards to print next perimeter");
         }
 
         y += size_y - i * spacing * 2;
@@ -1066,7 +1080,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
     x = x_min_bound;
     y = y_min_bound;
 
-    gcode << move_to(Vec2d(x, y), writer, "Move to fill start");
+    gcode << step_to("Move to fill start");
 
     for (int i = 0; i < x_count + y_count + (x_remainder + y_remainder >= spacing_45 ? 1 : 0);
          ++i) { // this isn't the most robust way, but less expensive than finding line intersections
@@ -1074,7 +1088,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
             if (i % 2 == 0) {
                 x += spacing_45;
                 y = y_min_bound;
-                gcode << move_to(Vec2d(x, y), writer, "Fill: Step right");
+                gcode << step_to("Fill: Step right");
 
                 y += x - x_min_bound;
                 x                     = x_min_bound;
@@ -1083,7 +1097,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
             } else {
                 y += spacing_45;
                 x = x_min_bound;
-                gcode << move_to(Vec2d(x, y), writer, "Fill: Step up");
+                gcode << step_to("Fill: Step up");
 
                 x += y - y_min_bound;
                 y                     = y_min_bound;
@@ -1096,7 +1110,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                 if (i % 2 == 0) {
                     x += spacing_45;
                     y = y_min_bound;
-                    gcode << move_to(Vec2d(x, y), writer, "Fill: Step right");
+                    gcode << step_to("Fill: Step right");
 
                     x -= y_max_bound - y_min_bound;
                     y                     = y_max_bound;
@@ -1110,7 +1124,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                         x += spacing_45;
                     }
                     y = y_max_bound;
-                    gcode << move_to(Vec2d(x, y), writer, "Fill: Step right");
+                    gcode << step_to("Fill: Step right");
 
                     x += y_max_bound - y_min_bound;
                     y                     = y_min_bound;
@@ -1127,7 +1141,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                     } else {
                         y += spacing_45;
                     }
-                    gcode << move_to(Vec2d(x, y), writer, "Fill: Step up");
+                    gcode << step_to("Fill: Step up");
 
                     x = x_min_bound;
                     y += x_max_bound - x_min_bound;
@@ -1136,7 +1150,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                 } else {
                     x = x_min_bound;
                     y += spacing_45;
-                    gcode << move_to(Vec2d(x, y), writer, "Fill: Step up");
+                    gcode << step_to("Fill: Step up");
 
                     x = x_max_bound;
                     y -= x_max_bound - x_min_bound;
@@ -1152,7 +1166,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                 } else {
                     y += spacing_45;
                 }
-                gcode << move_to(Vec2d(x, y), writer, "Fill: Step up");
+                gcode << step_to("Fill: Step up");
 
                 x -= y_max_bound - y;
                 y                     = y_max_bound;
@@ -1165,7 +1179,7 @@ std::string CalibPressureAdvance::draw_box(GCodeWriter &writer, double min_x, do
                     x += spacing_45;
                 }
                 y = y_max_bound;
-                gcode << move_to(Vec2d(x, y), writer, "Fill: Step right");
+                gcode << step_to("Fill: Step right");
 
                 y -= x_max_bound - x;
                 x                     = x_max_bound;
@@ -1404,7 +1418,7 @@ CustomGCode::Info CalibPressureAdvancePattern::generate_custom_gcodes(const Dyna
     std::vector<CustomGCode::Item> gcode_items;
     const int                      num_patterns = get_num_patterns(); // "cache" for use in loops
 
-    const double zhop_config_value = m_config.option<ConfigOptionFloats>("z_hop")->get_at(0);
+    const double zhop_config_value = m_config.option<ConfigOptionFloats>("z_hop")->get_at(m_filament_idx);
     const auto accel = accel_perimeter();
 
     // Draw pressure advance pattern
@@ -1445,20 +1459,20 @@ CustomGCode::Info CalibPressureAdvancePattern::generate_custom_gcodes(const Dyna
             for (int j = 0; j < num_patterns; j += 2) {
                 gcode << draw_number(glyph_start_x(j), m_starting_point.y() + frame_size_y() + m_glyph_padding_vertical + line_width(),
                                      m_params.start + (j * m_params.step), m_draw_digit_mode, line_width(), number_e_per_mm,
-                                     speed_first_layer(), *m_writer);
+                                     speed_adjust(speed_first_layer()), *m_writer);
             }
 
             // flow value
             int line_num = num_patterns + 2;
             gcode << draw_number(glyph_start_x(line_num), m_starting_point.y() + frame_size_y() + m_glyph_padding_vertical + line_width(),
                                  flow_val(), m_draw_digit_mode, line_width(), number_e_per_mm,
-                                 speed_first_layer(), *m_writer);
+                                 speed_adjust(speed_first_layer()), *m_writer);
 
             // acceleration
             line_num = num_patterns + 4;
             gcode << draw_number(glyph_start_x(line_num), m_starting_point.y() + frame_size_y() + m_glyph_padding_vertical + line_width(),
                                  accel, m_draw_digit_mode, line_width(), number_e_per_mm,
-                                 speed_first_layer(), *m_writer);
+                                 speed_adjust(speed_first_layer()), *m_writer);
         }
 
 
@@ -1587,6 +1601,14 @@ void CalibPressureAdvancePattern::refresh_setup(const DynamicPrintConfig &config
     // The pattern prints with the object's filament; extruder_id() counts from 1, and 0 is the first filament too.
     m_filament_idx = std::max(0, object.volumes.front()->extruder_id() - 1);
     m_glyph_scale  = glyph_scale();
+
+    // The filament's own retraction settings replace the printer's, as they do when a print is sliced.
+    for (const std::string key : {"deretraction_speed", "retract_restart_extra", "retraction_length", "retraction_minimum_travel",
+                                  "retraction_speed", "z_hop"}) {
+        const auto *own = m_config.option<ConfigOptionFloatsNullable>("filament_" + key);
+        if (own != nullptr && size_t(m_filament_idx) < own->size() && !own->is_nil(m_filament_idx))
+            m_config.option<ConfigOptionFloats>(key, true)->set_at(own, m_filament_idx, m_filament_idx);
+    }
 
     _refresh_starting_point(object);
     _refresh_writer(is_bbl_machine, origin);
