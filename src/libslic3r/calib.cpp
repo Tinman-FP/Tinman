@@ -8,6 +8,7 @@
 #include "admesh/stl.h"
 #include "Config.hpp"
 #include "Extruder.hpp"
+#include "FibreSeekMaterials.hpp"
 #include "Flow.hpp"
 #include "GCodeWriter.hpp"
 #include "GCode/GCodeProcessor.hpp"
@@ -1651,6 +1652,7 @@ void CalibPressureAdvancePattern::_refresh_writer(bool is_bbl_machine, const Vec
     m_writer->apply_print_config(print_config);
     m_writer->set_xy_offset(origin(0), origin(1));
     m_writer->set_is_bbl_machine(is_bbl_machine);
+    m_writer->set_klipper_pressure_advance(is_fibreseek_printer(print_config));
 
     // The writer counts filaments from 0, as the slicer does. With the object's 1-based extruder it retracted with the
     // next filament's settings.

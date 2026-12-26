@@ -642,6 +642,27 @@ TEST_CASE("PA pattern role tags follow its printer, not the last slice", "[Calib
     }
 }
 
+// The patterns' values reached a FibreSeek as M900, which its Klipper firmware doesn't know, so every line printed alike.
+TEST_CASE("PA pattern writes Klipper's pressure advance command for a FibreSeek", "[Calib][FibreSeek][Regression]")
+{
+    const bool         fibreseek = GENERATE(false, true);
+    DynamicPrintConfig config    = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({{"gcode_flavor", "marlin"}, {"printer_model", fibreseek ? "FibreSeek Seeker 3" : "Ender-3"}});
+    Model model;
+    model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+    CalibPressureAdvancePattern pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d(0, 0, 0));
+    std::string gcode;
+    for (const CustomGCode::Item &item : pattern.generate_custom_gcodes(config, false, *model.objects.front(), Vec3d(0, 0, 0)).gcodes)
+        gcode += item.extra;
+    CHECK((gcode.find("SET_PRESSURE_ADVANCE ADVANCE=0.004;") != std::string::npos) == fibreseek);
+    CHECK((gcode.find("M900 K0.004;") != std::string::npos) == !fibreseek);
+}
+
 TEST_CASE("PA pattern speeds stay within the max volumetric speed of the filament it prints with", "[Calib][Regression]")
 {
     // The INDX case: PC-PBT at 17 mm³/s, with 250 and 300 mm/s set for the pattern's 0.45 mm lines of 0.2 mm layers.

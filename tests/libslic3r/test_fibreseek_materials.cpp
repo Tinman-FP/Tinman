@@ -907,3 +907,37 @@ TEST_CASE("A composite that is CFC only in its unsaved edits can be chosen", "[T
     CHECK(reason.empty());
     CHECK(bundle.filament_presets[1] == "Draft composite");
 }
+
+TEST_CASE("A material's name for the printer is spelled as FibreSeek spells it", "[TinMan][FibreSeek]")
+{
+    PrintConfig config;
+    config.filament_type.values         = {"PETG", "PET-CF", "PET GF", "PA-CF", "CFC", "CFC", "CFC"};
+    config.fiber_plastic_type.values    = {"", "", "", "", "PETG", "ABS-CF", ""};
+    config.filament_printer_type.values = {"", " ", "", "PA12 CF", "", "", ""};
+    const std::vector<std::string> expected{"PETG", "PET CF", "PET GF", "PA12 CF", "CFC PETG", "CFC ABS CF", "CFC"};
+    for (size_t i = 0; i < expected.size(); ++i)
+        CHECK(fibreseek_material_name(config, i) == expected[i]);
+    CHECK(fibreseek_material_name(config, expected.size()).empty());
+    // A list shorter than the filaments leaves the others with their Type.
+    config.filament_printer_type.values = {""};
+    CHECK(fibreseek_material_name(config, 3) == "PA CF");
+
+    CHECK(fibreseek_fiber_name("X-CCF Carbon fiber 0.25 mm") == "X-CCF");
+    CHECK(fibreseek_fiber_name("My carbon tow") == "My carbon tow");
+    CHECK(fibreseek_fiber_name("").empty());
+}
+
+TEST_CASE("A FibreSeek is recognized by its model or its two nozzles", "[TinMan][FibreSeek]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    CHECK_FALSE(is_fibreseek_printer(config));
+    // Another printer with nozzles of two sizes isn't one.
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats{0.4, 0.7});
+    CHECK_FALSE(is_fibreseek_printer(config));
+    config.set_key_value("composite_nozzle_diameter", new ConfigOptionFloat(0.7));
+    CHECK(is_fibreseek_printer(config));
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats{0.4});
+    CHECK_FALSE(is_fibreseek_printer(config));
+    config.set_key_value("printer_model", new ConfigOptionString("FibreSeek Seeker 3"));
+    CHECK(is_fibreseek_printer(config));
+}

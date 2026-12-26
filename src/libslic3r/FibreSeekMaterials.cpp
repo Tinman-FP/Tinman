@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,6 +47,15 @@ std::pair<int, int> fibreseek_role_nozzles(const ConfigBase &printer)
         plastic->value <= 0. || composite->value <= 0. || std::abs(plastic->value - composite->value) < 1e-6)
         return {0, 0};
     return {unique_nozzle(nozzles->values, plastic->value), unique_nozzle(nozzles->values, composite->value)};
+}
+
+bool is_seeker3_model(const ConfigBase &printer)
+{
+    const auto *model = printer.option<ConfigOptionString>("printer_model");
+    if (model == nullptr)
+        return false;
+    const std::string value = trim_copy(model->value);
+    return iequals(value, "FibreSeek Seeker 3") || iequals(value, "FiberSeek Seeker 3");
 }
 
 // The single value of a per-filament string option: empty when absent, nothing
@@ -109,11 +119,7 @@ bool filament_fits_continuous_fiber_lane(const PresetBundle &bundle, size_t slot
 bool selected_printer_is_fibreseek_seeker3(const PresetBundle &bundle)
 {
     const Preset &printer = bundle.printers.get_edited_preset();
-    const auto   *model   = printer.config.option<ConfigOptionString>("printer_model");
-    if (printer.printer_technology() != ptFFF || model == nullptr)
-        return false;
-    const std::string value = trim_copy(model->value);
-    return iequals(value, "FibreSeek Seeker 3") || iequals(value, "FiberSeek Seeker 3");
+    return printer.printer_technology() == ptFFF && is_seeker3_model(printer.config);
 }
 
 std::optional<std::vector<int>> fibreseek_material_tool_map(const PresetBundle &bundle,
@@ -351,6 +357,30 @@ std::optional<size_t> fibreseek_plastic_extruder(const ConfigBase &config)
     if (plastic == 0 || composite == 0)
         return std::nullopt;
     return size_t(plastic - 1);
+}
+
+bool is_fibreseek_printer(const ConfigBase &config) { return is_seeker3_model(config) || fibreseek_plastic_extruder(config); }
+
+std::string fibreseek_material_name(const PrintConfig &config, size_t filament)
+{
+    const auto value = [filament](const ConfigOptionStrings &option) {
+        return filament < option.values.size() ? trim_copy(option.values[filament]) : std::string();
+    };
+    if (const std::string name = value(config.filament_printer_type); !name.empty())
+        return name;
+    std::string name = value(config.filament_type);
+    if (const std::string plastic = value(config.fiber_plastic_type); name == "CFC" && !plastic.empty())
+        name += " " + plastic;
+    if (boost::algorithm::ends_with(name, "-CF") || boost::algorithm::ends_with(name, "-GF"))
+        name[name.size() - 3] = ' ';
+    return name;
+}
+
+std::string fibreseek_fiber_name(const std::string &name)
+{
+    static const std::regex described(R"((\S+) \S+ fiber [0-9.]+ mm)");
+    std::smatch             match;
+    return std::regex_match(name, match, described) ? match[1].str() : name;
 }
 
 FibreseekToolFilaments fibreseek_tool_filaments(const ConfigBase &config)

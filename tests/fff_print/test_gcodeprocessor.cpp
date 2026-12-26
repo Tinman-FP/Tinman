@@ -826,7 +826,9 @@ TEST_CASE("A reset processor does not keep the previous G-code's pressure advanc
     const auto is_extrusion = [](const GCodeProcessorResult::MoveVertex &move) { return move.type == EMoveType::Extrude; };
     const std::string square = "M83\nG90\nG1 X10 Y10 Z0.2 F12000\nG1 X50 Y10 E2 F3000\nG1 X50 Y50 E2\nG1 X10 Y50 E2\nG1 X10 Y10 E2\n";
 
-    const std::vector<GCodeProcessorResult::MoveVertex> with_pa = process("M900 K0.05\n" + square);
+    // Tinman: a FibreSeek's file has Klipper's command with Marlin's flavor.
+    const std::string set_pa = GENERATE("M900 K0.05\n", "SET_PRESSURE_ADVANCE EXTRUDER=extruder1 ADVANCE=0.05\n");
+    const std::vector<GCodeProcessorResult::MoveVertex> with_pa = process(set_pa + square);
     REQUIRE(std::any_of(with_pa.begin(), with_pa.end(), is_extrusion));
     for (const GCodeProcessorResult::MoveVertex &move : with_pa)
         if (is_extrusion(move))
