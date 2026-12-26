@@ -1537,8 +1537,14 @@ void PrintHostQueueDialog::on_cancel(Event &evt)
 
 void PrintHostQueueDialog::on_info(Event& evt)
 {
+    if (evt.tag == PrintHostJobQueue::DispatchedInfoTag) {
+        m_starts[evt.job_id] = false;
+        return;
+    }
     // Tinman: a host's status line replaces "Uploading" while the job runs.
     if (evt.tag == PrintHostJobQueue::StatusInfoTag) {
+        if (const auto start = m_starts.find(evt.job_id); start != m_starts.end())
+            start->second = true;
         wxCHECK_RET(evt.job_id < (size_t)job_list->GetItemCount(), "Out of bounds access to job list");
         if (get_state(evt.job_id) == ST_PROGRESS)
             job_list->SetValue(wxVariant(evt.status), evt.job_id, COL_STATUS);
@@ -1597,8 +1603,10 @@ std::vector<PrintHostQueueDialog::JobStatus> PrintHostQueueDialog::job_statuses(
         job_list->GetValue(error, i, COL_ERRORMSG);
         job_list->GetValue(status, i, COL_STATUS);
         job_list->GetValue(progress, i, COL_PROGRESS);
+        const auto start    = m_starts.find(i);
+        const bool starting = get_state(i) == ST_PROGRESS && start != m_starts.end() && start->second;
         jobs.push_back({names[get_state(i)], upload_names[i].first, upload_names[i].second, into_u8(error.GetString()),
-                        into_u8(status.GetString()), int(progress.GetLong())});
+                        into_u8(status.GetString()), int(progress.GetLong()), starting});
     }
     return jobs;
 }

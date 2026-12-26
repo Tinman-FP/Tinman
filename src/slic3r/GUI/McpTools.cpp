@@ -349,8 +349,10 @@ std::string upload_error(const PrintHostQueueDialog::JobStatus& job) { return jo
 
 json upload_json(const PrintHostQueueDialog::JobStatus& job)
 {
-    json entry = {{"host", without_credentials(job.host)}, {"file", job.file}, {"state", job.state}};
-    if (job.state == "uploading")
+    json entry = {{"host", without_credentials(job.host)}, {"file", job.file}, {"state", job.starting ? "starting" : job.state}};
+    if (job.starting)
+        entry["status"] = job.status;
+    else if (job.state == "uploading")
         entry.update({{"progress", job.progress}, {"status", job.status}});
     if (!job.error.empty())
         entry["error"] = upload_error(job);
@@ -1001,7 +1003,6 @@ McpToolOutcome print_plate(const json& args)
                               "stopped with a message in its window."}}};
 
     McpToolOutcome outcome;
-    // Some hosts finish only once the printer reports printing, which a FibreSeek may take ten minutes to.
     outcome.timeout = std::chrono::seconds(std::max(30, args.value("timeout_s", 900)));
     outcome.poll    = [jobs_before]() -> std::optional<json> {
         const auto jobs = upload_jobs();
@@ -1012,15 +1013,7 @@ McpToolOutcome print_plate(const json& args)
                 return std::nullopt;
             throw McpError("Tinman stopped before uploading, while writing the G-code; see the window for the reason.");
         }
-        const PrintHostQueueDialog::JobStatus& job = jobs[jobs_before];
-        if (job.state == "queued" || job.state == "uploading" || job.state == "cancelling")
-            return std::nullopt;
-        if (job.state == "error")
-            throw McpError("The upload to " + without_credentials(job.host) + " failed: " + upload_error(job) +
-                           " Tinman shows this in a dialog too; close it with `dialog` (OK).");
-        json result    = upload_json(job);
-        result["sent"] = job.state == "completed";
-        return result;
+        return mcp_print_reply(upload_json(jobs[jobs_before]));
     };
     return outcome;
 }
@@ -1143,6 +1136,21 @@ void mcp_announce_control()
 {
     if (NotificationManager* notifications = wxGetApp().notification_manager())
         notifications->push_notification(_u8L("An AI assistant is controlling Tinman. Turn this off in Preferences."));
+}
+
+std::optional<json> mcp_print_reply(json upload)
+{
+    const std::string state = upload.at("state").get<std::string>();
+    if (state == "queued" || state == "uploading" || state == "cancelling")
+        return std::nullopt;
+    if (state == "error")
+        throw McpError("The upload to " + upload.at("host").get<std::string>() + " failed: " + upload.value("error", std::string()) +
+                       " Tinman shows this in a dialog too; close it with `dialog` (OK).");
+    upload["sent"] = state == "completed" || state == "starting";
+    if (state == "starting")
+        upload["note"] = "The file is on the printer and its start was sent, so don't send it again. The printer is preparing the "
+                         "job, which can take many minutes. `uploads` in `status` shows it as completed once it prints.";
+    return upload;
 }
 
 std::vector<std::pair<std::string, std::string>> mcp_ordered_settings(const json& values, const std::vector<std::string>& options)
