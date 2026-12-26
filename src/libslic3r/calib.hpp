@@ -341,6 +341,7 @@ protected:
                            CalibPressureAdvance::DrawDigitMode mode,
                            double                              line_width,
                            double                              e_per_mm,
+                           double                              speed,
                            GCodeWriter                        &writer);
     std::string draw_number(double                              startx,
                             double                              starty,

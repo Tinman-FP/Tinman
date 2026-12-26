@@ -748,6 +748,88 @@ TEST_CASE("PA pattern extrudes and retracts with the filament it prints with", "
     CHECK_THAT(retraction[1], Catch::Matchers::WithinAbs(2., 1e-6));
 }
 
+// The number tab's fill retracted after each of its short lines, 954 times in six patterns, and every retraction
+// used the printer's settings where the filament had its own. The digits printed at the retraction's speed.
+TEST_CASE("PA pattern retracts as a print with its filament does", "[Calib][Regression]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        {"retraction_length", "0.8"},
+        {"retraction_speed", "30"},
+        {"retraction_minimum_travel", "2"},
+        {"filament_retraction_length", "0.5"},
+        {"filament_retraction_speed", "20"},
+        {"initial_layer_speed", "35"},
+        {"outer_wall_speed", "100"},
+        {"use_relative_e_distances", "1"},
+    });
+    // Without a shortest travel, every step retracts, as it's set.
+    const bool always = GENERATE(false, true);
+    if (always)
+        config.set_deserialize_strict({{"filament_retraction_minimum_travel", "0"}});
+    CAPTURE(always);
+    Model model;
+    model.add_object("cube", "", make_cube(20, 20, 20))->add_instance();
+    Calib_Params params;
+    params.mode  = CalibMode::Calib_PA_Pattern;
+    params.start = 0.;
+    params.end   = 0.02;
+    params.step  = 0.002;
+    CalibPressureAdvancePattern pattern(params, config, /* is_bbl_machine */ false, *model.objects.front(), Vec3d(0, 0, 0));
+    std::string gcode;
+    for (const CustomGCode::Item &item : pattern.generate_custom_gcodes(config, false, *model.objects.front(), Vec3d(0, 0, 0)).gcodes)
+        gcode += item.extra;
+
+    size_t      retractions = 0, short_steps = 0, retracted_short_steps = 0, drawn_retracted = 0, drawn_at_retraction_speed = 0;
+    bool        retracted = false;
+    Vec2d       at(0., 0.);
+    double      speed = 0.;
+    std::string line;
+    for (std::istringstream lines(gcode); std::getline(lines, line);) {
+        std::istringstream words(line.substr(0, line.find(';')));
+        std::string        word;
+        if (!(words >> word) || word != "G1")
+            continue;
+        Vec2d  to    = at;
+        double e     = 0.;
+        bool   moves = false;
+        while (words >> word) {
+            const double value = std::stod(word.substr(1));
+            switch (word[0]) {
+            case 'X': to.x() = value; moves = true; break;
+            case 'Y': to.y() = value; moves = true; break;
+            case 'E': e = value; break;
+            case 'F': speed = value; break;
+            }
+        }
+        if (!moves && e != 0.) {
+            // The first one also takes back what an earlier test left in the extruder that the filaments share.
+            if (e < 0. && ++retractions > 1)
+                CHECK_THAT(-e, Catch::Matchers::WithinAbs(0.5, 1e-6));
+            CHECK_THAT(speed, Catch::Matchers::WithinAbs(20. * 60., 1e-6));
+            retracted = e < 0.;
+        } else if (moves) {
+            if (const double length = (to - at).norm(); e == 0. && length < 2. - 1e-3) {
+                ++short_steps;
+                retracted_short_steps += retracted;
+            }
+            if (e > 0.) {
+                drawn_retracted += retracted;
+                drawn_at_retraction_speed += std::abs(speed - 20. * 60.) < 1.;
+            }
+            at = to;
+        }
+    }
+    CHECK(drawn_retracted == 0);
+    CHECK(drawn_at_retraction_speed == 0);
+    CHECK(retractions > 50); // the pattern's longer moves keep theirs
+    CHECK(short_steps > 50);
+    if (always)
+        CHECK(retracted_short_steps == short_steps);
+    else
+        CHECK(retracted_short_steps < short_steps / 5); // some between a digit's strokes
+}
+
 TEST_CASE("A calibration prints with a filament slot holding the filament open for editing", "[Calib][Regression]")
 {
     // The INDX report's slots: the filament under test in slots 1 and 2, PLA in slots 3 to 8.
