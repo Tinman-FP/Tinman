@@ -78,6 +78,8 @@ private:
     void set_prusa_camera_url(const std::string& camera_url, bool persist);
     void play_prusa_camera();
     void prompt_for_prusa_camera_url();
+    void update_skip_panel();
+    void skip_object();
 
     wxWebView* m_browser;
     wxPanel* m_prusa_camera_panel;
@@ -86,6 +88,8 @@ private:
     MediaPlayCtrl* m_prusa_camera_player;
     ::Button* m_prusa_camera_refresh;
     ::Button* m_prusa_camera_settings;
+    // The strip with the Skip Object button, for Klipper printers.
+    wxPanel* m_skip_panel;
     long m_zoomFactor;
     wxString m_apikey;
     bool m_apikey_sent;

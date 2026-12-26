@@ -536,6 +536,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/FrameProfiler.hpp
     GUI/SceneBenchmark.cpp
     GUI/SceneBenchmark.hpp
+    GUI/SkipObjectDialog.cpp
+    GUI/SkipObjectDialog.hpp
     GUI/PartSkipCommon.hpp
     GUI/PartSkipDialog.cpp
     GUI/PartSkipDialog.hpp
@@ -827,6 +829,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/QidiBox.hpp
     Utils/QidiPrinterAgent.cpp
     Utils/QidiPrinterAgent.hpp
+    Utils/SkipObjects.cpp
+    Utils/SkipObjects.hpp
     Utils/SnapmakerPrinterAgent.cpp
     Utils/SnapmakerPrinterAgent.hpp
     Utils/SnapmakerHeads.cpp

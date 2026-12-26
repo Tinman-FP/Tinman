@@ -57,6 +57,7 @@
 #include "slic3r/Utils/PrintHost.hpp"
 #include "slic3r/Utils/Flashforge.hpp"
 #include "slic3r/Utils/QidiBox.hpp"
+#include "slic3r/Utils/SkipObjects.hpp"
 #include "slic3r/Utils/SnapmakerHeads.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "slic3r/Utils/Moonraker.hpp"
@@ -1391,4 +1392,116 @@ TEST_CASE("A U1 extruder map is only set for a print that starts", "[PrintHost][
 
     CHECK(upload.ok);
     CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
+}
+
+namespace {
+
+// A Klipper printer on 127.0.0.1 with a running job of three objects, that skips what EXCLUDE_OBJECT names.
+struct SkippingMoonraker
+{
+    enum class Answer { Ok, Refuse, GatewayTimeout, NeverSkip };
+
+    explicit SkippingMoonraker(Answer answer = Answer::Ok)
+        : host([this, answer](tcp::socket &socket, const LocalHost::Request &request, const std::atomic_bool &) {
+            const std::string           body = read_body_text(socket, request);
+            std::lock_guard<std::mutex> lock(mutex);
+            if (request.path == "/" + printed_objects_query_path())
+                return reply(socket, 200, status());
+            if (request.path != "/printer/gcode/script")
+                return reply(socket, 404, "{}");
+            scripts.push_back(nlohmann::json::parse(body).value("script", ""));
+            if (answer == Answer::Refuse)
+                return reply(socket, 400, R"({"error":{"code":400,"message":"Unknown command:\"EXCLUDE_OBJECT\""}})");
+            if (answer != Answer::NeverSkip)
+                skipped.push_back(scripts.back().substr(std::string("EXCLUDE_OBJECT NAME=").size()));
+            // Klipper may carry out a command whose reply a proxy gave up on.
+            if (answer == Answer::GatewayTimeout)
+                return reply(socket, 504, "<html>Gateway Time-out</html>");
+            reply(socket, 200, R"({"result":"ok"})");
+        })
+    {}
+
+    std::string status() const
+    {
+        const nlohmann::json objects = {{{"name", "A"}}, {{"name", "B"}}, {{"name", "C"}}};
+        return nlohmann::json{{"result", {{"status", {{"print_stats", {{"state", "printing"}, {"filename", filename}, {"total_duration", 60}}},
+                                                       {"exclude_object", {{"objects", objects}, {"excluded_objects", skipped}, {"current_object", "A"}}}}}}}}
+            .dump();
+    }
+    Moonraker connect() const
+    {
+        DynamicPrintConfig config;
+        config.set_deserialize_strict({{"print_host", host.address()}, {"printhost_apikey", ""}, {"printhost_cafile", ""},
+                                       {"printhost_ssl_ignore_revoke", "0"}});
+        return Moonraker(&config);
+    }
+
+    std::mutex               mutex;
+    std::string              filename = "plate.gcode";
+    std::vector<std::string> skipped, scripts;
+    LocalHost                host;
+};
+
+struct Skip
+{
+    ObjectsPrint          seen, now;
+    SkipObjectCheck       check = SkipObjectCheck::Ok;
+    std::string           error;
+    Moonraker::SkipResult result;
+
+    Skip(SkippingMoonraker &printer, const std::string &name, const std::string &next_job = {})
+    {
+        const Moonraker moonraker = printer.connect();
+        REQUIRE(moonraker.read_printed_objects(seen, error));
+        if (!next_job.empty()) {
+            std::lock_guard<std::mutex> lock(printer.mutex);
+            printer.filename = next_job;
+        }
+        result = moonraker.skip_object(seen, name, now, check, error);
+    }
+};
+
+} // namespace
+
+TEST_CASE("Skipping an object sends its name and reads back that it is skipped", "[PrintHost][Moonraker][SkipObjects]")
+{
+    SkippingMoonraker printer;
+    const Skip        skip(printer, "B");
+    CHECK(skip.result == Moonraker::SkipResult::Skipped);
+    CHECK(printer.scripts == std::vector<std::string>{"EXCLUDE_OBJECT NAME=B"});
+    REQUIRE(skip.now.objects.size() == 3);
+    CHECK_FALSE(skip.now.objects[0].skipped);
+    CHECK(skip.now.objects[1].skipped);
+    CHECK_FALSE(skip.now.objects[2].skipped);
+}
+
+TEST_CASE("Nothing is sent once another job is printing", "[PrintHost][Moonraker][SkipObjects]")
+{
+    SkippingMoonraker printer;
+    const Skip        skip(printer, "B", "next.gcode");
+    CHECK(skip.result == Moonraker::SkipResult::NotSent);
+    CHECK(skip.check == SkipObjectCheck::OtherJob);
+    CHECK(printer.scripts.empty());
+}
+
+TEST_CASE("A printer that refuses to skip gives its reason", "[PrintHost][Moonraker][SkipObjects]")
+{
+    SkippingMoonraker printer(SkippingMoonraker::Answer::Refuse);
+    const Skip        skip(printer, "B");
+    CHECK(skip.result == Moonraker::SkipResult::Refused);
+    CHECK_THAT(skip.error, Catch::Matchers::ContainsSubstring("Unknown command"));
+}
+
+TEST_CASE("What the printer lists decides whether an object was skipped", "[PrintHost][Moonraker][SkipObjects]")
+{
+    SECTION("The reply was lost, but the object is listed")
+    {
+        SkippingMoonraker printer(SkippingMoonraker::Answer::GatewayTimeout);
+        CHECK(Skip(printer, "B").result == Moonraker::SkipResult::Skipped);
+    }
+    SECTION("The command was accepted, but the object isn't listed")
+    {
+        SkippingMoonraker printer(SkippingMoonraker::Answer::NeverSkip);
+        CHECK(Skip(printer, "B").result == Moonraker::SkipResult::Unconfirmed);
+    }
 }
