@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "Point.hpp"
 
 namespace Slic3r {
 
@@ -60,6 +63,17 @@ double adaptive_pa_tower_height(const AdaptivePaPlan &plan, double pa);
 // The smallest and the preferred width of the towers of these speeds and accelerations. The edges that meet at the front
 // corner are long enough to reach the highest speed at the lowest acceleration, and in the preferred width to hold it.
 std::pair<double, double> adaptive_pa_tower_widths(const std::vector<double> &speeds, const std::vector<double> &accelerations, double nozzle_diameter);
+
+// Where the towers stand from the centre of the block they make in this many rows of places as wide and deep as `pitch`, and
+// the size of that block. Every other row stands half a place to the side. The nozzle goes from the ridge at the back of one
+// tower to the next one's, and leaves strands on the walls it crosses. From a tower straight in front of another, that way
+// led right past the front corner the PA is read from.
+struct AdaptivePaTowerBlock
+{
+    Vec2d              size{Vec2d::Zero()};
+    std::vector<Vec2d> places; // row by row, from the front left
+};
+AdaptivePaTowerBlock adaptive_pa_tower_block(size_t towers, size_t rows, double pitch);
 
 // Adds a tower centred on its origin and standing on the bed. It is as deep as it is wide, with a square corner to the
 // front, where the PA is read, and a ridge down the middle of the back, which takes a rear seam. Raised on the back are its speed (on the left) and

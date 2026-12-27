@@ -180,6 +180,21 @@ std::pair<double, double> adaptive_pa_tower_widths(const std::vector<double> &sp
     return {smallest, std::clamp(std::max(needed + 20., 100. * nozzle_diameter), smallest, max_tower_width)};
 }
 
+AdaptivePaTowerBlock adaptive_pa_tower_block(size_t towers, size_t rows, double pitch)
+{
+    AdaptivePaTowerBlock block;
+    if (towers == 0 || rows == 0)
+        return block;
+    const size_t columns = (towers + rows - 1) / rows;
+    rows                 = (towers + columns - 1) / columns; // The last ones may have stayed empty
+    block.size           = pitch * Vec2d(double(columns) + (rows > 1 ? 0.5 : 0.), double(rows));
+    for (size_t i = 0; i < towers; ++i) {
+        const size_t row = i / columns;
+        block.places.emplace_back(pitch * Vec2d(double(i % columns) + (row % 2 == 1 ? 1. : 0.5), double(row) + 0.5) - 0.5 * block.size);
+    }
+    return block;
+}
+
 ModelObject &add_adaptive_pa_tower(Model &model, double speed, double acceleration, double width, double height, double nozzle_diameter)
 {
     const std::string speed_text = number(speed, 0), acceleration_text = number(acceleration, 0);

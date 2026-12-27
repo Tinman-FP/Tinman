@@ -18373,8 +18373,8 @@ void Plater::_calib_apply_belt_mode()
 // all on it. No places if even the smallest don't fit, as towers that are compared have to share a print.
 struct PaTowerLayout
 {
-    double                       width{0.};
-    arrangement::ArrangePolygons places;
+    double             width{0.};
+    std::vector<Vec2d> places;
 };
 static constexpr double pa_tower_brim = 6.;
 
@@ -18385,14 +18385,35 @@ static PaTowerLayout place_pa_towers(const Calib_Params& params, const DynamicPr
     const double                     margin = calibration_brim(btEar, pa_tower_brim, config).width + 2.;
     const arrangement::ArrangeParams arrange_params;
     const Points                     bed = arrangement::get_shrink_bedpts(&config, arrange_params);
-    for (double width = preferred;; width = std::max(smallest, width - 5.)) {
-        const double                half = 0.5 * width + margin;
+    // The centres of `count` places of this size on the first plate, or none if they don't all fit on it.
+    const auto arranged = [&arrange_params, &bed](size_t count, const Vec2d& size) {
+        const Vec2d                 half = 0.5 * size;
         arrangement::ArrangePolygon place;
-        place.poly    = ExPolygon(Polygon{Point::new_scale(-half, -half), Point::new_scale(half, -half), Point::new_scale(half, half), Point::new_scale(-half, half)});
+        place.poly    = ExPolygon(Polygon{Point::new_scale(-half.x(), -half.y()), Point::new_scale(half.x(), -half.y()), Point::new_scale(half.x(), half.y()), Point::new_scale(-half.x(), half.y())});
         place.bed_idx = 0;
-        arrangement::ArrangePolygons places(params.speeds.size() * params.accelerations.size(), place);
+        arrangement::ArrangePolygons places(count, place);
         arrangement::arrange(places, bed, arrange_params);
-        if (std::all_of(places.begin(), places.end(), [](const arrangement::ArrangePolygon& item) { return item.bed_idx == 0; }))
+        std::vector<Vec2d> centres;
+        for (const arrangement::ArrangePolygon& item : places) {
+            if (item.bed_idx != 0)
+                return std::vector<Vec2d>();
+            centres.push_back(unscaled(item.translation));
+        }
+        return centres;
+    };
+    const size_t towers = params.speeds.size() * params.accelerations.size();
+    for (double width = preferred;; width = std::max(smallest, width - 5.)) {
+        const double pitch = width + 2. * margin;
+        for (size_t rows = 1; rows <= towers; ++rows) {
+            AdaptivePaTowerBlock block = adaptive_pa_tower_block(towers, rows, pitch);
+            if (const std::vector<Vec2d> centre = arranged(1, block.size); !centre.empty()) {
+                for (Vec2d& place : block.places)
+                    place += centre.front();
+                return {width, std::move(block.places)};
+            }
+        }
+        // A plate too small for such a block, or a round one, may still take them closer together.
+        if (std::vector<Vec2d> places = arranged(towers, Vec2d(pitch, pitch)); !places.empty())
             return {width, std::move(places)};
         if (width <= smallest)
             return {};
@@ -18777,10 +18798,10 @@ bool Plater::_calib_adaptive_pa_towers(const Calib_Params& params)
     const double nozzle = full_config.option<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
     const Vec3d  origin = get_partplate_list().get_plate(0)->get_origin();
     for (size_t i = 0; i < layout.places.size(); ++i) {
-        const arrangement::ArrangePolygon& place = layout.places[i];
+        const Vec2d& place = layout.places[i];
         ModelObject& tower = add_adaptive_pa_tower(towers, params.speeds[i % params.speeds.size()], params.accelerations[i / params.speeds.size()],
                                                    layout.width, height, nozzle);
-        tower.instances.front()->set_offset(origin + Vec3d(unscale<double>(place.translation(X)), unscale<double>(place.translation(Y)), 0.));
+        tower.instances.front()->set_offset(origin + Vec3d(place.x(), place.y(), 0.));
         set_pa_tower_settings(tower.config, print_config);
     }
     const std::vector<size_t> added = p->load_model_objects(towers.objects);

@@ -298,6 +298,40 @@ TEST_CASE("The adaptive PA towers are as small as their speeds allow", "[Calib][
     CHECK(adaptive_pa_tower_widths({78.}, {2500.}, 0.6).second == 60.);
 }
 
+TEST_CASE("The adaptive PA towers stand in rows, every other one half a place to the side", "[Calib][AdaptivePaTest]")
+{
+    const auto same = [](const Vec2d &a, const Vec2d &b) { return (a - b).norm() < 1e-9; };
+
+    const AdaptivePaTowerBlock row = adaptive_pa_tower_block(3, 1, 56.);
+    CHECK(same(row.size, Vec2d(168., 56.)));
+    REQUIRE(row.places.size() == 3);
+    CHECK(same(row.places[0], Vec2d(-56., 0.)));
+    CHECK(same(row.places[1], Vec2d(0., 0.)));
+    CHECK(same(row.places[2], Vec2d(56., 0.)));
+
+    // Three speeds at two accelerations: a row for each acceleration.
+    const AdaptivePaTowerBlock two = adaptive_pa_tower_block(6, 2, 10.);
+    CHECK(same(two.size, Vec2d(35., 20.)));
+    REQUIRE(two.places.size() == 6);
+    CHECK(same(two.places[0], Vec2d(-12.5, -5.)));
+    CHECK(same(two.places[3], Vec2d(-7.5, 5.)));
+
+    // Every tower keeps a place to itself inside the block.
+    for (size_t towers = 1; towers <= 9; ++towers)
+        for (size_t rows = 1; rows <= towers; ++rows) {
+            CAPTURE(towers, rows);
+            const AdaptivePaTowerBlock block = adaptive_pa_tower_block(towers, rows, 10.);
+            REQUIRE(block.places.size() == towers);
+            for (size_t i = 0; i < towers; ++i) {
+                const Vec2d &place = block.places[i];
+                CHECK((place.cwiseAbs() + Vec2d(5., 5.) - 0.5 * block.size).maxCoeff() < 1e-9);
+                for (size_t j = 0; j < i; ++j)
+                    CHECK((place - block.places[j]).cwiseAbs().maxCoeff() > 10. - 1e-9);
+            }
+        }
+    CHECK(adaptive_pa_tower_block(0, 1, 10.).places.empty());
+}
+
 TEST_CASE("An adaptive PA tower carries its speed, its acceleration and a scale", "[Calib][AdaptivePaTest]")
 {
     const double nozzle = GENERATE(0.2, 0.4, 0.8);

@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -269,8 +270,11 @@ TEST_CASE("Adaptive pressure advance towers print side by side, each at its own 
         { "brim_type",                         "no_brim" },
         { "seam_position",                     "back" },
         { "print_sequence",                    "by layer" },
+        { "reduce_crossing_wall",              GENERATE(0, 1) },
     });
-    const std::vector<double> speeds{ 40., 60., 80. }, accelerations{ 800., 2500. };
+    const std::vector<double> speeds{ 40., 60., 80. };
+    const std::vector<double> accelerations = GENERATE(std::vector<double>{ 800. }, std::vector<double>{ 800., 2500. });
+    CAPTURE(accelerations.size(), config.opt_bool("reduce_crossing_wall"));
     AdaptivePaPlan plan;
     plan.start = 0.01;
     plan.end   = 0.03;
@@ -283,11 +287,15 @@ TEST_CASE("Adaptive pressure advance towers print side by side, each at its own 
     const int height = calibration_step_count(params.start, params.end, params.step);
     REQUIRE(height == 11);
 
-    // Columns of 60 mm for the speeds, rows for the accelerations.
-    Model model;
-    for (size_t a = 0; a < accelerations.size(); ++a)
-        for (size_t s = 0; s < speeds.size(); ++s)
-            add_adaptive_pa_tower(model, speeds[s], accelerations[a], 40., height, 0.4).instances.front()->set_offset(Vec3d(60. * s + 50., 60. * a + 50., 0.));
+    // A row for each acceleration.
+    const double       width  = 40.;
+    std::vector<Vec2d> places = adaptive_pa_tower_block(speeds.size() * accelerations.size(), accelerations.size(), 60.).places;
+    Model              model;
+    for (size_t i = 0; i < places.size(); ++i) {
+        places[i] += Vec2d(150., 150.);
+        add_adaptive_pa_tower(model, speeds[i % speeds.size()], accelerations[i / speeds.size()], width, height, 0.4)
+            .instances.front()->set_offset(Vec3d(places[i].x(), places[i].y(), 0.));
+    }
     Print print;
     for (ModelObject *object : model.objects)
         print.auto_assign_extruders(object);
@@ -299,10 +307,16 @@ TEST_CASE("Adaptive pressure advance towers print side by side, each at its own 
         CHECK(object->step_state_with_warnings(posSupportMaterial).warnings.empty());
 
     struct Walls { std::set<double> speeds, accelerations; double length{ 0. }; int seams{ 0 }, seams_on_ridge{ 0 }; };
-    std::map<std::pair<int, int>, Walls> towers;
+    std::map<size_t, Walls>              towers;
     std::map<double, std::set<double>>   pa_by_layer;
     double pa = -1., z = 0., speed = 0., acceleration = 0., x = 0., y = 0.;
     bool   wall = false, outer = false, travelled = false;
+    // How close the nozzle comes to a front corner, where the PA is read, on its way to a tower.
+    double     closest_travel = 1000.;
+    const auto distance       = [](const Vec2d &point, const Vec2d &a, const Vec2d &b) {
+        const Vec2d ab = b - a;
+        return (a + ab * std::clamp((point - a).dot(ab) / ab.squaredNorm(), 0., 1.) - point).norm();
+    };
     for (std::string line; std::getline(lines, line);) {
         double value = 0.;
         if (std::sscanf(line.c_str(), ";Z:%lf", &value) == 1)
@@ -326,11 +340,14 @@ TEST_CASE("Adaptive pressure advance towers print side by side, each at its own 
             const double length   = std::hypot(x - from_x, y - from_y);
             const bool   extrudes = line.find(" E") != std::string::npos && line.find(" E-") == std::string::npos && length > 0.;
             if (wall && extrudes && z > 0.3) {
-                Walls &tower = towers[{ int(std::lround((x - 50.) / 60.)), int(std::lround((y - 50.) / 60.)) }];
+                const Vec2d here(x, y);
+                const size_t at = std::min_element(places.begin(), places.end(), [&here](const Vec2d &a, const Vec2d &b) {
+                    return (a - here).squaredNorm() < (b - here).squaredNorm(); }) - places.begin();
+                Walls &tower = towers[at];
                 tower.length += length;
                 if (outer && travelled) {
                     ++tower.seams;
-                    if (std::abs(std::remainder(from_x - 50., 60.)) < 0.5 && std::remainder(from_y - 50., 60.) > 20.)
+                    if (std::abs(from_x - places[at].x()) < 0.5 && from_y - places[at].y() > 0.5 * width)
                         ++tower.seams_on_ridge;
                 }
                 // The undersides of the marks are overhangs, which may slow down.
@@ -340,21 +357,27 @@ TEST_CASE("Adaptive pressure advance towers print side by side, each at its own 
                 }
                 pa_by_layer[z].insert(pa);
             }
-            if (length > 0.)
+            if (length > 0.) {
                 travelled = !extrudes;
+                if (travelled && z > 0.3)
+                    for (const Vec2d &place : places)
+                        closest_travel = std::min(closest_travel, distance(place - Vec2d(0., 0.5 * width), Vec2d(from_x, from_y), Vec2d(x, y)));
+            }
         }
     }
     REQUIRE(towers.size() == speeds.size() * accelerations.size());
     for (const auto &[place, walls] : towers) {
-        CAPTURE(place.first, place.second);
-        CHECK(walls.speeds == std::set<double>{ speeds[place.first] });
-        CHECK(walls.accelerations == std::set<double>{ accelerations[place.second] });
+        CAPTURE(place);
+        CHECK(walls.speeds == std::set<double>{ speeds[place % speeds.size()] });
+        CHECK(walls.accelerations == std::set<double>{ accelerations[place / speeds.size()] });
         // The seam keeps to the ridge at the back, off the numbers and the corners.
         CHECK(walls.seams == 54);
         CHECK(walls.seams_on_ridge == walls.seams);
         // Two loops of about 135 mm on each of 54 layers.
         CHECK(walls.length > 54. * 2. * 125.);
     }
+    // It leaves strands on the walls it crosses. In the FibreSeek print of 2026-12-26 it passed 1.7 mm from a front corner.
+    CHECK(closest_travel > 10.);
     REQUIRE(pa_by_layer.size() == 54);
     for (const auto &[top, values] : pa_by_layer) {
         CAPTURE(top);
