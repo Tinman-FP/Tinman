@@ -329,8 +329,10 @@ bool printer_is_idle(const std::string &body, const std::string &gcode_root, std
     }
     const std::string selected = path->is_string() ? path->get<std::string>() : std::string();
     if (*state == "standby") {
-        // A file named or selected without printing (M23) would be replaced by the start.
-        if (filename->empty() && selected.empty())
+        // A file selected without printing (M23) would be replaced by the start. Klipper reports its path
+        // for as long as it is selected, so a name alone is history: the Seeker 3 goes back to standby with
+        // an older job's name when a job is cancelled while it prepares.
+        if (selected.empty())
             return true;
         reason = "The printer has \"" + (filename->empty() ? selected : *filename) +
                  "\" selected but not started. Clear it on the printer, then send again.";

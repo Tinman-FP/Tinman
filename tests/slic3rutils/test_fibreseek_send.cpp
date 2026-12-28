@@ -191,10 +191,11 @@ TEST_CASE("Printer admission follows the idle table", "[FibreSeek]")
                                       {"pause_resume", {{"is_paused", std::move(paused)}}}}),
                                root, reason);
     };
-    SECTION("standby passes only with nothing named or selected") {
+    SECTION("standby passes only with nothing selected; a name alone is history") {
         CHECK(admit("standby", "", nullptr));
         CHECK(admit("standby", "", ""));
-        CHECK_FALSE(admit("standby", "m23.gcode", nullptr));
+        CHECK(admit("standby", "last.gcode", nullptr)); // a job cancelled while the printer prepared it
+        CHECK(admit("standby", "last.gcode", ""));
         CHECK_FALSE(admit("standby", "", root + "/m23.gcode"));
         CHECK_FALSE(admit("standby", "m23.gcode", root + "/m23.gcode"));
     }
@@ -637,7 +638,8 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
     }
     SECTION("a printer that finished or cancelled its last job accepts the next one")
     {
-        for (const json &state : {json{{"print_state", "complete"}, {"print_filename", "last.gcode"}},
+        for (const json &state : {json{{"print_filename", "last.gcode"}},
+                                  json{{"print_state", "complete"}, {"print_filename", "last.gcode"}},
                                   json{{"print_state", "cancelled"}, {"print_filename", "last.gcode"}},
                                   json{{"print_state", "complete"}, {"print_filename", "last.gcode"},
                                        {"sd_file_path", "/home/pi/printer_data/gcodes/last.gcode"}}}) {
@@ -653,7 +655,7 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
                                   json{{"print_state", "paused"}, {"print_filename", "other.gcode"}},
                                   json{{"paused_latch", true}},
                                   json{{"print_state", "error"}},
-                                  json{{"print_filename", "m23.gcode"}},
+                                  json{{"print_filename", "m23.gcode"}, {"sd_file_path", "/home/pi/printer_data/gcodes/m23.gcode"}},
                                   json{{"sd_file_path", "/home/pi/printer_data/gcodes/m23.gcode"}},
                                   json{{"print_state", "complete"}, {"print_filename", "last.gcode"},
                                        {"sd_file_path", "/home/pi/printer_data/gcodes/other.gcode"}},
