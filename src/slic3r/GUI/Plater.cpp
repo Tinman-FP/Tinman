@@ -23262,13 +23262,17 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
             return;
         }
 
-        // Tinman: every send of this plate writes _3mf_path, and the queue deletes a job's file when it ends,
-        // so give this upload a file of its own.
-        fs::path                  own_path = p->m_print_job_data._3mf_path;
+        // Tinman: every send of this plate writes _3mf_path, which goes when the project closes or a job that
+        // used it ends. Give this upload a file of its own, outside the project's folder.
+        const fs::path            own_path = fs::temp_directory_path() / fs::unique_path("." SLIC3R_APP_KEY ".upload.%%%%-%%%%-%%%%-%%%%.3mf");
         boost::system::error_code ec;
-        own_path.replace_filename(fs::unique_path(".upload.%%%%-%%%%-%%%%.3mf"));
         fs::rename(p->m_print_job_data._3mf_path, own_path, ec);
-        upload_job.upload_data.source_path = ec ? p->m_print_job_data._3mf_path : own_path;
+        std::string error; // A rename cannot cross to another volume
+        if (ec && copy_file(p->m_print_job_data._3mf_path.string(), own_path.string(), error) != SUCCESS) {
+            show_error(this, _L("Copying of the temporary G-code to the output G-code failed."), false);
+            return;
+        }
+        upload_job.upload_data.source_path = own_path;
     }
 
     p->export_gcode(fs::path(), false, std::move(upload_job));

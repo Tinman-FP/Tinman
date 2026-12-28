@@ -570,7 +570,14 @@ bool PrintHostJobQueue::upload_job(PrintHostJob &job, PrintHost::ProgressFn prog
     std::string error;
     // A throwing upload must not stop the worker, or later jobs would stay queued forever.
     try {
-        success = job.printhost->upload(std::move(job.upload_data), std::move(progress_fn), error_fn, std::move(info_fn));
+        // Tinman: a missing file would go out as an empty one, which a printer accepts.
+        boost::system::error_code ec;
+        if (fs::is_regular_file(job.upload_data.source_path, ec)) {
+            success = job.printhost->upload(std::move(job.upload_data), std::move(progress_fn), error_fn, std::move(info_fn));
+        } else {
+            error = "The file to upload is missing.";
+            error_fn(_L("The file to upload is missing, so nothing was sent. Slice the plate and send it again."));
+        }
     } catch (const std::exception &e) {
         error = e.what();
         error_fn(error);
