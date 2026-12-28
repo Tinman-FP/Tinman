@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <set>
 #include <sstream>
 #include <string>
@@ -107,6 +108,17 @@ TEST_CASE("MCP bridge: screenshot and the sources of get_settings are offered", 
     const json settings = definition("get_settings");
     CHECK(settings["inputSchema"]["properties"]["sources"]["type"] == "boolean");
     CHECK(settings["inputSchema"]["required"] == json{"type"});
+}
+
+TEST_CASE("MCP bridge: calibrate offers the filament slot to test", "[mcp]")
+{
+    const json tools = mcp_tool_definitions();
+    const auto calibrate = std::find_if(tools.begin(), tools.end(), [](const json& tool) { return tool["name"] == "calibrate"; });
+    REQUIRE(calibrate != tools.end());
+    const json& schema = (*calibrate)["inputSchema"];
+    CHECK(schema["properties"]["slot"]["type"] == "integer");
+    CHECK(schema["properties"]["slot"]["minimum"] == 1);
+    CHECK(schema["required"] == json{"test"}); // Without a slot it tests the filament open for editing, as before
 }
 
 TEST_CASE("MCP bridge: every tool has an implementation in Tinman", "[mcp]")

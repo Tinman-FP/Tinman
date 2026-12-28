@@ -18198,6 +18198,19 @@ static void disable_calibration_support(Model &model)
         obj->config.set_key_value("enable_support", new ConfigOptionBool(false));
 }
 
+// Prints the objects with a filament slot (1-based), as the object list's filament column does.
+static void set_objects_filament(Model &model, const std::vector<size_t> &objects, int filament)
+{
+    ObjectDataViewModel *list = wxGetApp().obj_list()->GetModel();
+    for (const size_t idx : objects) {
+        ModelObject *object = model.objects[idx];
+        object->config.set_key_value("extruder", new ConfigOptionInt(filament));
+        for (ModelVolume *volume : object->volumes)
+            volume->config.erase("extruder");
+        list->SetExtruder(wxString::Format("%d", filament), list->GetItemById(int(idx)));
+    }
+}
+
 // Tinman: the calibrations write their filament settings into the preset open in the Filament tab, and the dialogs have
 // no filament choice of their own, so that preset is the filament the user chose to test. With several filaments, the
 // test now prints with a slot holding it (calibration_filament_slot()) instead of always filament 1, and says which.
@@ -18226,15 +18239,9 @@ static void print_calibration_with_edited_filament(Model &model)
         return;
     }
     if (*slot > 0) {
-        const int            extruder = int(*slot) + 1;
-        ObjectDataViewModel *list     = wxGetApp().obj_list()->GetModel();
-        for (size_t idx = 0; idx < model.objects.size(); ++idx) {
-            ModelObject *object = model.objects[idx];
-            object->config.set_key_value("extruder", new ConfigOptionInt(extruder));
-            for (ModelVolume *volume : object->volumes)
-                volume->config.erase("extruder");
-            list->SetExtruder(wxString::Format("%d", extruder), list->GetItemById(int(idx)));
-        }
+        std::vector<size_t> objects(model.objects.size());
+        std::iota(objects.begin(), objects.end(), size_t(0));
+        set_objects_filament(model, objects, int(*slot) + 1);
     }
     // TRN %1% is a filament slot number, %2% the filament preset in it.
     notifications->push_notification(GUI::format(_u8L("The test prints with filament %1%, %2%: the filament open for editing, which holds "
@@ -19778,7 +19785,7 @@ void Plater::calib_VFA(const Calib_Params& params)
     p->background_process.fff_print()->set_calib_params(calib_params);
 }
 
-void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project_name)
+void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project_name, int filament)
 {
     if (new_project(false, false, project_name) == wxID_CANCEL)
         return;
@@ -19816,6 +19823,8 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
             added.push_back(idx);
         }
     }
+    if (filament > 1)
+        set_objects_filament(model(), added, filament);
     changed_objects(added);
 }
 
