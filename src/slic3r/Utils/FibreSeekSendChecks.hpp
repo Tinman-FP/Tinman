@@ -74,8 +74,8 @@ std::string gcode_root_from_roots(const std::string &body);
 // Reply of GET /printer/objects/query?webhooks&print_stats&virtual_sdcard&pause_resume.
 // Klipper must be ready, the SD reader inactive and the pause latch off, all
 // correctly typed. Then:
-//   standby with no file named or selected           -> idle
-//   standby with any file named or selected (M23)    -> busy
+//   standby, no file selected                        -> idle (a name is an older job's)
+//   standby with a file selected (M23)               -> busy
 //   complete/cancelled, no file selected             -> idle (the name is the last job's)
 //   complete/cancelled, the same file still selected -> idle (needs gcode_root)
 //   complete/cancelled, another file selected        -> busy
