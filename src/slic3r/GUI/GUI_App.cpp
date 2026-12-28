@@ -9355,8 +9355,9 @@ bool GUI_App::check_print_host_queue()
 {
     wxString dirty;
     std::vector<std::pair<std::string, std::string>> jobs;
-    // Get ongoing jobs from dialog
-    mainframe->m_printhost_queue_dlg->get_active_jobs(jobs);
+    // Get ongoing jobs from dialog. Tinman: closing does not stop a job its printer is already preparing,
+    // so it is not asked about.
+    mainframe->m_printhost_queue_dlg->get_active_jobs(jobs, /*skip_starting=*/true);
     if (jobs.empty())
         return true;
     // Show dialog

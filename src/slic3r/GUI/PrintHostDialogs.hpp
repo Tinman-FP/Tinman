@@ -101,8 +101,9 @@ public:
     PrintHostQueueDialog(wxWindow *parent);
 
     void append_job(const PrintHostJob &job);
-    // The host and file name of every job that is waiting or uploading.
-    void get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret);
+    // The host and file name of every job that is waiting or uploading. `skip_starting` leaves out the
+    // jobs JobStatus::starting describes: the printer goes on with them if Tinman closes.
+    void get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret, bool skip_starting = false);
     bool has_active_job(const std::string &host);
     // Every job as the list shows it, oldest first, for the assistant tools. `state` is queued,
     // uploading, error, cancelling, cancelled or completed; `status` is the list's text for it, such as
@@ -169,12 +170,13 @@ private:
 
     JobState get_state(int idx);
     void set_state(int idx, JobState);
+    bool is_starting(int idx);
     void on_list_select();
     void on_progress(Event&);
     void on_error(Event&);
     void on_cancel(Event&);
     void on_info(Event&);
-    // Shows each waiting job's place in the queue, here and in its notification.
+    // Shows each waiting job's place in its printer's queue, here and in its notification.
     void update_queue_positions();
     // This vector keep adress and filename of uploads. It is used when checking for running uploads during exit.
     std::vector<std::pair<std::string, std::string>> upload_names;

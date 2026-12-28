@@ -22996,7 +22996,7 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
     if (upload_job.empty())
         return;
 
-    // Tinman: uploads run one at a time, so a second send to a printer waits, unseen, behind the first
+    // Tinman: a printer's uploads run one at a time, so a second send to it waits, unseen, behind the first
     // one and may start a print long after the click. Ask before queueing it.
     if (const std::string host = upload_job.printhost->get_host();
         !host.empty() && p->main_frame->printhost_queue_dlg()->has_active_job(host)) {
@@ -23262,7 +23262,13 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
             return;
         }
 
-        upload_job.upload_data.source_path = p->m_print_job_data._3mf_path;
+        // Tinman: every send of this plate writes _3mf_path, and the queue deletes a job's file when it ends,
+        // so give this upload a file of its own.
+        fs::path                  own_path = p->m_print_job_data._3mf_path;
+        boost::system::error_code ec;
+        own_path.replace_filename(fs::unique_path(".upload.%%%%-%%%%-%%%%.3mf"));
+        fs::rename(p->m_print_job_data._3mf_path, own_path, ec);
+        upload_job.upload_data.source_path = ec ? p->m_print_job_data._3mf_path : own_path;
     }
 
     p->export_gcode(fs::path(), false, std::move(upload_job));

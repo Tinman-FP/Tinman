@@ -1396,13 +1396,14 @@ void PrintHostQueueDialog::append_job(const PrintHostJob &job)
     update_queue_positions();
 }
 
-// Tinman: the queue runs one upload at a time, and a job waiting behind a slow one looked the same as
-// one stuck at 0%. Its status says it waits, and behind how many uploads.
+// Tinman: a printer's uploads run one at a time, and a job waiting behind a slow one looked the same as
+// one stuck at 0%. Its status says it waits, and behind how many uploads to that printer.
 void PrintHostQueueDialog::update_queue_positions()
 {
-    int ahead = 0;
+    std::map<std::string, int> active; // waiting and running uploads so far, by printer
     for (int i = 0; i < job_list->GetItemCount(); ++i) {
         const JobState state = get_state(i);
+        int           &ahead = active[upload_names[i].first];
         if (state == ST_NEW) {
             job_list->SetValue(ahead > 0 ? wxString::Format(_L_PLURAL("Queued, %d upload ahead", "Queued, %d uploads ahead", ahead), ahead) :
                                            _L("Queued"),
@@ -1574,7 +1575,13 @@ void PrintHostQueueDialog::on_info(Event& evt)
     */
 }
 
-void PrintHostQueueDialog::get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret)
+bool PrintHostQueueDialog::is_starting(int idx)
+{
+    const auto start = m_starts.find(idx);
+    return get_state(idx) == ST_PROGRESS && start != m_starts.end() && start->second;
+}
+
+void PrintHostQueueDialog::get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret, bool skip_starting)
 {
     int ic = job_list->GetItemCount();
     for (int i = 0; i < ic; i++)
@@ -1582,7 +1589,7 @@ void PrintHostQueueDialog::get_active_jobs(std::vector<std::pair<std::string, st
         auto item = job_list->RowToItem(i);
         auto data = job_list->GetItemData(item);
         JobState st = static_cast<JobState>(data);
-        if(st == JobState::ST_NEW || st == JobState::ST_PROGRESS)
+        if((st == JobState::ST_NEW || st == JobState::ST_PROGRESS) && !(skip_starting && is_starting(i)))
             ret.emplace_back(upload_names[i]);       
     }
 }
@@ -1603,10 +1610,8 @@ std::vector<PrintHostQueueDialog::JobStatus> PrintHostQueueDialog::job_statuses(
         job_list->GetValue(error, i, COL_ERRORMSG);
         job_list->GetValue(status, i, COL_STATUS);
         job_list->GetValue(progress, i, COL_PROGRESS);
-        const auto start    = m_starts.find(i);
-        const bool starting = get_state(i) == ST_PROGRESS && start != m_starts.end() && start->second;
         jobs.push_back({names[get_state(i)], upload_names[i].first, upload_names[i].second, into_u8(error.GetString()),
-                        into_u8(status.GetString()), int(progress.GetLong()), starting});
+                        into_u8(status.GetString()), int(progress.GetLong()), is_starting(i)});
     }
     return jobs;
 }

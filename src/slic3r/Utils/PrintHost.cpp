@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <map>
 #include <mutex>
 #include <string>
 #include <boost/algorithm/string/predicate.hpp>
@@ -246,50 +247,65 @@ wxString PrintHost::timed_out_message()
 
 struct PrintHostJobQueue::priv
 {
-    // XXX: comment on how bg thread works
+    // Tinman: one printer's uploads, and the thread that sends them one at a time, in order. Each printer
+    // has its own line. With one line for all, a Seeker 3 that took 24 minutes to heat and level held up
+    // the next printer's upload, unseen, and that print started long after the click.
+    struct Line
+    {
+        priv &queue;
+
+        Channel<PrintHostJob> channel_jobs;
+        // Cancels of a job that has left channel_jobs: the running one, or one about to run.
+        Channel<size_t> channel_cancels;
+        size_t job_id = 0;      // the running job's id (bg thread)
+        int prev_progress = -1;
+        fs::path source_to_remove;
+
+        std::thread bg_thread;
+        std::promise<void> bg_finished; // set when bg_thread_main() returns
+
+        // The running job's host sent DispatchedInfoTag: Cancel can no longer hide its outcome.
+        bool job_dispatched = false;
+        // The running job has sent its last byte and says so on its status line.
+        bool job_awaits_reply = false;
+
+        explicit Line(priv &queue) : queue(queue) {}
+
+        void start_bg_thread();
+        void join_bg_thread(std::chrono::steady_clock::time_point deadline);
+        void bg_thread_main();
+        bool take_cancel_request();
+        void progress_fn(Http::Progress progress, bool &cancel);
+        void error_fn(wxString error);
+        void info_fn(wxString tag, wxString status);
+        void remove_source();
+        void perform_job(PrintHostJob the_job);
+    };
 
     PrintHostJobQueue *q;
 
-    Channel<PrintHostJob> channel_jobs;
-    // Cancels of a job that has left channel_jobs: the running one, or one about to run.
-    Channel<size_t> channel_cancels;
-    size_t job_id = 0;      // the running job's id (bg thread)
-    size_t next_job_id = 0; // the next enqueued job's id (enqueue() caller)
-    int prev_progress = -1;
-    fs::path source_to_remove;
-
-    std::thread bg_thread;
-    std::promise<void> bg_finished; // set when bg_thread_main() returns
-    // Set by stop_bg_thread() with events_mutex held. No event is delivered once it is set, as the
+    // Set by stop() with events_mutex held. No event is delivered once it is set, as the
     // dialog may be gone by then.
     std::atomic<bool> bg_exit{false};
     // Held while an event is delivered, so a receiver must not call back into the queue.
+    // It guards lines and job_lines too; no line is added once bg_exit is set.
     std::mutex events_mutex;
+
+    std::map<std::string, std::unique_ptr<Line>> lines; // by the printer's address
+    std::vector<Line *> job_lines;                      // each job's line, by job id
 
     PrintHostQueueDialog *queue_dialog = nullptr;
     PrintHostJobQueue::Events events; // used when there is no dialog
-    // The running job's host sent DispatchedInfoTag: Cancel can no longer hide its outcome.
-    bool job_dispatched = false;
-    // The running job has sent its last byte and says so on its status line.
-    bool job_awaits_reply = false;
 
     priv(PrintHostJobQueue *q) : q(q) {}
 
-    void emit_progress(int progress);
-    void emit_error(wxString error);
+    void emit_progress(size_t id, int progress);
+    void emit_error(size_t id, wxString error);
     void emit_cancel(size_t id);
-    void emit_info(wxString tag, wxString status);
-    void emit_device_tab();
-    void start_bg_thread();
-    void stop_bg_thread(std::chrono::milliseconds wait);
-    void bg_thread_main();
-    bool take_cancel_request();
-    void progress_fn(Http::Progress progress, bool &cancel);
-    void error_fn(wxString error);
-    void info_fn(wxString tag, wxString status);
-    void remove_source(const fs::path &path);
-    void remove_source();
-    void perform_job(PrintHostJob the_job);
+    void emit_info(size_t id, wxString tag, wxString status);
+    void emit_device_tab(size_t id);
+    void stop(std::chrono::milliseconds wait);
+    static void remove_source(const fs::path &path);
 };
 
 PrintHostJobQueue::PrintHostJobQueue(PrintHostQueueDialog *queue_dialog)
@@ -309,39 +325,39 @@ PrintHostJobQueue::~PrintHostJobQueue()
     if (p) { stop(); }
 }
 
-void PrintHostJobQueue::priv::emit_progress(int progress)
+void PrintHostJobQueue::priv::emit_progress(size_t id, int progress)
 {
     std::lock_guard<std::mutex> lock(events_mutex);
     if (bg_exit) return;
     if (!queue_dialog) {
-        if (events.progress) events.progress(job_id, progress);
+        if (events.progress) events.progress(id, progress);
         return;
     }
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_PROGRESS, queue_dialog->GetId(), job_id, progress);
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_PROGRESS, queue_dialog->GetId(), id, progress);
     wxQueueEvent(queue_dialog, evt);
 }
 
-void PrintHostJobQueue::priv::emit_error(wxString error)
+void PrintHostJobQueue::priv::emit_error(size_t id, wxString error)
 {
     std::lock_guard<std::mutex> lock(events_mutex);
     if (bg_exit) return;
     if (!queue_dialog) {
-        if (events.error) events.error(job_id, std::move(error));
+        if (events.error) events.error(id, std::move(error));
         return;
     }
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_ERROR, queue_dialog->GetId(), job_id, std::move(error));
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_ERROR, queue_dialog->GetId(), id, std::move(error));
     wxQueueEvent(queue_dialog, evt);
 }
 
-void PrintHostJobQueue::priv::emit_info(wxString tag, wxString status)
+void PrintHostJobQueue::priv::emit_info(size_t id, wxString tag, wxString status)
 {
     std::lock_guard<std::mutex> lock(events_mutex);
     if (bg_exit) return;
     if (!queue_dialog) {
-        if (events.info) events.info(job_id, std::move(tag), std::move(status));
+        if (events.info) events.info(id, std::move(tag), std::move(status));
         return;
     }
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_INFO, queue_dialog->GetId(), job_id, std::move(tag), std::move(status));
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_INFO, queue_dialog->GetId(), id, std::move(tag), std::move(status));
     wxQueueEvent(queue_dialog, evt);
 }
 
@@ -357,56 +373,66 @@ void PrintHostJobQueue::priv::emit_cancel(size_t id)
     wxQueueEvent(queue_dialog, evt);
 }
 
-void PrintHostJobQueue::priv::emit_device_tab()
+void PrintHostJobQueue::priv::emit_device_tab(size_t id)
 {
     std::lock_guard<std::mutex> lock(events_mutex);
     if (bg_exit) return;
     if (!queue_dialog) {
-        if (events.device_tab) events.device_tab(job_id);
+        if (events.device_tab) events.device_tab(id);
         return;
     }
     GUI::wxGetApp().mainframe->request_device_tab_after_upload();
 }
 
-void PrintHostJobQueue::priv::start_bg_thread()
+void PrintHostJobQueue::priv::Line::start_bg_thread()
 {
     if (bg_thread.joinable()) { return; }
 
-    std::shared_ptr<priv> p2 = q->p;
-    bg_thread = std::thread([p2]() {
-        p2->bg_thread_main();
-        p2->bg_finished.set_value();
+    // The thread keeps the queue's data, this line included, alive until it ends.
+    std::shared_ptr<priv> p2 = queue.q->p;
+    bg_thread = std::thread([p2, this]() {
+        bg_thread_main();
+        bg_finished.set_value();
     });
 }
 
-void PrintHostJobQueue::priv::stop_bg_thread(std::chrono::milliseconds wait)
+void PrintHostJobQueue::priv::stop(std::chrono::milliseconds wait)
 {
     {
         std::lock_guard<std::mutex> lock(events_mutex);
         bg_exit = true;
     }
+    // Wake every line first, so that they all stop within the same wait.
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    for (auto &[host, line] : lines)
+        line->channel_jobs.push(PrintHostJob()); // An empty job wakes up bg_thread in case it's sleeping
+    for (auto &[host, line] : lines)
+        line->join_bg_thread(deadline);
+}
+
+void PrintHostJobQueue::priv::Line::join_bg_thread(std::chrono::steady_clock::time_point deadline)
+{
     if (!bg_thread.joinable())
         return;
 
-    channel_jobs.push(PrintHostJob()); // Push an empty job to wake up bg_thread in case it's sleeping
     // Tinman: the thread used to be let go here. If it was still running when the program exited, it
     // used the log, curl and the plugins while they were being destroyed, and crashed.
-    if (bg_finished.get_future().wait_for(wait) == std::future_status::ready)
+    if (bg_finished.get_future().wait_until(deadline) == std::future_status::ready)
         bg_thread.join();
     else {
         // The host is in a request that cannot be interrupted. Do not hold up closing any longer.
-        BOOST_LOG_TRIVIAL(warning) << "PrintHostJobQueue: the running upload did not stop within " << wait.count() << " ms";
+        BOOST_LOG_TRIVIAL(warning) << "PrintHostJobQueue: a running upload did not stop in time";
         bg_thread.detach();
     }
 }
 
-void PrintHostJobQueue::priv::bg_thread_main()
+void PrintHostJobQueue::priv::Line::bg_thread_main()
 {
     // bg thread entry point
 
     try {
         // Pick up jobs from the job channel:
-        while (! bg_exit) {
+        while (! queue.bg_exit) {
             auto job = channel_jobs.pop();   // Sleeps in a cond var if there are no jobs
             if (job.empty()) {
                 // This happens when the thread is being stopped
@@ -418,7 +444,7 @@ void PrintHostJobQueue::priv::bg_thread_main()
             // Canceled after it left the queue but before it started: it must not start.
             if (!job.cancelled && take_cancel_request()) {
                 job.cancelled = true;
-                emit_cancel(job_id);
+                queue.emit_cancel(job_id);
             }
 
             BOOST_LOG_TRIVIAL(debug) << boost::format("PrintHostJobQueue/bg_thread: Received job: [%1%]: `%2%` -> `%3%`, cancelled: %4%")
@@ -427,35 +453,35 @@ void PrintHostJobQueue::priv::bg_thread_main()
                 % job.printhost->get_host()
                 % job.cancelled;
 
-            if (! job.cancelled && ! bg_exit) {
+            if (! job.cancelled && ! queue.bg_exit) {
                 perform_job(std::move(job));
             }
 
             remove_source();
         }
     } catch (const std::exception &e) {
-        emit_error(e.what());
+        queue.emit_error(job_id, e.what());
     }
 
     // Cleanup leftover files, if any
     remove_source();
     auto jobs = channel_jobs.lock_rw();
     for (const PrintHostJob &job : *jobs) {
-        remove_source(job.upload_data.source_path);
+        priv::remove_source(job.upload_data.source_path);
     }
 }
 
-void PrintHostJobQueue::priv::progress_fn(Http::Progress progress, bool &cancel)
+void PrintHostJobQueue::priv::Line::progress_fn(Http::Progress progress, bool &cancel)
 {
     if (cancel) {
         // When cancel is true from the start, Http indicates request has been cancelled.
         // After dispatch the host reports the outcome itself; it is never "Canceled".
         if (!job_dispatched)
-            emit_cancel(job_id);
+            queue.emit_cancel(job_id);
         return;
     }
 
-    if (bg_exit) {
+    if (queue.bg_exit) {
         cancel = true;
         return;
     }
@@ -469,30 +495,30 @@ void PrintHostJobQueue::priv::progress_fn(Http::Progress progress, bool &cancel)
         // printer can still refuse the file, or take a while to store and start it (~90 s on a U1).
         int gui_progress = progress.ultotal > 0 ? std::min(99, int(100 * progress.ulnow / progress.ultotal)) : 0;
         if (gui_progress != prev_progress) {
-            emit_progress(gui_progress);
+            queue.emit_progress(job_id, gui_progress);
             prev_progress = gui_progress;
         }
         // Otherwise "Uploading" stays up, with nothing moving, for as long as the printer takes to reply.
         if (progress.ultotal > 0 && progress.ulnow == progress.ultotal && !job_awaits_reply) {
             job_awaits_reply = true;
-            emit_info(PrintHostJobQueue::StatusInfoTag, _L("Waiting for the printer to confirm"));
+            queue.emit_info(job_id, PrintHostJobQueue::StatusInfoTag, _L("Waiting for the printer to confirm"));
         }
     }
 }
 
-void PrintHostJobQueue::priv::error_fn(wxString error)
+void PrintHostJobQueue::priv::Line::error_fn(wxString error)
 {
     // A job canceled before its error shows Canceled, unless it was dispatched: then its
     // outcome (unknown, warning) must reach the user.
     if (take_cancel_request() && !job_dispatched)
-        emit_cancel(job_id);
+        queue.emit_cancel(job_id);
     else
-        emit_error(std::move(error));
+        queue.emit_error(job_id, std::move(error));
 }
 
 // Takes the pending cancels; true when one is for the running job. Any other one is stale: its job
 // has finished, and a waiting job's cancel never comes here (see cancel()).
-bool PrintHostJobQueue::priv::take_cancel_request()
+bool PrintHostJobQueue::priv::Line::take_cancel_request()
 {
     if (channel_cancels.size_hint() == 0)
         return false;
@@ -504,11 +530,11 @@ bool PrintHostJobQueue::priv::take_cancel_request()
     return found;
 }
 
-void PrintHostJobQueue::priv::info_fn(wxString tag, wxString status)
+void PrintHostJobQueue::priv::Line::info_fn(wxString tag, wxString status)
 {
     if (tag == PrintHostJobQueue::DispatchedInfoTag)
         job_dispatched = true;
-    emit_info(tag, status);
+    queue.emit_info(job_id, tag, status);
 }
 
 void PrintHostJobQueue::priv::remove_source(const fs::path &path)
@@ -522,9 +548,9 @@ void PrintHostJobQueue::priv::remove_source(const fs::path &path)
     }
 }
 
-void PrintHostJobQueue::priv::remove_source()
+void PrintHostJobQueue::priv::Line::remove_source()
 {
-    remove_source(source_to_remove);
+    priv::remove_source(source_to_remove);
     source_to_remove.clear();
 }
 
@@ -561,11 +587,11 @@ bool PrintHostJobQueue::upload_job(PrintHostJob &job, PrintHost::ProgressFn prog
     return success;
 }
 
-void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
+void PrintHostJobQueue::priv::Line::perform_job(PrintHostJob the_job)
 {
     job_dispatched   = false;
     job_awaits_reply = false;
-    emit_progress(0);   // Indicate the upload is starting
+    queue.emit_progress(job_id, 0);   // Indicate the upload is starting
 
     bool success = PrintHostJobQueue::upload_job(the_job,
         [this](Http::Progress progress, bool &cancel)   { this->progress_fn(std::move(progress), cancel); },
@@ -574,14 +600,15 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
     );
 
     if (success) {
-        emit_progress(100);
+        queue.emit_progress(job_id, 100);
         if (the_job.switch_to_device_tab)
-            emit_device_tab();
+            queue.emit_device_tab(job_id);
     }
 }
 
 void PrintHostJobQueue::enqueue(PrintHostJob job)
 {
+    priv::Line *line = nullptr;
     {
         // The slicing thread enqueues, and may do so while the app closes.
         std::lock_guard<std::mutex> lock(p->events_mutex);
@@ -589,22 +616,34 @@ void PrintHostJobQueue::enqueue(PrintHostJob job)
             p->remove_source(job.upload_data.source_path);
             return;
         }
-        p->start_bg_thread();
+        std::unique_ptr<priv::Line> &printer = p->lines[job.printhost->get_host()];
+        if (!printer)
+            printer = std::make_unique<priv::Line>(*p);
+        line = printer.get();
+        line->start_bg_thread();
+        job.id = p->job_lines.size();
+        p->job_lines.push_back(line);
     }
-    job.id = p->next_job_id++;
     if (p->queue_dialog)
         p->queue_dialog->append_job(job);
-    p->channel_jobs.push(std::move(job));
+    line->channel_jobs.push(std::move(job));
 }
 
 void PrintHostJobQueue::cancel(size_t id)
 {
+    priv::Line *line = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(p->events_mutex);
+        if (id >= p->job_lines.size())
+            return;
+        line = p->job_lines[id];
+    }
     // Tinman: a waiting job is dropped here rather than when the running upload next reports
     // progress, which a slow printer may not do for minutes. It then never starts.
     bool waiting = false;
     bool dropped = false;
     {
-        auto jobs = p->channel_jobs.lock_rw();
+        auto jobs = line->channel_jobs.lock_rw();
         for (PrintHostJob &job : *jobs)
             if (!job.empty() && job.id == id) {
                 waiting       = true;
@@ -617,12 +656,12 @@ void PrintHostJobQueue::cancel(size_t id)
         BOOST_LOG_TRIVIAL(debug) << boost::format("PrintHostJobQueue: Queued job id %1% cancelled") % id;
         p->emit_cancel(id);
     } else if (!waiting)
-        p->channel_cancels.push(id);
+        line->channel_cancels.push(id);
 }
 
 void PrintHostJobQueue::stop(std::chrono::milliseconds wait)
 {
-    p->stop_bg_thread(wait);
+    p->stop(wait);
 }
 
 }
