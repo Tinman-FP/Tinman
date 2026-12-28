@@ -69,6 +69,7 @@ AdaptiveLayerHeightDlg::AdaptiveLayerHeightDlg(wxWindow* parent, Plater* plater)
     m_ladder_min->GetTextCtrl()->ChangeValue(number_text(ladder.min));
     m_ladder_max->GetTextCtrl()->ChangeValue(number_text(ladder.max));
     m_bands = add_text(print, wxEmptyString);
+    add_text(print, _L("The ladder has no top layers, so its top stays open and shows the infill. It isn't an unfinished print."));
     add_button(print, _L("Print the ladder"), [this]() { on_print_ladder(); });
     for (TextInput* input : ends)
         input->GetTextCtrl()->Bind(wxEVT_TEXT, [this](wxCommandEvent& event) {
