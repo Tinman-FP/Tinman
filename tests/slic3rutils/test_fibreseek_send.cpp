@@ -336,6 +336,29 @@ TEST_CASE("A start is confirmed only when the printer is printing this exact fil
     CHECK(state("cancelled", "old.gcode") == StartState::Waiting);
 }
 
+TEST_CASE("A cancel is only sent for the job Tinman started", "[FibreSeek]")
+{
+    const auto reaches = [](json state, json filename) {
+        std::string reason;
+        const bool  result = cancel_reaches_job(query({{"print_stats", {{"state", std::move(state)}, {"filename", std::move(filename)}}}}),
+                                                "mine.gcode", reason);
+        CHECK(result == reason.empty());
+        return result;
+    };
+    CHECK(reaches("printing", "mine.gcode"));
+    CHECK(reaches("paused", "mine.gcode"));
+    CHECK(reaches("preprinting", "older.gcode")); // the Seeker 3 keeps an older job's name while it prepares
+    CHECK(reaches("preprinting", ""));
+    CHECK_FALSE(reaches("printing", "other.gcode"));
+    CHECK_FALSE(reaches("printing", "sub/mine.gcode"));
+    CHECK_FALSE(reaches("printing", ""));
+    CHECK_FALSE(reaches("paused", "other.gcode"));
+    CHECK_FALSE(reaches("printing", nullptr));
+    CHECK_FALSE(reaches(1, "mine.gcode"));
+    std::string reason;
+    CHECK_FALSE(cancel_reaches_job("not json", "mine.gcode", reason));
+}
+
 TEST_CASE("A Seeker 3 connection keeps the FibreSeek host through save and reopen", "[FibreSeek][Connection]")
 {
     const std::string preset = "FibreSeek Seeker 3 0.4+0.7 composite nozzle";
@@ -501,6 +524,7 @@ public:
     }
     size_t uploads() const { return count("POST /server/files/upload"); }
     size_t starts() const { return log()["starts"].size(); }
+    size_t cancels() const { return count("POST /printer/print/cancel"); }
 
 private:
     fs::path              m_port_file;
@@ -533,6 +557,8 @@ std::unique_ptr<FibreSeek> make_host(const MockPrinter &printer, int start_watch
     timeouts.preprint_watch = preprint_watch;
     timeouts.poll_ms        = 200;
     timeouts.status_minute  = status_minute;
+    timeouts.take_watch     = 4;
+    timeouts.stop_watch     = 4;
     host->set_timeouts(timeouts);
     return host;
 }
@@ -917,6 +943,25 @@ TEST_CASE("Sending to a mock Seeker 3", "[FibreSeek][Mock]")
         CHECK_FALSE(result.acknowledged_cancel);
         CHECK(printer.starts() == 1);
     }
+    SECTION("a print that begins just as the user asks to stop it is stopped")
+    {
+        const auto      host = make_host(printer);
+        PrintHostUpload upload;
+        upload.source_path    = job.path;
+        upload.upload_path    = job.path.filename();
+        upload.post_action    = PrintHostPostUploadAction::StartPrint;
+        upload.stop_requested = [&] { return printer.log()["state"]["print_state"] == "printing"; };
+        printer.set({{"preprint_seconds", 1}});
+        wxString error;
+        bool     stopped = false;
+        CHECK_FALSE(host->upload(
+            upload, [](Http::Progress, bool &) {}, [&](wxString message) { error = message; },
+            [&](wxString tag, wxString) { stopped |= tag == PrintHostJobQueue::StoppedInfoTag; }));
+        CHECK(error.empty());
+        CHECK(stopped);
+        CHECK(printer.cancels() == 1);
+        CHECK(printer.log()["state"]["print_state"] == "cancelled");
+    }
     SECTION("a job sliced for another printer is refused before any request")
     {
         TempFile other(seeker3_gcode("0.4", "Bambu Lab X1 Carbon"), "other.gcode");
@@ -956,6 +1001,11 @@ struct QueueLog
             return event.rfind(prefix, 0) == 0 && event.find(text) != std::string::npos;
         });
     }
+    size_t count(const std::string &prefix)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return size_t(std::count_if(events.begin(), events.end(), [&](const std::string &event) { return event.rfind(prefix, 0) == 0; }));
+    }
 };
 
 PrintHostJobQueue::Events record(const std::shared_ptr<QueueLog> &log)
@@ -964,7 +1014,9 @@ PrintHostJobQueue::Events record(const std::shared_ptr<QueueLog> &log)
     events.progress = [log](size_t, int progress) { log->add("progress " + std::to_string(progress), progress >= 100); };
     events.error    = [log](size_t, wxString error) { log->add("error " + std::string(error.ToUTF8().data()), true); };
     events.cancel   = [log](size_t) { log->add("cancel", true); };
-    events.info     = [log](size_t, wxString tag, wxString) { log->add("info " + std::string(tag.ToUTF8().data()), false); };
+    events.info     = [log](size_t, wxString tag, wxString status) {
+        log->add("info " + std::string(tag.ToUTF8().data()) + " " + status.ToUTF8().data(), false);
+    };
     return events;
 }
 
@@ -980,7 +1032,7 @@ bool wait_for(const std::function<bool()> &condition, int seconds = 15)
 
 } // namespace
 
-TEST_CASE("The upload queue never turns a dispatched FibreSeek job into Canceled", "[FibreSeek][Mock][Queue]")
+TEST_CASE("Canceling a FibreSeek job in the upload queue", "[FibreSeek][Mock][Queue]")
 {
     if (mock_python().empty() || !fs::exists(mock_python()) || !fs::exists(mock_script())) {
         if (mock_required())
@@ -1000,40 +1052,131 @@ TEST_CASE("The upload queue never turns a dispatched FibreSeek job into Canceled
     job.upload_data.post_action  = PrintHostPostUploadAction::StartPrint;
     const size_t first_job       = 0;
 
-    SECTION("a late Cancel while the printer prepares the started job")
-    {
-        printer.set({{"state_after_start", "preparing"}});
+    // Once the start is out, Cancel only asks about the print; stop_print() is the user's yes.
+    const auto start_then_cancel = [&](const json &state) {
+        printer.set(state);
         queue.enqueue(std::move(job));
         REQUIRE(wait_for([&] { return printer.starts() > 0; }));
         queue.cancel(first_job);
-        REQUIRE(log->wait_finished(20));
+        REQUIRE(wait_for([&] { return log->any("info ask_stop"); }));
         CHECK(log->any("info dispatched"));
-        CHECK(log->any("error", "may be printing"));
-        CHECK_FALSE(log->any("cancel"));
-    }
-    SECTION("repeated Cancels while the start's outcome is being confirmed")
+        CHECK(printer.cancels() == 0);
+    };
+
+    SECTION("Cancel after the start sends the printer nothing, and the job goes on")
     {
-        printer.set({{"state_after_start", "preparing"}});
-        queue.enqueue(std::move(job));
-        REQUIRE(wait_for([&] { return printer.starts() > 0; }));
-        for (int i = 0; i < 4; ++i) {
-            queue.cancel(first_job);
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        }
-        REQUIRE(log->wait_finished(20));
-        CHECK(log->any("error", "may be printing"));
-        CHECK_FALSE(log->any("cancel"));
-    }
-    SECTION("Cancels during a start whose reply never comes")
-    {
-        printer.set({{"delay", {{"/printer/print/start", 4}}}}); // longer than the start timeout
-        queue.enqueue(std::move(job));
-        REQUIRE(wait_for([&] { return printer.starts() > 0; }));
-        queue.cancel(first_job);
+        start_then_cancel({{"preprint_seconds", 3}});
         queue.cancel(first_job);
         REQUIRE(log->wait_finished(20));
-        // The Cancel stops the watch that follows the unclear start, and says the printer may be printing.
-        CHECK(log->any("error", "may be printing"));
+        CHECK(log->any("progress 100"));
+        CHECK_FALSE(log->any("cancel"));
+        CHECK_FALSE(log->any("error"));
+        CHECK(printer.cancels() == 0);
+        // The job has ended: there is nothing left to stop.
+        CHECK(wait_for([&] { return !queue.stop_print(first_job); }));
+        CHECK_FALSE(queue.stop_print(99));
+    }
+    SECTION("a print is stopped while the printer prepares it, and reported once it has stopped")
+    {
+        start_then_cancel({{"preprint_seconds", 60}, {"cancel_seconds", 1}});
+        REQUIRE(wait_for([&] { return log->any("info status", "preparing"); }));
+        CHECK(queue.stop_print(first_job));
+        queue.cancel(first_job); // it is being stopped: nothing more to ask
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("info status", "Stopping the print"));
+        CHECK(log->any("cancel"));
+        CHECK_FALSE(log->any("error"));
+        CHECK(log->count("info ask_stop") == 1);
+        CHECK(printer.cancels() == 1);
+        CHECK(printer.starts() == 1);
+        CHECK(printer.log()["state"]["print_state"] == "standby");
+    }
+    SECTION("a stop does not wait for a start request that the printer holds open")
+    {
+        printer.set({{"delay", {{"/printer/print/start", 30}}}});
+        const auto began = std::chrono::steady_clock::now();
+        // make_host() gives the start request 2 s; here it would last much longer.
+        FibreSeek::Timeouts timeouts;
+        timeouts.query = 2;
+        timeouts.start = 25;
+        timeouts.poll_ms = 200;
+        static_cast<FibreSeek &>(*job.printhost).set_timeouts(timeouts);
+        start_then_cancel({{"preprint_seconds", 60}});
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("cancel"));
+        CHECK(printer.cancels() == 1);
+        CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(15));
+    }
+    SECTION("a stop waits for a printer that is slow to take the start")
+    {
+        start_then_cancel({{"take_seconds", 2}, {"preprint_seconds", 60}});
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("cancel"));
+        CHECK(printer.cancels() == 1);
+        CHECK(printer.log()["state"]["print_state"] == "standby");
+    }
+    SECTION("a print already stopped at the printer gets no cancel command")
+    {
+        start_then_cancel({{"preprint_seconds", 60}});
+        REQUIRE(wait_for([&] { return log->any("info status", "preparing"); }));
+        Http::post("http://" + printer.address() + "/printer/print/cancel").set_post_body(std::string("{}")).perform_sync(); // at its screen
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("cancel"));
+        CHECK(printer.cancels() == 1); // the one at the screen
+    }
+    SECTION("a printer that never takes the start gets no cancel, and the job is not reported as stopped")
+    {
+        start_then_cancel({{"state_after_start", "standby"}});
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("error", "nothing to stop"));
+        CHECK_FALSE(log->any("cancel"));
+        CHECK(printer.cancels() == 0);
+    }
+    SECTION("a printer that does not stop is reported, and asked only once")
+    {
+        const json fault = GENERATE(json{{"cancel_ignored", true}}, json{{"cancel_status", 400}},
+                                    json{{"cancel_ignored", true}, {"drop", {"/printer/print/cancel"}}});
+        printer.set(fault);
+        start_then_cancel({{"preprint_seconds", 60}});
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("error", "has not confirmed it"));
+        CHECK(log->any("error", "preprinting"));
+        CHECK(log->any("error", "Cancel refused by mock") == fault.contains("cancel_status"));
+        CHECK_FALSE(log->any("cancel"));
+        CHECK(printer.cancels() == 1);
+    }
+    SECTION("a cancel whose reply is lost still counts once the printer is idle")
+    {
+        printer.set({{"drop", {"/printer/print/cancel"}}});
+        start_then_cancel({{"preprint_seconds", 60}});
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("cancel"));
+        CHECK_FALSE(log->any("error"));
+        CHECK(printer.cancels() == 1);
+    }
+    SECTION("another job, or another printer at the address, is never stopped")
+    {
+        start_then_cancel({{"state_after_start", "preparing"}});
+        SECTION("another job") { printer.set({{"print_state", "printing"}, {"print_filename", "other.gcode"}}); }
+        SECTION("another printer") { printer.set({{"hostname", "another-printer"}}); }
+        CHECK(queue.stop_print(first_job));
+        REQUIRE(log->wait_finished(20));
+        CHECK(log->any("error", "did not stop"));
+        CHECK_FALSE(log->any("cancel"));
+        CHECK(printer.cancels() == 0);
+    }
+    SECTION("closing Tinman leaves a started print alone, also with the question open")
+    {
+        start_then_cancel({{"preprint_seconds", 60}});
+        queue.stop();
+        CHECK(printer.cancels() == 0);
+        CHECK(printer.log()["state"]["print_state"] == "preprinting");
         CHECK_FALSE(log->any("cancel"));
     }
     SECTION("a Cancel before the start is sent still cancels")

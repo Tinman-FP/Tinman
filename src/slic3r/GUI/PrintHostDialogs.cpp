@@ -1542,6 +1542,10 @@ void PrintHostQueueDialog::on_info(Event& evt)
         m_starts[evt.job_id] = false;
         return;
     }
+    if (evt.tag == PrintHostJobQueue::AskStopInfoTag) {
+        CallAfter([this, job_id = evt.job_id] { ask_stop_print(job_id); });
+        return;
+    }
     // Tinman: a host's status line replaces "Uploading" while the job runs.
     if (evt.tag == PrintHostJobQueue::StatusInfoTag) {
         if (const auto start = m_starts.find(evt.job_id); start != m_starts.end())
@@ -1573,6 +1577,39 @@ void PrintHostQueueDialog::on_info(Event& evt)
         wxGetApp().notification_manager()->set_upload_job_notification_comp_on_100(evt.job_id + 1, false);
     }
     */
+}
+
+void PrintHostQueueDialog::ask_stop_print(size_t job_id)
+{
+    if (m_asking_stop || job_id >= upload_names.size() || get_state(job_id) != ST_PROGRESS)
+        return;
+    const auto [host, file] = upload_names[job_id];
+    // An assistant can read the dialog, so a login in the address stays out of it.
+    wxString message = format_wxstr(_L("The printer (%1%) has already been told to print \"%2%\".\n\nStop the print?"),
+                                    host.substr(host.rfind('@') + 1), file);
+    for (size_t i = 0; i < upload_names.size(); ++i)
+        if (upload_names[i].first == host && get_state(i) == ST_NEW) {
+            message += "\n\n" + _L("Another job is waiting for this printer. Tinman sends it as soon as this print has stopped, "
+                                   "so cancel it too if it should not start.");
+            break;
+        }
+    MessageDialog dialog(IsShown() ? static_cast<wxWindow *>(this) : wxGetApp().mainframe, message,
+                         wxString(SLIC3R_APP_NAME) + " - " + _L("Stop print"), wxICON_QUESTION | wxYES_NO | wxNO_DEFAULT);
+    dialog.SetButtonLabel(wxID_YES, _L("Stop print"));
+    dialog.SetButtonLabel(wxID_NO, _L("Keep printing"));
+    // As in the Skip Object window, assistants can't press it.
+    if (wxWindow *stop = dialog.FindWindow(wxID_YES))
+        stop->SetName("user_only");
+    m_asking_stop     = true;
+    const bool agreed = dialog.ShowModal() == wxID_YES;
+    m_asking_stop     = false;
+    if (!agreed)
+        return;
+    if (wxGetApp().printhost_job_queue().stop_print(job_id))
+        m_starts.erase(job_id); // closing Tinman now would lose the stop, so it asks first
+    else if (get_state(job_id) != ST_ERROR && get_state(job_id) != ST_CANCELLED)
+        show_error(nullptr, format_wxstr(_L("\"%1%\" has begun printing, so Tinman no longer follows it and did not stop it. "
+                                            "Stop it at the printer."), file));
 }
 
 bool PrintHostQueueDialog::is_starting(int idx)

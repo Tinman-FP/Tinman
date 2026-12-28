@@ -171,6 +171,8 @@ private:
     JobState get_state(int idx);
     void set_state(int idx, JobState);
     bool is_starting(int idx);
+    // Cancel was pressed on a job whose print start was already sent.
+    void ask_stop_print(size_t job_id);
     void on_list_select();
     void on_progress(Event&);
     void on_error(Event&);
@@ -182,6 +184,7 @@ private:
     std::vector<std::pair<std::string, std::string>> upload_names;
     // Tinman: jobs whose print start was sent, and whether the host has reported on the printer since.
     std::map<size_t, bool> m_starts;
+    bool m_asking_stop = false;
     void save_user_data(int);
     bool load_user_data(int, std::vector<int>&);
 };

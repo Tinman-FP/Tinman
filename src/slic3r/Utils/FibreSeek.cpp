@@ -149,6 +149,85 @@ bool FibreSeek::probe(wxString &msg, const std::function<bool()> &stop) const
 
 bool FibreSeek::test(wxString &msg) const { return probe(msg, nullptr); }
 
+bool FibreSeek::stop_started(const StartedJob &job, wxString &error, const std::function<bool()> &closing) const
+{
+    using Clock = std::chrono::steady_clock;
+    // Klipper can report idle for a moment between two states, so one reply is not enough.
+    constexpr int idle_replies_needed = 3;
+
+    const wxString file        = from_u8(job.remote_name);
+    const auto     not_stopped = [&](const wxString &why) {
+        error = GUI::format_wxstr(_L("Tinman did not stop \"%1%\": %2%\nIf it is printing, stop it at the printer."), file, why);
+        return false;
+    };
+    bool        sent         = false;
+    int         idle_replies = 0;
+    std::string state        = "no state reported";
+    wxString    answer; // what the printer said to the cancel, if it was an error
+    auto        deadline = Clock::now() + std::chrono::milliseconds(1000 * m_timeouts.take_watch);
+    for (; Clock::now() < deadline; std::this_thread::sleep_for(std::chrono::milliseconds(m_timeouts.poll_ms))) {
+        if (closing())
+            return not_stopped(_L("Tinman is closing."));
+        std::string body, reason;
+        unsigned    status = 0;
+        wxString    query_error;
+        if (!get("printer/objects/query?webhooks&print_stats&virtual_sdcard&pause_resume", body, status, query_error, closing)) {
+            idle_replies = 0;
+            state        = query_error.ToUTF8().data();
+            continue;
+        }
+        if (FibreSeekSend::printer_is_idle(body, job.gcode_root, reason)) {
+            // An idle printer gets no cancel: its cancel routine can move the head, and whoever stopped the
+            // job at the printer may have their hands in it. But one that has not shown any sign of the job
+            // may still be about to take the start.
+            state = "idle";
+            if ((sent || job.taken) && ++idle_replies >= idle_replies_needed)
+                return true;
+            continue;
+        }
+        idle_replies = 0;
+        state        = reason;
+        if (sent)
+            continue;
+
+        if (!FibreSeekSend::cancel_reaches_job(body, job.remote_name, reason))
+            return not_stopped(from_u8(reason));
+        if (!get("printer/info", body, status, query_error, closing))
+            return not_stopped(query_error);
+        if (const std::string now = FibreSeekSend::printer_identity(body); now != job.identity)
+            return not_stopped(GUI::format_wxstr(_L("the printer at this address changed from \"%1%\" to \"%2%\"."), from_u8(job.identity),
+                                                 from_u8(now)));
+        sent         = true;
+        bool refused = false;
+        auto http    = Http::post(make_url("printer/print/cancel"));
+        prepare(http, m_timeouts.query);
+        http.header("Content-Type", "application/json")
+            .set_post_body(std::string("{}"))
+            .on_error([&](std::string reply, std::string message, unsigned http_status) {
+                refused = FibreSeekSend::start_refused_before_execution(http_status, reply);
+                answer  = format_error(reply, message, http_status);
+            })
+            .on_progress([&](Http::Progress, bool &cancel) {
+                if (!cancel)
+                    cancel = closing();
+            })
+            .perform_sync();
+        BOOST_LOG_TRIVIAL(info) << get_name() << ": cancel request for " << job.remote_name << " sent"
+                                << (answer.empty() ? "" : refused ? ", refused" : ", no clear answer");
+        // A printer that is heating can hold the request open, so no clear answer is watched like a yes.
+        // After a refusal, only see whether the printer stopped anyway.
+        deadline = Clock::now() + (refused ? std::chrono::milliseconds(2 * idle_replies_needed * m_timeouts.poll_ms) :
+                                             std::chrono::milliseconds(1000 * m_timeouts.stop_watch));
+    }
+    if (!sent)
+        return not_stopped(GUI::format_wxstr(_L("the printer has not reported the job, so there was nothing to stop (last state: %1%). "
+                                                "It may still start."), from_u8(state)));
+    error = GUI::format_wxstr(_L("Tinman asked the printer to stop \"%1%\", but the printer has not confirmed it (last state: %2%). "
+                                 "It may still be heating, moving or printing: check it, and stop it there. Tinman does not ask again.%3%"),
+                              file, from_u8(state), answer.empty() ? wxString() : "\n" + answer);
+    return false;
+}
+
 bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, ErrorFn error_fn, InfoFn info_fn) const
 {
     const char *name = get_name();
@@ -336,6 +415,18 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     // Tell the queue first: from here on no Cancel may replace this job's outcome.
     info_fn(PrintHostJobQueue::DispatchedInfoTag, wxString());
     const auto start_requested = std::chrono::steady_clock::now();
+    StartedJob started{remote_name, identity, gcode_root};
+    // From here on the user can ask to stop the print; cancelled() only means that Tinman is closing.
+    const auto stop_requested = [&] { return upload_data.stop_requested && upload_data.stop_requested(); };
+    const auto stop_print     = [&] {
+        BOOST_LOG_TRIVIAL(info) << name << ": stopping " << remote_name;
+        info_fn(PrintHostJobQueue::StatusInfoTag, _L("Stopping the print"));
+        if (!stop_started(started, error, stop))
+            return fail(error);
+        BOOST_LOG_TRIVIAL(info) << name << ": printer stopped " << remote_name;
+        info_fn(PrintHostJobQueue::StoppedInfoTag, wxString());
+        return false;
+    };
     {
         nlohmann::json request = {{"filename", remote_name}};
         auto           http    = Http::post(make_url("printer/print/start"));
@@ -348,6 +439,11 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
                 // A 5xx or proxy error may come after the printer accepted it.
                 dispatch = FibreSeekSend::start_refused_before_execution(http_status, reply) ? Dispatch::Refused : Dispatch::Unknown;
                 error    = format_error(reply, message, http_status);
+            })
+            .on_progress([&](Http::Progress progress, bool &cancel) {
+                // The Seeker 3 holds this request open: once it is all sent, a stop need not wait for the reply.
+                if (!cancel && progress.ultotal > 0 && progress.ulnow >= progress.ultotal)
+                    cancel = stop_requested();
             })
             .perform_sync();
     }
@@ -369,7 +465,7 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         const int limit = last_state == "preprinting" ? m_timeouts.preprint_watch : m_timeouts.start_watch;
         return std::chrono::steady_clock::now() >= watching + std::chrono::seconds(limit);
     };
-    while (!watch_over()) {
+    while (!stop_requested() && !watch_over()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(m_timeouts.poll_ms));
         if (cancelled(percent))
             return fail(GUI::format_wxstr(_L("Stopped watching \"%1%\". The start was sent, so the printer may be printing it. Check the printer."),
@@ -380,6 +476,8 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         std::string detail;
         switch (FibreSeekSend::start_state(body, remote_name, detail)) {
         case FibreSeekSend::StartState::Started:
+            if (stop_requested())
+                return stop_print();
             BOOST_LOG_TRIVIAL(info) << name << ": printer is printing " << remote_name;
             cancelled(percent); // take up a Cancel that came too late to matter
             info_fn(L"complete", from_u8(detail));
@@ -391,6 +489,7 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
             last_state = detail;
             wxString status = _L("Uploaded; waiting for printer");
             if (last_state == "preprinting") {
+                started.taken = true;
                 // Whole minutes since the start request, so a long preprint shows progress rather than a stall.
                 // The status changes, and so is sent, at most once a minute.
                 const auto minutes = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_requested)
@@ -406,6 +505,8 @@ bool FibreSeek::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
         }
         }
     }
+    if (stop_requested())
+        return stop_print();
     if (last_state == "preprinting")
         return fail(GUI::format_wxstr(_L("The printer is still preparing a job (preprinting) and has not yet reported printing \"%1%\". "
                                          "Check the printer before doing anything: Tinman does not send the start again."),
