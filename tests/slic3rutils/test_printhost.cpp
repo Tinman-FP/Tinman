@@ -882,6 +882,69 @@ TEST_CASE("An upload whose file is gone fails instead of sending an empty file",
     CHECK(std::count(events.begin(), events.end(), "last started") == 1);
 }
 
+namespace {
+
+// Reports its print start as sent, as a host that then watches the printer does, and runs until the gate opens.
+class StartedHost : public TestPrintHost
+{
+public:
+    StartedHost(std::shared_ptr<Gate> before_start, std::shared_ptr<Gate> gate) : m_before_start(std::move(before_start)), m_gate(std::move(gate)) {}
+
+    bool upload(PrintHostUpload, ProgressFn progress_fn, ErrorFn, InfoFn info_fn) const override
+    {
+        const std::string none;
+        m_before_start->wait();
+        info_fn(PrintHostJobQueue::DispatchedInfoTag, {});
+        m_gate->wait();
+        bool cancel = false;
+        progress_fn(Http::Progress(0, 0, 1000, 990, none), cancel);
+        return !cancel;
+    }
+
+private:
+    std::shared_ptr<Gate> m_before_start, m_gate;
+};
+
+} // namespace
+
+TEST_CASE("A cancel asks about the print once its start was sent", "[PrintHost][Queue]")
+{
+    auto log          = std::make_shared<QueueLog>();
+    auto before_start = std::make_shared<Gate>();
+    auto gate         = std::make_shared<Gate>();
+    auto events       = logging_events(log);
+    events.info       = [log](size_t job, wxString tag, wxString) { log->add(tag.ToStdString() + " " + std::to_string(job)); };
+    PrintHostJobQueue queue(std::move(events));
+    queue.enqueue(job_for(std::make_unique<StartedHost>(before_start, gate)));
+    log->wait_for("progress 0 0");
+
+    SECTION("a cancel that crosses with the start is not lost")
+    {
+        CHECK_FALSE(queue.stop_print(0)); // no start was sent yet
+        queue.cancel(0);
+        before_start->open();
+        log->wait_for("ask_stop 0");
+        gate->open();
+        CHECK(log->wait_for("progress 0 100") ==
+              std::vector<std::string>{"progress 0 0", "dispatched 0", "ask_stop 0", "progress 0 99", "progress 0 100"});
+    }
+    SECTION("a stop the host never saw is not taken for one that worked")
+    {
+        before_start->open();
+        log->wait_for("dispatched 0");
+        CHECK(queue.stop_print(0));
+        gate->open();
+        const std::string missed = "error 0 The print had already begun when you asked to stop it, so Tinman did not stop it. Stop it at the printer.";
+        CHECK(log->wait_for(missed) == std::vector<std::string>{"progress 0 0", "dispatched 0", "progress 0 99", missed});
+
+        // The next job on the same line starts clean.
+        queue.enqueue(job_for(std::make_unique<StartedHost>(before_start, gate)));
+        const auto after = log->wait_for("progress 1 100");
+        CHECK(std::count(after.begin(), after.end(), "progress 1 100") == 1);
+        CHECK(std::count(after.begin(), after.end(), "ask_stop 1") == 0);
+    }
+}
+
 TEST_CASE("Canceling an upload leaves the other printers' uploads alone", "[PrintHost][Queue]")
 {
     auto              log = std::make_shared<QueueLog>();

@@ -44,6 +44,11 @@ struct PrintHostUpload
     // Some extended parameters for different upload methods.
     std::map<std::string, std::string> extended_info;
 
+    // Set by the upload queue: whether the user has asked to stop the print, after the host reported its
+    // start as sent (PrintHostJobQueue::DispatchedInfoTag). From then on a cancel from the progress
+    // callback only means that Tinman is closing, which leaves the print alone.
+    std::function<bool()> stop_requested;
+
     // Safe accessor for an extended_info entry; returns `def` when the key is absent.
     std::string extended(const std::string &key, const std::string &def = {}) const
     {
@@ -166,6 +171,12 @@ public:
     // Info tag for a host's own status line on a running job, such as "printer preparing" while
     // it waits for a print to start. The queue and the notification show it until the job ends.
     static constexpr const wchar_t *StatusInfoTag = L"status";
+    // Info tag the queue itself sends when a job is canceled whose print start was already sent.
+    // The job goes on: ask the user whether to stop the print, then call stop_print().
+    static constexpr const wchar_t *AskStopInfoTag = L"ask_stop";
+    // Info tag a host sends once the printer has stopped the print that stop_print() asked for.
+    // The job is then reported as Canceled.
+    static constexpr const wchar_t *StoppedInfoTag = L"stopped";
 
     // Where a queue without a dialog reports the job events (tests).
     struct Events
@@ -189,8 +200,11 @@ public:
 
     void enqueue(PrintHostJob job);
     // A job that is still waiting is dropped at once and reports Canceled: it never starts.
-    // The running job stops at its next progress callback.
+    // The running job stops at its next progress callback, unless its print start was sent: then
+    // nothing is canceled, and AskStopInfoTag is reported.
     void cancel(size_t id);
+    // Has the running job's host stop the print it started. False if no such job is running any more.
+    bool stop_print(size_t id);
     // Drops the waiting jobs, asks the running ones to stop and waits for them, but no longer than `wait` in all.
     // No event is reported from then on, and no job is taken. The destructor calls it too; call it
     // yourself while whatever receives the events still exists.

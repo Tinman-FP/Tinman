@@ -38,14 +38,18 @@ namespace Slic3r {
 //      Seeker 3 holds the request open while it prepares the job), so
 //      print_stats is watched then too; only no confirmation is "outcome
 //      unknown, check the printer". While print_stats reports "preprinting",
-//      the watch runs longer.
+//      the watch runs longer;
+//   8. if the user asks to stop that print while it is watched: one cancel
+//      request (POST /printer/print/cancel, never retried), only to the same
+//      printer and only while it is busy with this job. The print counts as
+//      stopped once the printer reports itself idle by the rules in 3.
 //
 // Every request has a bounded timeout, follows no redirects (an API key or a
 // start must not move to another host) and verifies TLS for https addresses.
 // The upload queue's Cancel is honoured between all phases until the start
-// request is dispatched; after that, Cancel only stops the watching, with a
-// warning that the printer may be printing. Progress stays below 100% until
-// the outcome is known. Only standard Moonraker endpoints are used.
+// request is dispatched; after that, the queue asks the user whether to stop
+// the print (8.). Closing Tinman only stops the watching. Progress stays below
+// 100% until the outcome is known. Only standard Moonraker endpoints are used.
 class FibreSeek : public Moonraker
 {
 public:
@@ -61,6 +65,8 @@ public:
         int  preprint_watch = 30 * 60; // while print_stats is "preprinting": the Seeker 3's takes 10-15 minutes
         int  poll_ms        = 2000;
         int  status_minute  = 60; // seconds per minute of the preparing time the queue shows
+        int  take_watch     = 60; // stopping a print the printer has not shown any sign of yet
+        int  stop_watch     = 3 * 60; // after the cancel request; a cancel while heating took about 20 s
     };
 
     explicit FibreSeek(DynamicPrintConfig *config) : Moonraker(config) {}
@@ -88,6 +94,17 @@ private:
              const std::function<bool()> &stop) const;
     // GET /server/info answers like Moonraker. test() is this without a cancel.
     bool probe(wxString &msg, const std::function<bool()> &stop) const;
+    // A job whose start request was sent.
+    struct StartedJob
+    {
+        std::string remote_name;
+        std::string identity; // the printer's host name
+        std::string gcode_root;
+        bool        taken = false; // the printer has reported preparing it
+    };
+    // Stops the print and waits until the printer is idle. Otherwise false, with the reason in `error`.
+    // closing() is polled to give up.
+    bool stop_started(const StartedJob &job, wxString &error, const std::function<bool()> &closing) const;
 };
 
 } // namespace Slic3r

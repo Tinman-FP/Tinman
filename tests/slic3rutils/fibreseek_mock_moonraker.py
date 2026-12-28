@@ -47,6 +47,10 @@ DEFAULT_STATE = {
     "start_reply_status": None,        # reply status (e.g. 502 from a proxy) after the start was applied
     "state_after_start": "printing",   # print_stats.state once a print is started
     "preprint_seconds": 0,             # first report "preprinting" with no filename for this long, as the Seeker 3 does
+    "take_seconds": 0,                 # stay idle for this long after a start, before preprinting
+    "cancel_status": 200,              # Moonraker refusing POST /printer/print/cancel
+    "cancel_seconds": 0,               # how long a cancel takes to have an effect
+    "cancel_ignored": False,           # answer a cancel without ever stopping
     "corrupt_stored_copy": False,      # serve different bytes than were uploaded
     "start_on_upload": False,          # claim print_started in the upload reply
     "rename_upload": None,             # store the upload under this name and report it
@@ -60,7 +64,8 @@ STATE: dict = {}
 FILES: dict[str, bytes] = {}
 LOG: list[dict] = []
 STARTS: list[str] = []
-PREPRINT: dict = {}  # {"name": file, "until": monotonic time} while a started job is preprinting
+PREPRINT: dict = {}  # {"name": file, "from": monotonic time, "until": monotonic time} until a started job prints
+CANCEL: dict = {}  # {"at": monotonic time} while a cancel has not had its effect
 
 
 def reset() -> None:
@@ -70,6 +75,27 @@ def reset() -> None:
     LOG.clear()
     STARTS.clear()
     PREPRINT.clear()
+    CANCEL.clear()
+
+
+def advance() -> None:
+    """Move a started job on: preprinting, then printing, or stopped by a cancel."""
+    now = time.monotonic()
+    if CANCEL and now >= CANCEL["at"]:
+        CANCEL.clear()
+        if PREPRINT:  # the Seeker 3 goes back to standby, with an older job's name
+            PREPRINT.clear()
+            STATE["print_state"] = "standby"
+            STATE["print_filename"] = "older-job.gcode"
+        elif STATE["print_state"] not in ("standby", "complete", "cancelled"):
+            STATE["print_state"] = "cancelled"
+    if PREPRINT and now >= PREPRINT["until"]:
+        STATE["print_state"] = STATE["state_after_start"]
+        STATE["print_filename"] = PREPRINT["name"]
+        PREPRINT.clear()
+    elif PREPRINT and now >= PREPRINT["from"]:
+        STATE["print_state"] = "preprinting"
+        STATE["print_filename"] = ""
 
 
 def status_objects(query: str) -> dict:
@@ -128,10 +154,7 @@ def error(status: int, message: str):
 
 def route(method: str, path: str, query: str, headers, data: bytes):
     """Apply a request's effect and return (status, json payload, raw bytes)."""
-    if PREPRINT and time.monotonic() >= PREPRINT["until"]:
-        STATE["print_state"] = STATE["state_after_start"]
-        STATE["print_filename"] = PREPRINT["name"]
-        PREPRINT.clear()
+    advance()
     if method == "GET":
         if path == "/server/info":
             return 200, {"result": {"klippy_connected": True, "klippy_state": STATE["klippy_state"]}}, None
@@ -181,14 +204,21 @@ def route(method: str, path: str, query: str, headers, data: bytes):
         if name not in FILES:
             return error(400, f"File {name} does not exist")
         if STATE["preprint_seconds"]:
-            STATE["print_state"] = "preprinting"
-            STATE["print_filename"] = ""
-            PREPRINT.update({"name": name, "until": time.monotonic() + STATE["preprint_seconds"]})
+            taken = time.monotonic() + STATE["take_seconds"]
+            PREPRINT.update({"name": name, "from": taken, "until": taken + STATE["preprint_seconds"]})
+            advance()
         else:
             STATE["print_state"] = STATE["state_after_start"]
             STATE["print_filename"] = name
         if STATE["start_reply_status"]:  # e.g. a proxy timing out after the printer took the start
             return STATE["start_reply_status"], None, b"<html><body>502 Bad Gateway</body></html>"
+        return 200, {"result": "ok"}, None
+    if path == "/printer/print/cancel":
+        if STATE["cancel_status"] != 200:
+            return error(STATE["cancel_status"], "Cancel refused by mock")
+        if not STATE["cancel_ignored"]:
+            CANCEL["at"] = time.monotonic() + STATE["cancel_seconds"]
+            advance()
         return 200, {"result": "ok"}, None
     return error(404, "Not found")
 

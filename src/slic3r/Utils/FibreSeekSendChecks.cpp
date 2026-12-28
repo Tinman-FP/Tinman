@@ -476,4 +476,23 @@ StartState start_state(const std::string &body, const std::string &remote_name, 
     return StartState::Waiting;
 }
 
+bool cancel_reaches_job(const std::string &body, const std::string &remote_name, std::string &reason)
+{
+    json reply;
+    if (!parse(body, reply, reason, "printer state"))
+        return false;
+    const json        &stats    = status_of(reply, "print_stats");
+    const std::string *state    = string_member(stats, "state");
+    const std::string *filename = string_member(stats, "filename");
+    if (!state || !filename) {
+        reason = "The printer did not report what it is printing.";
+        return false;
+    }
+    if ((*state == "printing" || *state == "paused") && *filename != remote_name) {
+        reason = "The printer has another job (\"" + *filename + "\").";
+        return false;
+    }
+    return true;
+}
+
 } // namespace Slic3r::FibreSeekSend

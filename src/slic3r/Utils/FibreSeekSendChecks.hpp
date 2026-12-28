@@ -114,6 +114,11 @@ bool start_refused_before_execution(unsigned http_status, const std::string &bod
 enum class StartState { Started, Waiting, Failed };
 StartState start_state(const std::string &body, const std::string &remote_name, std::string &detail);
 
+// Reply of GET /printer/objects/query?...&print_stats: whether a cancel would stop the job started as
+// remote_name and no other. A printer that is "printing" or "paused" must name that file. In other states
+// the name is an older job's, as while the Seeker 3 is "preprinting", and says nothing.
+bool cancel_reaches_job(const std::string &body, const std::string &remote_name, std::string &reason);
+
 } // namespace Slic3r::FibreSeekSend
 
 #endif
