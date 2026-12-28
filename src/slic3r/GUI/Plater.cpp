@@ -22996,7 +22996,7 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
     if (upload_job.empty())
         return;
 
-    // Tinman: uploads run one at a time, so a second send to a printer waits, unseen, behind the first
+    // Tinman: a printer's uploads run one at a time, so a second send to it waits, unseen, behind the first
     // one and may start a print long after the click. Ask before queueing it.
     if (const std::string host = upload_job.printhost->get_host();
         !host.empty() && p->main_frame->printhost_queue_dlg()->has_active_job(host)) {
@@ -23262,7 +23262,17 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
             return;
         }
 
-        upload_job.upload_data.source_path = p->m_print_job_data._3mf_path;
+        // Tinman: every send of this plate writes _3mf_path, which goes when the project closes or a job that
+        // used it ends. Give this upload a file of its own, outside the project's folder.
+        const fs::path            own_path = fs::temp_directory_path() / fs::unique_path("." SLIC3R_APP_KEY ".upload.%%%%-%%%%-%%%%-%%%%.3mf");
+        boost::system::error_code ec;
+        fs::rename(p->m_print_job_data._3mf_path, own_path, ec);
+        std::string error; // A rename cannot cross to another volume
+        if (ec && copy_file(p->m_print_job_data._3mf_path.string(), own_path.string(), error) != SUCCESS) {
+            show_error(this, _L("Copying of the temporary G-code to the output G-code failed."), false);
+            return;
+        }
+        upload_job.upload_data.source_path = own_path;
     }
 
     p->export_gcode(fs::path(), false, std::move(upload_job));

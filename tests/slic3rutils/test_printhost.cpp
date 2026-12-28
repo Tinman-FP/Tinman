@@ -36,6 +36,7 @@
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
 #include <boost/filesystem/fstream.hpp>
+#include <boost/filesystem/path.hpp>
 #include <boost/log/core.hpp>
 #include <boost/log/sinks/sync_frontend.hpp>
 #include <boost/log/sinks/text_ostream_backend.hpp>
@@ -82,7 +83,9 @@ public:
     bool has_auto_discovery() const override { return false; }
     bool can_test() const override { return false; }
     PrintHostPostUploadActions get_post_upload_actions() const override { return {}; }
-    std::string get_host() const override { return {}; }
+    std::string get_host() const override { return address; }
+
+    std::string address;
 };
 
 class ThrowingPrintHost : public TestPrintHost
@@ -90,6 +93,14 @@ class ThrowingPrintHost : public TestPrintHost
 public:
     bool upload(PrintHostUpload, ProgressFn, ErrorFn, InfoFn) const override { throw std::runtime_error("reply could not be read"); }
 };
+
+// A small file for a job to upload. The queue deletes a job's source when it is done.
+boost::filesystem::path upload_source()
+{
+    const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("tinman-%%%%-%%%%.gcode");
+    boost::filesystem::ofstream(path) << "G28\n";
+    return path;
+}
 
 struct UploadEvents
 {
@@ -100,6 +111,8 @@ struct UploadEvents
 
     explicit UploadEvents(std::unique_ptr<PrintHost> host)
     {
+        const auto       source = upload_source();
+        const ScopeGuard remove_source([&source] { boost::filesystem::remove(source); });
         set_lifecycle_hook_fn([this](LifecycleEvent event, const LifecycleEventContext& ctx) {
             events.push_back(event);
             codes.push_back(ctx.code);
@@ -107,7 +120,7 @@ struct UploadEvents
 
         PrintHostJob job;
         job.printhost               = std::move(host);
-        job.upload_data.source_path = "plate.gcode";
+        job.upload_data.source_path = source;
         try {
             uploaded = PrintHostJobQueue::upload_job(job, [](Http::Progress, bool&) {},
                                                      [this](wxString error) { errors.push_back(error.ToStdString()); },
@@ -171,11 +184,11 @@ struct QueueLog
         changed.wait_for(lock, std::chrono::seconds(10), [this] { return finished; });
         return events;
     }
-    // Waits until `event` has been logged; returns everything logged so far.
-    std::vector<std::string> wait_for(const std::string& event)
+    // Waits until `event` has been logged `times` times; returns everything logged so far.
+    std::vector<std::string> wait_for(const std::string& event, int times = 1)
     {
         std::unique_lock<std::mutex> lock(mutex);
-        changed.wait_for(lock, std::chrono::seconds(10), [&] { return std::find(events.begin(), events.end(), event) != events.end(); });
+        changed.wait_for(lock, std::chrono::seconds(10), [&] { return std::count(events.begin(), events.end(), event) >= times; });
         return events;
     }
     std::vector<std::string> snapshot()
@@ -291,12 +304,12 @@ PrintHostJobQueue::Events logging_events(const std::shared_ptr<QueueLog>& log)
     return events;
 }
 
-// A job whose source does not exist: the queue deletes a job's source when it is done.
-PrintHostJob job_for(std::unique_ptr<PrintHost> host)
+PrintHostJob job_for(std::unique_ptr<TestPrintHost> host, const std::string& address = {})
 {
+    host->address = address;
     PrintHostJob job;
     job.printhost               = std::move(host);
-    job.upload_data.source_path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("tinman-%%%%-%%%%.gcode");
+    job.upload_data.source_path = upload_source();
     return job;
 }
 
@@ -334,9 +347,8 @@ std::vector<std::string> queue_events(bool accept)
     PrintHostJobQueue queue(events);
 
     PrintHostJob job;
-    job.printhost = std::make_unique<LastByteThenReplyHost>(accept, log);
-    // The queue deletes the job's source when it is done, so point it at a file that does not exist.
-    job.upload_data.source_path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("tinman-%%%%-%%%%.gcode");
+    job.printhost               = std::make_unique<LastByteThenReplyHost>(accept, log);
+    job.upload_data.source_path = upload_source();
     queue.enqueue(std::move(job));
     return log->wait_finished();
 }
@@ -823,6 +835,75 @@ TEST_CASE("The running upload stops when it is canceled", "[PrintHost][Queue]")
           std::vector<std::string>{"progress 0 0", "progress 0 0", "uploading", "cancel 0", "progress 1 0", "next started", "progress 1 100"});
 }
 
+// 2026-12-27: a Seeker 3 took 24 minutes to heat and level before it reported printing. A job sent to a
+// second printer meanwhile waited behind it, unseen, and started minutes after the click.
+TEST_CASE("A slow printer holds up only its own uploads", "[PrintHost][Queue][Regression]")
+{
+    auto              log  = std::make_shared<QueueLog>();
+    auto              gate = std::make_shared<Gate>();
+    PrintHostJobQueue queue(logging_events(log));
+
+    queue.enqueue(job_for(std::make_unique<GatedHost>("first", log, gate), "printer-a"));
+    log->wait_for("first started");
+    queue.enqueue(job_for(std::make_unique<GatedHost>("next on a", log), "printer-a"));
+    queue.enqueue(job_for(std::make_unique<GatedHost>("on b", log), "printer-b"));
+
+    // The other printer's job runs at once; this printer's next one still waits its turn.
+    CHECK(log->wait_for("progress 2 100") ==
+          std::vector<std::string>{"progress 0 0", "first started", "progress 2 0", "on b started", "progress 2 100"});
+
+    gate->open();
+    CHECK(log->wait_for("progress 1 100") ==
+          std::vector<std::string>{"progress 0 0", "first started", "progress 2 0", "on b started", "progress 2 100",
+                                   "progress 0 100", "progress 1 0", "next on a started", "progress 1 100"});
+}
+
+// 2026-12-27: closing a project deleted a waiting .gcode.3mf. An empty file went out in its place, and the
+// printer took it.
+TEST_CASE("An upload whose file is gone fails instead of sending an empty file", "[PrintHost][Queue][Regression]")
+{
+    auto              log = std::make_shared<QueueLog>();
+    auto              gate = std::make_shared<Gate>();
+    PrintHostJobQueue queue(logging_events(log));
+
+    queue.enqueue(job_for(std::make_unique<GatedHost>("first", log, gate)));
+    log->wait_for("first started");
+    PrintHostJob waiting = job_for(std::make_unique<GatedHost>("waiting", log));
+    const auto   source  = waiting.upload_data.source_path;
+    queue.enqueue(std::move(waiting));
+    boost::filesystem::remove(source);
+    queue.enqueue(job_for(std::make_unique<GatedHost>("last", log)));
+    gate->open();
+
+    const auto events = log->wait_for("progress 2 100");
+    CHECK(std::count(events.begin(), events.end(), "waiting started") == 0);
+    CHECK(std::count(events.begin(), events.end(),
+                     "error 1 The file to upload is missing, so nothing was sent. Slice the plate and send it again.") == 1);
+    CHECK(std::count(events.begin(), events.end(), "last started") == 1);
+}
+
+TEST_CASE("Canceling an upload leaves the other printers' uploads alone", "[PrintHost][Queue]")
+{
+    auto              log = std::make_shared<QueueLog>();
+    PrintHostJobQueue queue(logging_events(log));
+
+    queue.enqueue(job_for(std::make_unique<ProgressUntilCanceledHost>(log), "printer-a"));
+    queue.enqueue(job_for(std::make_unique<ProgressUntilCanceledHost>(log), "printer-b"));
+    queue.enqueue(job_for(std::make_unique<GatedHost>("next on b", log), "printer-b"));
+    log->wait_for("uploading", 2);
+    queue.cancel(1);
+
+    const auto events = log->wait_for("progress 2 100");
+    CHECK(std::count(events.begin(), events.end(), "cancel 1") == 1);
+    CHECK(std::count(events.begin(), events.end(), "next on b started") == 1);
+    CHECK(std::count(events.begin(), events.end(), "cancel 0") == 0);
+
+    queue.cancel(0);
+    const auto after = log->wait_for("cancel 0");
+    CHECK(std::count(after.begin(), after.end(), "cancel 0") == 1);
+    queue.cancel(99); // no such job
+}
+
 // CI, 2026-12-22: the queue let its thread go, and a test program that had passed crashed as it exited.
 TEST_CASE("Closing the upload queue waits for the running upload to stop", "[PrintHost][Queue][Regression]")
 {
@@ -836,6 +917,41 @@ TEST_CASE("Closing the upload queue waits for the running upload to stop", "[Pri
     // The upload has ended, the waiting job never started, and neither was reported.
     CHECK(log->snapshot() == std::vector<std::string>{"progress 0 0", "progress 0 0", "uploading", "stopped"});
     // The queue's thread, which held the log, is gone too.
+    CHECK(log.use_count() == 1);
+}
+
+TEST_CASE("Closing the upload queue waits for every printer's upload", "[PrintHost][Queue]")
+{
+    auto log = std::make_shared<QueueLog>();
+    {
+        PrintHostJobQueue queue(logging_events(log));
+        queue.enqueue(job_for(std::make_unique<SlowToStopHost>(log), "printer-a"));
+        queue.enqueue(job_for(std::make_unique<SlowToStopHost>(log), "printer-b"));
+        log->wait_for("uploading", 2);
+    }
+    const auto events = log->snapshot();
+    CHECK(std::count(events.begin(), events.end(), "stopped") == 2);
+    CHECK(log.use_count() == 1);
+}
+
+// Each stuck printer must not add a wait of its own.
+TEST_CASE("Stuck uploads to several printers share one wait when the queue closes", "[PrintHost][Queue]")
+{
+    const int count = 10;
+    auto      log   = std::make_shared<QueueLog>();
+    auto      gate  = std::make_shared<Gate>();
+    {
+        PrintHostJobQueue queue(logging_events(log));
+        for (int i = 0; i < count; ++i)
+            queue.enqueue(job_for(std::make_unique<GatedHost>("stuck", log, gate), "printer-" + std::to_string(i)));
+        log->wait_for("stuck started", count);
+        const auto begin = std::chrono::steady_clock::now();
+        queue.stop(std::chrono::seconds(1));
+        CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(5));
+    }
+    gate->open();
+    for (int i = 0; i < 1000 && log.use_count() > 1; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(log.use_count() == 1);
 }
 

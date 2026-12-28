@@ -153,6 +153,8 @@ struct PrintHostJob
 
 namespace GUI { class PrintHostQueueDialog; }
 
+// Uploads to one printer run one at a time, in order; uploads to different printers (by
+// PrintHost::get_host()) run side by side.
 class PrintHostJobQueue
 {
 public:
@@ -189,7 +191,7 @@ public:
     // A job that is still waiting is dropped at once and reports Canceled: it never starts.
     // The running job stops at its next progress callback.
     void cancel(size_t id);
-    // Drops the waiting jobs, asks the running one to stop and waits for it, but no longer than `wait`.
+    // Drops the waiting jobs, asks the running ones to stop and waits for them, but no longer than `wait` in all.
     // No event is reported from then on, and no job is taken. The destructor calls it too; call it
     // yourself while whatever receives the events still exists.
     void stop(std::chrono::milliseconds wait = std::chrono::seconds(5));
