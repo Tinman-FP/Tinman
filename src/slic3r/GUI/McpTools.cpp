@@ -1040,17 +1040,31 @@ McpToolOutcome calibrate(const json& args)
     };
     const std::string test = args.value("test", "");
     Plater&           p    = plater();
+    const int         slot = args.contains("slot") ? filament_slot(args) : 0;
+    if (slot > static_cast<int>(bundle().num_physical_filaments()))
+        throw McpError("Filament slot " + std::to_string(slot) + " is a mix of other filaments; test one of those instead.");
     if (auto it = speed_dial.find(test); it != speed_dial.end()) {
+        // These tests change the filament open for editing and print with its slot, so the slot asked for is opened first.
+        if (slot > 0)
+            edit_filament_slot(slot);
         // The Calibration menu's path; the test's dialog comes back to the assistant.
         const AppActionRunResult run = NativeCommands::run(it->second);
         if (run.level == AppActionRunResult::Level::Error || run.level == AppActionRunResult::Level::Busy)
             throw McpError(into_u8(run.message));
     } else if (auto guide_test = guide.find(test); guide_test != guide.end()) {
-        p.add_tuning_guide_test(guide_test->second.first, _L(guide_test->second.second));
+        p.add_tuning_guide_test(guide_test->second.first, _L(guide_test->second.second), std::max(slot, 1));
     } else {
         throw McpError("Unknown test \"" + test + "\".");
     }
-    return {json{{"test", test}, {"project", into_u8(p.get_project_name())}, {"objects", p.model().objects.size()}}};
+    json result = {{"test", test}, {"project", into_u8(p.get_project_name())}, {"objects", p.model().objects.size()}};
+    if (!p.model().objects.empty()) {
+        const auto& config = p.model().objects.front()->config;
+        const int   used   = config.has("extruder") ? std::max(config.opt_int("extruder"), 1) : 1;
+        result["slot"]     = used;
+        if (used <= static_cast<int>(bundle().filament_presets.size()))
+            result["filament"] = bundle().filament_presets[used - 1];
+    }
+    return {result};
 }
 
 McpToolOutcome list_commands(const json&)
