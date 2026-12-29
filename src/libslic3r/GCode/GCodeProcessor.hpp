@@ -1420,6 +1420,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         CpColor m_cp_color;
         int  m_orcaslicer_codex_continuous_fiber_filament_id {-1};
         FibreseekToolFilaments m_fibreseek_tool_filaments; // see set_fibreseek_tool_filaments()
+        bool m_fibreseek_klipper{ false };                 // see use_fibreseek_timing()
         bool m_orcaslicer_codex_processing_fiber_move {false};
         bool m_orcaslicer_codex_inside_fiber_route {false};
         bool m_orcaslicer_codex_fiber_tail_after_cut {false};
@@ -1698,6 +1699,11 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
 
         // Advanced settings
         void process_M205(const GCodeReader::GCodeLine& line);
+
+        // Tinman: a FibreSeek Seeker 3 runs Klipper, though its profiles write Marlin's G-code. These time its
+        // moves as Klipper plans them; the G-code stays as it is.
+        void use_fibreseek_timing(const ConfigBase& config);
+        void set_fibreseek_corner_velocity();
 
         // Klipper SET_VELOCITY_LIMIT
         void process_SET_VELOCITY_LIMIT(const GCodeReader::GCodeLine& line);
