@@ -190,6 +190,7 @@
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/RoundCompensation.hpp"
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -19013,21 +19014,26 @@ bool Plater::calib_layer_height_comparison(float quality)
     return true;
 }
 
-bool Plater::calib_hole_size()
+bool Plater::calib_round_size(RoundShape shape)
 {
+    const bool holes = shape == RoundShape::Hole;
     if (edited_printer_has_belt()) {
-        MessageDialog(this, _L("The hole size test is not enabled yet on belt printers."), _L("Adaptive hole compensation"), wxICON_WARNING | wxOK).ShowModal();
+        MessageDialog(this, _L("The hole and boss size tests are not enabled yet on belt printers."), holes ? _L("Adaptive hole compensation") : _L("Adaptive boss compensation"),
+                      wxICON_WARNING | wxOK).ShowModal();
         return false;
     }
-    if (new_calibration_project(_L("Hole Size Test")) == wxID_CANCEL)
+    if (new_calibration_project(holes ? _L("Hole Size Test") : _L("Boss Size Test")) == wxID_CANCEL)
         return false;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
-    if (!add_model(false, Slic3r::resources_dir() + "/calib/hole_size/hole_plate.stl"))
+    if (!add_model(false, Slic3r::resources_dir() + (holes ? "/calib/hole_size/hole_plate.stl" : "/calib/boss_size/boss_plate.stl")))
         return false;
 
     // The rest prints as the process says, since that is what the corrections are for. A brim must stay out of the holes.
     ModelObject* object = model().objects[0];
-    object->config.set_key_value("adaptive_hole_compensation", new ConfigOptionBool(true));
+    object->config.set_key_value(holes ? "adaptive_hole_compensation" : "adaptive_boss_compensation", new ConfigOptionBool(true));
+    if (!holes)
+        // The seam stands out by about 0.1 mm. At the back, a reading from left to right is clear of it.
+        object->config.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
     set_calibration_brim(object->config, btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config);
     // The process's own brim may also go inside, where it would close the holes on the first layer.
     object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));

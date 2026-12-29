@@ -1,5 +1,5 @@
-#ifndef slic3r_HoleSizeDlg_hpp_
-#define slic3r_HoleSizeDlg_hpp_
+#ifndef slic3r_RoundSizeDlg_hpp_
+#define slic3r_RoundSizeDlg_hpp_
 
 #include <string>
 
@@ -8,19 +8,20 @@
 
 #include "CalibStepsDlg.hpp"
 #include "Widgets/Button.hpp"
-#include "libslic3r/HoleSizeTest.hpp"
+#include "libslic3r/RoundCompensation.hpp"
+#include "libslic3r/RoundSizeTest.hpp"
 
 namespace Slic3r { namespace GUI {
 
 class Plater;
 
-// Tinman: the hole size test: print a plate of holes, enter what they measure, save the corrections to the filament, and
-// print it again to check them.
-class HoleSizeDlg : public CalibStepsDlg
+// Tinman: the hole and boss size tests: print a plate of holes or bosses, enter what they measure, save the corrections to the
+// filament, and print it again to check them.
+class RoundSizeDlg : public CalibStepsDlg
 {
 public:
-    HoleSizeDlg(wxWindow* parent, Plater* plater);
-    ~HoleSizeDlg() override;
+    RoundSizeDlg(wxWindow* parent, Plater* plater, RoundShape shape);
+    ~RoundSizeDlg() override;
 
 private:
     void show_review();
@@ -28,7 +29,7 @@ private:
     void on_save();
 
     std::string   m_key; // the printer and filament of the test
-    HoleSizeTest  m_test;
+    RoundSizeTest m_test;
     bool          m_printed{false};
     wxStaticText* m_review{nullptr};
     wxStaticText* m_present{nullptr};

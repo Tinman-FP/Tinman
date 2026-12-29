@@ -75,8 +75,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/CrealityDiscoveryDialog.hpp
     GUI/CalibStepsDlg.cpp
     GUI/CalibStepsDlg.hpp
-    GUI/HoleSizeDlg.cpp
-    GUI/HoleSizeDlg.hpp
+    GUI/RoundSizeDlg.cpp
+    GUI/RoundSizeDlg.hpp
     GUI/calib_dlg.cpp
     GUI/calib_dlg.hpp
     GUI/Calibration.cpp

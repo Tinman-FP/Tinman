@@ -1498,8 +1498,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent,             support_ironing_flow))
     ((ConfigOptionFloat,               support_ironing_spacing))
     ((ConfigOptionFloat,               xy_hole_compensation))
-    // Tinman: size round holes by the filament's hole corrections
+    // Tinman: size round holes and bosses by the filament's corrections
     ((ConfigOptionBool,                adaptive_hole_compensation))
+    ((ConfigOptionBool,                adaptive_boss_compensation))
     ((ConfigOptionFloat,               xy_contour_compensation))
     ((ConfigOptionBool,                flush_into_objects))
     // BBS
@@ -2535,8 +2536,9 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     // SoftFever
     ((ConfigOptionPercents,            filament_shrink))
     ((ConfigOptionPercents,            filament_shrinkage_compensation_z))
-    // Tinman: a table of hole diameters and their corrections, see HoleCompensation.hpp
+    // Tinman: tables of diameters and their corrections, see RoundCompensation.hpp
     ((ConfigOptionStrings,             filament_hole_corrections))
+    ((ConfigOptionStrings,             filament_boss_corrections))
     ((ConfigOptionBool,                gcode_label_objects))
     ((ConfigOptionBool,                exclude_object))
     ((ConfigOptionFloat,               exclude_object_tolerance))

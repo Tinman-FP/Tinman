@@ -54,7 +54,7 @@
 #include <boost/filesystem/operations.hpp>
 #include "slic3r/GUI/AdaptiveLayerHeightDlg.hpp"
 #include "slic3r/GUI/AdaptivePaDlg.hpp"
-#include "slic3r/GUI/HoleSizeDlg.hpp"
+#include "slic3r/GUI/RoundSizeDlg.hpp"
 #include "slic3r/GUI/calib_dlg.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
 #include "slic3r/GUI/UnsavedChangesDialog.hpp"
@@ -161,6 +161,7 @@
 #include <slic3r/GUI/CreatePresetsDialog.hpp>
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/RoundCompensation.hpp"
 #include "slic3r/GUI/DeviceManager.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
 #include "slic3r/GUI/IdleScheduler.hpp"
@@ -4144,6 +4145,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveHoleCompensation); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
+    // Tinman: Adaptive boss compensation
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Adaptive boss compensation"), _L("Measure round bosses of several sizes, and give the filament a correction for each"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveBossCompensation); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
     // Flow rate (Wizard Dialog)
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Flow ratio"), _L("Flow Rate Calibration"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::FlowRatio); }, "", nullptr,
@@ -4264,6 +4270,11 @@ void MainFrame::init_menubar_as_editor()
     // Tinman: Adaptive hole compensation
     append_menu_item(calib_menu, wxID_ANY, _L("Adaptive hole compensation"), _L("Measure round holes of several sizes, and give the filament a correction for each"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveHoleCompensation); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
+    // Tinman: Adaptive boss compensation
+    append_menu_item(calib_menu, wxID_ANY, _L("Adaptive boss compensation"), _L("Measure round bosses of several sizes, and give the filament a correction for each"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveBossCompensation); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
     // Flowrate (with submenu)
@@ -5324,7 +5335,11 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         break;
     }
     case CalibKind::AdaptiveHoleCompensation: {
-        HoleSizeDlg(this, m_plater).ShowModal();
+        RoundSizeDlg(this, m_plater, RoundShape::Hole).ShowModal();
+        break;
+    }
+    case CalibKind::AdaptiveBossCompensation: {
+        RoundSizeDlg(this, m_plater, RoundShape::Boss).ShowModal();
         break;
     }
     case CalibKind::FlowRatio: {

@@ -23,6 +23,7 @@ inline std::string tuning_guide_url(std::string path)
     if (slash != std::string::npos) path.erase(0, slash + 1);
     static const std::map<std::string, std::string> routes = {
         {"", "Home"},
+        {"adaptive_boss_calib", "07-dimensional-accuracy#boss02-adaptive-boss-compensation"},
         {"adaptive_hole_calib", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"adaptive_layer_height_calib", "12-quality-tab#adaptive-layer-height"},
         {"calibration_guide", "Home#start-here"},
@@ -32,6 +33,7 @@ inline std::string tuning_guide_url(std::string path)
         {"import_export", "23-application-and-project-help#import-and-export"},
         {"input_shaping_calib", "19-motion-diagnostics#input-shaping-is-not-an-acceleration-limit"},
         {"material_basic_information", "22-filament-and-printer-settings#filament-identity-and-physical-properties"},
+        {"material_basic_information#boss-corrections", "07-dimensional-accuracy#boss02-adaptive-boss-compensation"},
         {"material_basic_information#hole-corrections", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"material_basic_information#shrinkage-xy", "07-dimensional-accuracy"},
         {"material_basic_information#shrinkage-z", "07-dimensional-accuracy"},
@@ -84,6 +86,7 @@ inline std::string tuning_guide_url(std::string path)
         {"quality_settings_line_width", "12-quality-tab#line-width"},
         {"quality_settings_overhangs", "12-quality-tab#overhangs"},
         {"quality_settings_precision", "12-quality-tab#precision"},
+        {"quality_settings_precision#adaptive-boss-compensation", "07-dimensional-accuracy#boss02-adaptive-boss-compensation"},
         {"quality_settings_precision#adaptive-hole-compensation", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"quality_settings_seam", "12-quality-tab#seam"},
         {"quality_settings_wall_and_surfaces", "12-quality-tab#walls-and-surfaces"},

@@ -17,7 +17,6 @@
 #include "Fibreseek/RoutePlanner.hpp"
 #include "Fibreseek/WriterAdapter.hpp"
 #include "Geometry.hpp"
-#include "HoleCompensation.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
 #include "LocalesUtils.hpp"
@@ -25,6 +24,7 @@
 #include "PerimeterGenerator.hpp"
 #include "PrintBase.hpp"
 #include "PrintConfig.hpp"
+#include "RoundCompensation.hpp"
 #include "SLA/IndexedMesh.hpp"
 #include "Support/SupportMaterial.hpp"
 #include "Support/SupportCommon.hpp"
@@ -1775,6 +1775,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_bottom_z_distance"
             || opt_key == "xy_hole_compensation"
             || opt_key == "adaptive_hole_compensation"
+            || opt_key == "adaptive_boss_compensation"
             || opt_key == "xy_contour_compensation"
             //BBS: [Arthur] the following params affect bottomBridge surface type detection
             || opt_key == "support_type"

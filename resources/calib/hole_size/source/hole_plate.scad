@@ -2,8 +2,8 @@
 // The size of each hole is debossed next to it, and the letter of each row at its left end.
 // Export with OpenSCAD 2021.01: openscad --export-format binstl -o hole_plate.stl hole_plate.scad
 
-diameters = [2, 3, 4, 5, 6, 8, 10, 16]; // hole_test_diameters in src/libslic3r/HoleSizeTest.hpp
-rows      = 2;                          // hole_test_rows
+diameters = [2, 3, 4, 5, 6, 8, 10, 16]; // size_test_diameters(RoundShape::Hole) in src/libslic3r/RoundSizeTest.cpp
+rows      = 2;                          // size_test_rows
 height    = 5;
 wall      = 6;    // between neighbouring holes, so that their walls don't share a line
 letters   = 9;    // left of the first hole
