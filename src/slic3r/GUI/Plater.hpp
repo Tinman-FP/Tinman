@@ -428,8 +428,8 @@ public:
     bool calib_layer_ladder(const LayerHeightLimits& limits);
     // Tinman: one part with the process's layer height and one with adaptive layer height, side by side.
     bool calib_layer_height_comparison(float quality);
-    // Tinman: the hole or the boss plate, with the filament's present corrections.
-    bool calib_round_size(RoundShape shape);
+    // Tinman: the hole plate, the boss plate, or both on one bed, with the filament's present corrections.
+    bool calib_round_size(const std::vector<RoundShape>& shapes);
     // Tinman: adaptive layer height for the selected objects, as the comparison's part A has it.
     bool can_adapt_layer_heights() const;
     void adapt_layer_heights();

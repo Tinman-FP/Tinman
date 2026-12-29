@@ -1,5 +1,6 @@
 #include "RoundSizeTest.hpp"
 
+#include "Point.hpp"
 #include "RoundCompensation.hpp"
 #include "libslic3r.h"
 
@@ -116,6 +117,20 @@ SizeTestReview review_round_size_test(const RoundSizeTest &test)
     if (!review.has_error())
         review.corrections = std::move(corrections);
     return review;
+}
+
+SizePlatesLayout place_size_plates(double brim_width)
+{
+    const Vec2d  hole_plate(117., 50.);
+    const Vec2d  boss_plate(103., 56.);
+    const double depth = hole_plate.y() + std::max(12., brim_width + 1.) + boss_plate.y();
+    return {(hole_plate.y() - depth) / 2., (depth - boss_plate.y()) / 2., {hole_plate.x() + 2. * brim_width, depth + 2. * brim_width}};
+}
+
+bool has_unsaved_corrections(const RoundSizeTest &test, const SizeCorrections &present)
+{
+    const SizeCorrections measured = review_round_size_test(test).corrections;
+    return !measured.empty() && !(measured == present);
 }
 
 } // namespace Slic3r

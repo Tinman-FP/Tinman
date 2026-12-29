@@ -191,6 +191,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/RoundCompensation.hpp"
+#include "libslic3r/RoundSizeTest.hpp"
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -18955,6 +18956,18 @@ static bool layer_height_test_is_possible(Plater* plater)
     return false;
 }
 
+// Moves a calibration's part to its place, whatever place loading gave it.
+static void move_from_bed_center(Plater& plater, int object_idx, const Vec2d& offset)
+{
+    const BoundingBoxf bed    = get_extents(wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionPoints>("printable_area")->values);
+    const Vec3d        origin = plater.get_partplate_list().get_curr_plate()->get_origin();
+    ModelObject*       object = plater.model().objects[object_idx];
+    const Vec3d        center = object->instance_bounding_box(0).center();
+    object->instances.front()->set_offset(object->instances.front()->get_offset() +
+                                          Vec3d(origin.x() + bed.center().x() + offset.x() - center.x(), origin.y() + bed.center().y() + offset.y() - center.y(), 0.));
+    plater.get_partplate_list().notify_instance_update(object_idx, 0);
+}
+
 bool Plater::calib_layer_ladder(const LayerHeightLimits& limits)
 {
     if (!layer_height_test_is_possible(this) || new_calibration_project(_L("Layer Height Ladder")) == wxID_CANCEL)
@@ -18990,9 +19003,7 @@ bool Plater::calib_layer_height_comparison(float quality)
         return false;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
 
-    const BoundingBoxf   bed    = get_extents(wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionPoints>("printable_area")->values);
-    const Vec3d          origin = p->partplate_list.get_curr_plate()->get_origin();
-    ObjectDataViewModel* list   = sidebar().obj_list()->GetModel();
+    ObjectDataViewModel* list = sidebar().obj_list()->GetModel();
     for (const auto& [file, name, y] : {std::tuple{"layer_height_fixed.stl", "F fixed layer height", -19.}, std::tuple{"layer_height_adaptive.stl", "A adaptive layer height", 19.}}) {
         const size_t idx = model().objects.size();
         if (!add_model(false, Slic3r::resources_dir() + "/calib/layer_height/" + file) || model().objects.size() != idx + 1)
@@ -19000,11 +19011,7 @@ bool Plater::calib_layer_height_comparison(float quality)
         ModelObject* object = model().objects[idx];
         object->name        = name;
         list->SetName(from_u8(name), list->GetItemById(int(idx)));
-        // Move the part to its place, whatever place loading gave it.
-        const Vec3d center = object->instance_bounding_box(0).center();
-        object->instances.front()->set_offset(object->instances.front()->get_offset() +
-                                              Vec3d(origin.x() + bed.center().x() - center.x(), origin.y() + bed.center().y() + y - center.y(), 0.));
-        p->partplate_list.notify_instance_update(int(idx), 0);
+        move_from_bed_center(*this, int(idx), {0., y});
     }
     disable_calibration_support(model());
     print_calibration_with_edited_filament(model());
@@ -19014,32 +19021,65 @@ bool Plater::calib_layer_height_comparison(float quality)
     return true;
 }
 
-bool Plater::calib_round_size(RoundShape shape)
+// Whether a rectangle of this size, in mm, fits in the middle of the bed.
+static bool fits_on_bed(const Vec2d& size)
 {
-    const bool holes = shape == RoundShape::Hole;
+    const Pointfs& area   = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionPoints>("printable_area")->values;
+    const Polygon  bed    = Polygon::new_scale(area);
+    const Vec2d    center = get_extents(area).center();
+    for (const Vec2d& corner : {Vec2d(-0.5, -0.5), Vec2d(0.5, -0.5), Vec2d(0.5, 0.5), Vec2d(-0.5, 0.5)})
+        if (!bed.contains(Point::new_scale(Vec2d(center + size.cwiseProduct(corner)))))
+            return false;
+    return true;
+}
+
+bool Plater::calib_round_size(const std::vector<RoundShape>& shapes)
+{
+    const bool both = shapes.size() > 1;
+    const auto show = [this, &shapes](const wxString& text) {
+        MessageDialog(this, text, shapes.front() == RoundShape::Hole ? _L("Adaptive hole compensation") : _L("Adaptive boss compensation"), wxICON_WARNING | wxOK).ShowModal();
+    };
     if (edited_printer_has_belt()) {
-        MessageDialog(this, _L("The hole and boss size tests are not enabled yet on belt printers."), holes ? _L("Adaptive hole compensation") : _L("Adaptive boss compensation"),
-                      wxICON_WARNING | wxOK).ShowModal();
+        show(_L("The hole and boss size tests are not enabled yet on belt printers."));
         return false;
     }
-    if (new_calibration_project(holes ? _L("Hole Size Test") : _L("Boss Size Test")) == wxID_CANCEL)
+    // The process may ask for a wider brim.
+    const auto brim_width = []() { return calibration_brim(btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config).width; };
+    if (both && !fits_on_bed(place_size_plates(brim_width()).size)) {
+        show(_L("The two plates don't fit on this printer's bed together. Print them one at a time."));
+        return false;
+    }
+    if (new_calibration_project(both ? _L("Hole and Boss Size Tests") : shapes.front() == RoundShape::Hole ? _L("Hole Size Test") : _L("Boss Size Test")) == wxID_CANCEL)
         return false;
     wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
-    if (!add_model(false, Slic3r::resources_dir() + (holes ? "/calib/hole_size/hole_plate.stl" : "/calib/boss_size/boss_plate.stl")))
-        return false;
 
-    // The rest prints as the process says, since that is what the corrections are for. A brim must stay out of the holes.
-    ModelObject* object = model().objects[0];
-    object->config.set_key_value(holes ? "adaptive_hole_compensation" : "adaptive_boss_compensation", new ConfigOptionBool(true));
-    if (!holes)
+    // The new project may have dropped unsaved changes of the process.
+    const SizePlatesLayout layout = place_size_plates(brim_width());
+    std::vector<size_t>    added;
+    for (const RoundShape shape : shapes) {
+        const bool   holes = shape == RoundShape::Hole;
+        const size_t idx   = model().objects.size();
+        if (!add_model(false, Slic3r::resources_dir() + (holes ? "/calib/hole_size/hole_plate.stl" : "/calib/boss_size/boss_plate.stl")) || model().objects.size() != idx + 1)
+            return false;
+        added.push_back(idx);
+        if (both)
+            move_from_bed_center(*this, int(idx), {0., holes ? layout.hole_plate_y : layout.boss_plate_y});
+
+        // The rest prints as the process says, since that is what the corrections are for. A brim must stay out of the holes.
+        ModelConfigObject& config = model().objects[idx]->config;
+        config.set_key_value(holes ? "adaptive_hole_compensation" : "adaptive_boss_compensation", new ConfigOptionBool(true));
         // The seam stands out by about 0.1 mm. At the back, a reading from left to right is clear of it.
-        object->config.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
-    set_calibration_brim(object->config, btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config);
-    // The process's own brim may also go inside, where it would close the holes on the first layer.
-    object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+        config.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRear));
+        set_calibration_brim(config, btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config);
+        // The process's own brim may also go inside, where it would close the holes on the first layer.
+        config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    }
+    if (both)
+        // Printed one after the other, the plates would be too close for most print heads.
+        p->partplate_list.get_curr_plate()->set_print_seq(PrintSequence::ByLayer);
     disable_calibration_support(model());
     print_calibration_with_edited_filament(model());
-    changed_objects({0});
+    changed_objects(added);
     return true;
 }
 

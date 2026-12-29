@@ -2,6 +2,7 @@
 #define slic3r_RoundSizeDlg_hpp_
 
 #include <string>
+#include <vector>
 
 #include <wx/stattext.h>
 #include <wx/window.h>
@@ -16,7 +17,7 @@ namespace Slic3r { namespace GUI {
 class Plater;
 
 // Tinman: the hole and boss size tests: print a plate of holes or bosses, enter what they measure, save the corrections to the
-// filament, and print it again to check them.
+// filament, and print it again to check them. Both plates can print together; each keeps its own window.
 class RoundSizeDlg : public CalibStepsDlg
 {
 public:
@@ -25,7 +26,7 @@ public:
 
 private:
     void show_review();
-    void on_print();
+    void on_print(const std::vector<RoundShape>& shapes);
     void on_save();
 
     std::string   m_key; // the printer and filament of the test

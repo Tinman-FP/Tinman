@@ -1,17 +1,21 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -497,6 +501,9 @@ TEST_CASE("Readings of the hole plate become the filament's corrections", "[Roun
     CHECK(review.issues.empty());
     CHECK(size_corrections_to_string(review.corrections) == "3:0.24, 5:0.12, 10:0.08");
     CHECK_THAT(review.largest_error, WithinAbs(0.24, 1e-9));
+    CHECK(has_unsaved_corrections(test, {}));
+    CHECK_FALSE(has_unsaved_corrections(test, review.corrections));
+    CHECK_FALSE(has_unsaved_corrections(RoundSizeTest(RoundShape::Hole), review.corrections));
 
     // The second one prints with them. What is still missing comes on top, or off again.
     RoundSizeTest again(RoundShape::Hole);
@@ -563,4 +570,83 @@ TEST_CASE("Readings of the boss plate become the filament's corrections", "[Roun
     REQUIRE(stored);
     CHECK(stored->shape == RoundShape::Boss);
     CHECK(stored->readings == test.readings);
+}
+
+TEST_CASE("Both plates in one print keep the seams at the back and the brims out of the holes", "[RoundCompensation][Calib]")
+{
+    const double brim = GENERATE(4., 25.);
+    CAPTURE(brim);
+    DynamicPrintConfig config = process({""});
+    config.set_deserialize_strict({
+        { "gcode_flavor",             "klipper" },
+        { "printer_model",            "Generic" },
+        { "printable_area",           "0x0,270x0,270x270,0x270" },
+        { "seam_position",            "back" },
+        { "brim_type",                "outer_only" },
+        { "brim_width",               brim },
+        { "brim_object_gap",          0 },
+        { "enable_arc_fitting",       "0" },
+        { "use_relative_e_distances", "1" },
+    });
+    const SizePlatesLayout layout = place_size_plates(brim);
+    const auto             place  = [](TriangleMesh plate, double y) {
+        const Vec3d center = plate.bounding_box().center();
+        plate.translate(float(135. - center.x()), float(135. + y - center.y()), 0.f);
+        return plate;
+    };
+    const TriangleMesh holes = place(hole_plate(), layout.hole_plate_y), bosses = place(boss_plate(), layout.boss_plate_y);
+    const BoundingBoxf hole_plate_box(to_2d(holes.bounding_box().min), to_2d(holes.bounding_box().max));
+    CHECK_THAT(holes.bounding_box().min.y() - brim, WithinAbs(135. - layout.size.y() / 2., 0.01));
+    CHECK_THAT(bosses.bounding_box().max.y() + brim, WithinAbs(135. + layout.size.y() / 2., 0.01));
+    CHECK_THAT(holes.bounding_box().size().x() + 2. * brim, WithinAbs(layout.size.x(), 0.01));
+
+    Print print;
+    Model model;
+    init_print(std::vector<TriangleMesh>{holes, bosses}, print, model, config, nullptr, false);
+    std::istringstream lines(Test::gcode(print));
+
+    // The outer walls, each with the point it starts at.
+    std::vector<std::vector<Vec2d>> walls;
+    Vec2d  position(0., 0.);
+    bool   outer_wall = false, brim_line = false, extruding = false;
+    size_t brim_lines = 0, brim_in_plate = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind(";TYPE:", 0) == 0) {
+            outer_wall = line == ";TYPE:Outer wall";
+            brim_line  = line == ";TYPE:Brim";
+            extruding  = false;
+        } else if (Vec2d to = position; std::sscanf(line.c_str(), "G1 X%lf Y%lf", &to.x(), &to.y()) == 2) {
+            const bool extrudes = line.find(" E") != std::string::npos && line.find(" E-") == std::string::npos;
+            if (outer_wall && extrudes) {
+                if (!extruding)
+                    walls.push_back({position});
+                walls.back().push_back(to);
+            }
+            if (brim_line && extrudes) {
+                ++brim_lines;
+                brim_in_plate += hole_plate_box.contains(to) ? 1 : 0;
+            }
+            extruding = extrudes;
+            position  = to;
+        }
+    }
+
+    CHECK(brim_lines > 20);
+    CHECK(brim_in_plate == 0);
+
+    size_t round = 0;
+    for (const std::vector<Vec2d> &wall : walls) {
+        const BoundingBoxf box(wall);
+        const double       radius = box.size().x() / 2.;
+        // The holes and bosses, but not the plates and the digits on them.
+        if (wall.size() < 12 || !std::all_of(wall.begin(), wall.end(), [&box, radius](const Vec2d &p) { return std::abs((p - box.center()).norm() - radius) < 0.05; }))
+            continue;
+        ++round;
+        const Vec2d start = wall.front() - box.center();
+        CAPTURE(box.center().x(), box.center().y(), box.size().x(), start.x(), start.y());
+        // Within 30 degrees of the back.
+        CHECK(start.y() > std::abs(start.x()) * std::sqrt(3.));
+    }
+    // 16 holes in 5 mm of layers and 10 bosses in 8 mm.
+    CHECK(round > 16 * 20 + 10 * 30);
 }
