@@ -3,6 +3,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "libslic3r/AppConfig.hpp"
@@ -298,4 +299,54 @@ TEST_CASE("A reopened project's copy takes the material id the project names for
     filaments.load_external_preset("BRIDGE04.3mf", "BRIDGE04.3mf", name, config, {}, PresetCollection::LoadAndSelect::Never,
                                    Semver(2, 5, 0), "CODEXK2PCTG3DFUELR2MVS280");
     CHECK(filaments.find_preset(name, false)->filament_id == "CODEXK2PCTG3DFUELR2MVS280");
+}
+
+TEST_CASE("Slots that shared one edited filament still share it when the project is opened again", "[Preset][ProjectCopy][Regression]")
+{
+    const std::string abs = "CANDIDATE - ABS - r3", petg = "TUNED - PETG - r2";
+    const auto        nozzle_temperatures = [](const PresetBundle &bundle) {
+        return bundle.full_config().option<ConfigOptionInts>("nozzle_temperature")->values;
+    };
+    const auto open_library = [&abs, &petg](PresetBundle &bundle) {
+        library_preset(bundle.filaments, abs);
+        library_preset(bundle.filaments, petg);
+        bundle.filaments.find_preset(abs, false, true)->config.option<ConfigOptionInts>("nozzle_temperature")->values  = {250};
+        bundle.filaments.find_preset(petg, false, true)->config.option<ConfigOptionInts>("nozzle_temperature")->values = {230};
+    };
+
+    // An edit of one filament that four slots use, saved with the project but not to the filament.
+    PresetBundle saved;
+    open_library(saved);
+    REQUIRE(saved.filaments.select_preset_by_name(abs, true));
+    saved.filaments.get_edited_preset().config.option<ConfigOptionInts>("nozzle_temperature")->values = {265};
+    saved.filament_presets = {abs, abs, petg, abs, abs};
+    saved.project_config.option<ConfigOptionStrings>("filament_colour")->values.assign(5, "#112233");
+    REQUIRE(nozzle_temperatures(saved) == std::vector<int>{265, 265, 230, 265, 265});
+    DynamicPrintConfig project = saved.full_config();
+    Preset::normalize(project);
+
+    SECTION("with the same settings in every slot") {
+        PresetBundle opened;
+        open_library(opened);
+        opened.load_config_model("job.3mf", std::move(project));
+
+        CHECK(opened.filament_presets == std::vector<std::string>{abs, abs, petg, abs, abs});
+        CHECK(opened.filaments.find_preset(abs + "(job.3mf)", false) == nullptr);
+        CHECK(opened.filaments.get_edited_preset().name == abs);
+        CHECK(opened.filaments.current_is_dirty());
+        CHECK(nozzle_temperatures(opened) == std::vector<int>{265, 265, 230, 265, 265});
+        // The next edit reaches them all, as it did before the project was saved.
+        opened.filaments.get_edited_preset().config.option<ConfigOptionInts>("nozzle_temperature")->values = {270};
+        CHECK(nozzle_temperatures(opened) == std::vector<int>{270, 270, 230, 270, 270});
+    }
+
+    SECTION("but not a slot with settings of its own") {
+        project.option<ConfigOptionInts>("nozzle_temperature")->values = {265, 265, 230, 255, 265};
+        PresetBundle opened;
+        open_library(opened);
+        opened.load_config_model("job.3mf", std::move(project));
+
+        CHECK(opened.filament_presets == std::vector<std::string>{abs, abs, petg, abs + "(job.3mf)", abs});
+        CHECK(nozzle_temperatures(opened) == std::vector<int>{265, 265, 230, 255, 265});
+    }
 }
