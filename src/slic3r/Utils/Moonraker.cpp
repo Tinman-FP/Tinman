@@ -297,6 +297,21 @@ bool Moonraker::read_printed_objects(ObjectsPrint &print, std::string &error) co
     return get_text(printed_objects_query_path(), body, error) && parse_printed_objects(body, print, error);
 }
 
+bool Moonraker::can_set_slots(wxString &reason) const
+{
+    ObjectsPrint print;
+    std::string  error;
+    if (!read_printed_objects(print, error)) {
+        reason = GUI::format_wxstr(_L("Tinman couldn't read whether the printer is printing: %s."), GUI::from_u8(error));
+        return false;
+    }
+    if (print.running)
+        // TRN %s is the file name of the job the printer is running.
+        reason = GUI::format_wxstr(_L("The printer is still busy with another job (%s), so this job's filament slots can't be set."),
+                                   GUI::from_u8(print.filename));
+    return !print.running;
+}
+
 Moonraker::SkipResult Moonraker::skip_object(
     const ObjectsPrint &seen, const std::string &name, ObjectsPrint &now, SkipObjectCheck &check, std::string &error) const
 {
@@ -384,6 +399,13 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     // Tinman: likewise a Snapmaker U1 job's extruder map (SnapmakerPrintHostSendDialog), which is read back before the
     // print starts.
     const std::string map_script = want_start ? upload_data.extended(SNAPMAKER_EXTRUDER_MAP_KEY) : std::string();
+    const bool        sets_slots = !box_script.empty() || !map_script.empty();
+    // Tinman: they are only sent to a printer that isn't printing. A QIDI saves slots during a print, and the running job's
+    // next filament change would load them; a U1 refuses a new map.
+    if (wxString busy_msg; sets_slots && !can_set_slots(busy_msg)) {
+        error_fn(GUI::format_wxstr(_L("%s Nothing was sent."), busy_msg));
+        return false;
+    }
 
     std::string url = make_url("server/files/upload");
     bool result = true;
@@ -409,7 +431,7 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
     http.form_add("root", root);
     if (!plateindex.empty())
         http.form_add("plateindex", plateindex);
-    http.form_add("print", want_start && box_script.empty() && map_script.empty() ? "true" : "false");
+    http.form_add("print", want_start && !sets_slots ? "true" : "false");
     http.form_add_file("file", upload_data.source_path.string(), upload_filename.string())
         .monitor_upload(name, UploadStallTimeout, UploadReplyTimeout)
         .on_complete([&](std::string body, unsigned status) {
@@ -467,6 +489,12 @@ bool Moonraker::upload(PrintHostUpload upload_data, ProgressFn progress_fn, Erro
 
     if (!result)
         return false;
+
+    // A job can have started during the upload.
+    if (wxString busy_msg; sets_slots && !can_set_slots(busy_msg)) {
+        error_fn(GUI::format_wxstr(_L("%s The file was uploaded, but the print was not started."), busy_msg));
+        return false;
+    }
 
     if (!box_script.empty()) {
         wxString script_msg;

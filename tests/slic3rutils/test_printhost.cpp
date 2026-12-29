@@ -1396,6 +1396,15 @@ struct RecordingMoonraker
             if (request.path == "/server/files/upload")
                 return reply(socket, 201, std::string(R"({"item":{"path":"plate.gcode","root":"gcodes"},"print_started":)") +
                                               (print_started ? "true" : "false") + R"(,"print_queued":false})");
+            if (request.path == "/" + printed_objects_query_path()) {
+                std::lock_guard<std::mutex> lock(mutex);
+                const std::string state = print_states.empty() ? "standby" : print_states.front();
+                if (print_states.size() > 1)
+                    print_states.erase(print_states.begin());
+                if (state.empty())
+                    return reply(socket, 500, "{}");
+                return reply(socket, 200, R"({"result":{"status":{"print_stats":{"state":")" + state + R"(","filename":"other.gcode"}}}})");
+            }
             if (request.path == "/printer/gcode/script")
                 return script_status == 200 ? reply(socket, 200, R"({"result":"ok"})") :
                                               reply(socket, script_status, R"({"error":{"code":400,"message":"Unknown command"}})");
@@ -1427,7 +1436,8 @@ struct RecordingMoonraker
 
     std::mutex                                       mutex;
     std::vector<std::pair<std::string, std::string>> requests;
-    std::string                                      objects_reply; // The answer to /printer/objects/query
+    std::string                                      objects_reply; // The answer to other /printer/objects/query
+    std::vector<std::string>                         print_states;  // print_stats' state in turn, the last one repeating; "" fails
     LocalHost                                        host;
 };
 
@@ -1486,7 +1496,8 @@ TEST_CASE("A QIDI upload saves its Box slots before Moonraker starts the print",
 
     CHECK(upload.ok);
     CHECK(upload.errors.empty());
-    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script", "/printer/print/start"});
+    CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload", "/" + printed_objects_query_path(),
+                                                        "/printer/gcode/script", "/printer/print/start"});
     CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
     CHECK(nlohmann::json::parse(moonraker.body("/printer/gcode/script")).value("script", "") == box_script);
     CHECK(nlohmann::json::parse(moonraker.body("/printer/print/start")).value("filename", "") == "plate.gcode");
@@ -1501,7 +1512,53 @@ TEST_CASE("A QIDI upload whose Box slots can't be saved is not started", "[Print
     REQUIRE(upload.errors.size() == 1);
     CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("QIDI Box slots could not be set"));
     CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("Unknown command"));
-    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script"});
+    CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload", "/" + printed_objects_query_path(),
+                                                        "/printer/gcode/script"});
+}
+
+// The running job's filament changes read the same saved slots and head map.
+TEST_CASE("A busy printer's slots and heads are left alone", "[PrintHost][Upload][QidiBox][Snapmaker]")
+{
+    const bool        qidi = GENERATE(true, false);
+    const std::string box  = qidi ? box_script : std::string();
+    const std::string map  = qidi ? std::string() : map_script;
+    RecordingMoonraker moonraker;
+
+    SECTION("Printing or paused: nothing is sent")
+    {
+        moonraker.print_states = {GENERATE("printing", "paused")};
+        const SentJob upload   = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, box, map);
+        CHECK_FALSE(upload.ok);
+        REQUIRE(upload.errors.size() == 1);
+        CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("other.gcode"));
+        CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("Nothing was sent"));
+        CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path()});
+    }
+    SECTION("A job that starts during the upload")
+    {
+        moonraker.print_states = {"complete", "printing"};
+        const SentJob upload   = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, box, map);
+        CHECK_FALSE(upload.ok);
+        REQUIRE(upload.errors.size() == 1);
+        CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("the print was not started"));
+        CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload",
+                                                            "/" + printed_objects_query_path()});
+    }
+    SECTION("A state that can't be read")
+    {
+        moonraker.print_states = {""};
+        const SentJob upload   = upload_to(moonraker, PrintHostPostUploadAction::StartPrint, box, map);
+        CHECK_FALSE(upload.ok);
+        REQUIRE(upload.errors.size() == 1);
+        CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("couldn't read whether the printer is printing"));
+        CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path()});
+    }
+    SECTION("Upload alone goes to a busy printer")
+    {
+        moonraker.print_states = {"printing"};
+        CHECK(upload_to(moonraker, PrintHostPostUploadAction::None, box, map).ok);
+        CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload"});
+    }
 }
 
 TEST_CASE("Box slots are only saved for a print that starts", "[PrintHost][Upload][QidiBox]")
@@ -1534,8 +1591,8 @@ TEST_CASE("A U1 upload sets its extruder map and reads it back before starting t
 
     CHECK(upload.ok);
     CHECK(upload.errors.empty());
-    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
-                                                        "/" + snapmaker_heads_query_path(), "/printer/print/start"});
+    CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload", "/" + printed_objects_query_path(),
+                                                        "/printer/gcode/script", "/" + snapmaker_heads_query_path(), "/printer/print/start"});
     CHECK_THAT(moonraker.body("/server/files/upload"), Catch::Matchers::ContainsSubstring("name=\"print\"\r\n\r\nfalse"));
     CHECK(nlohmann::json::parse(moonraker.body("/printer/gcode/script")).value("script", "") == map_script);
 }
@@ -1549,8 +1606,8 @@ TEST_CASE("A U1 upload whose extruder map doesn't read back is not started", "[P
     CHECK_FALSE(upload.ok);
     REQUIRE(upload.errors.size() == 1);
     CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("didn't report the extruder map"));
-    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script",
-                                                        "/" + snapmaker_heads_query_path()});
+    CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload", "/" + printed_objects_query_path(),
+                                                        "/printer/gcode/script", "/" + snapmaker_heads_query_path()});
 }
 
 TEST_CASE("A U1 upload whose extruder map is refused is not started", "[PrintHost][Upload][Snapmaker]")
@@ -1561,7 +1618,8 @@ TEST_CASE("A U1 upload whose extruder map is refused is not started", "[PrintHos
     CHECK_FALSE(upload.ok);
     REQUIRE(upload.errors.size() == 1);
     CHECK_THAT(upload.errors.front(), Catch::Matchers::ContainsSubstring("extruder map could not be set"));
-    CHECK(moonraker.paths() == std::vector<std::string>{"/server/files/upload", "/printer/gcode/script"});
+    CHECK(moonraker.paths() == std::vector<std::string>{"/" + printed_objects_query_path(), "/server/files/upload", "/" + printed_objects_query_path(),
+                                                        "/printer/gcode/script"});
 }
 
 TEST_CASE("A U1 extruder map is only set for a print that starts", "[PrintHost][Upload][Snapmaker]")

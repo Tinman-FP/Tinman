@@ -87,6 +87,8 @@ protected:
     bool run_gcode_script(wxString &error_msg, const std::string &script, unsigned *http_status = nullptr) const;
     // GETs `path` into `body`; false with `error` set when the printer doesn't answer 200.
     bool get_text(const std::string &path, std::string &body, std::string &error) const;
+    // Whether no job is printing or paused, so a job's QIDI Box slots or U1 head map can be set; otherwise sets `reason`.
+    bool can_set_slots(wxString &reason) const;
     bool start_print(wxString &error_msg, const std::string &filename, const std::string &plateindex) const;
 };
 
