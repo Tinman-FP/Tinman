@@ -40,10 +40,10 @@ set(lisbslic3r_sources
     AABBTreeLines.hpp
     AdaptiveLayerHeightTest.cpp
     AdaptiveLayerHeightTest.hpp
-    HoleCompensation.cpp
-    HoleCompensation.hpp
-    HoleSizeTest.cpp
-    HoleSizeTest.hpp
+    RoundCompensation.cpp
+    RoundCompensation.hpp
+    RoundSizeTest.cpp
+    RoundSizeTest.hpp
     AdaptivePaTest.cpp
     AdaptivePaTest.hpp
     Algorithm/LineSplit.cpp

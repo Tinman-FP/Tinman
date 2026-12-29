@@ -284,6 +284,8 @@ std::vector<NativeCommand> build_command_catalog()
         [](const std::string&) { return calib_command(CalibKind::AdaptiveLayerHeight); });
     add_with_icon("calib_adaptive_hole_compensation", L("Adaptive Hole Compensation Calibration"), L("Calibration"), "param_precision",
         [](const std::string&) { return calib_command(CalibKind::AdaptiveHoleCompensation); });
+    add_with_icon("calib_adaptive_boss_compensation", L("Adaptive Boss Compensation Calibration"), L("Calibration"), "param_precision",
+        [](const std::string&) { return calib_command(CalibKind::AdaptiveBossCompensation); });
     add_with_icon("calib_flow_ratio", L("Flow Ratio Calibration"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::FlowRatio); });
     add_with_icon("calib_retraction", L("Retraction Calibration"), L("Calibration"), "param_retraction",

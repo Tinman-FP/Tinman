@@ -3,7 +3,7 @@ add_executable(${_TEST_NAME}_tests
 	${_TEST_NAME}_tests.cpp
 	test_helpers.cpp
 	test_helpers.hpp
-	test_adaptive_hole_compensation.cpp
+	test_round_compensation.cpp
 	test_adaptive_layer_height.cpp
 	test_adaptive_pressure_advance.cpp
 	test_calib.cpp

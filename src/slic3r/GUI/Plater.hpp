@@ -61,6 +61,7 @@ class TextInput;
 namespace Slic3r {
 
 struct LayerHeightLimits;
+enum class RoundShape;
 
 struct PlateData;
 typedef std::vector<PlateData*> PlateDataPtrs;
@@ -427,8 +428,8 @@ public:
     bool calib_layer_ladder(const LayerHeightLimits& limits);
     // Tinman: one part with the process's layer height and one with adaptive layer height, side by side.
     bool calib_layer_height_comparison(float quality);
-    // Tinman: the hole plate, with the filament's present hole corrections.
-    bool calib_hole_size();
+    // Tinman: the hole or the boss plate, with the filament's present corrections.
+    bool calib_round_size(RoundShape shape);
     // Tinman: adaptive layer height for the selected objects, as the comparison's part A has it.
     bool can_adapt_layer_heights() const;
     void adapt_layer_heights();

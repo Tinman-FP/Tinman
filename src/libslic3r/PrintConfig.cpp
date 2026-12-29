@@ -3652,6 +3652,18 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionStrings{ "" });
 
+    def = this->add("filament_boss_corrections", coStrings);
+    def->label = L("Boss corrections");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("What to add to the diameter of round upright bosses, pins and posts of several sizes, in mm. For example, 6:0.25, 14:0.18 makes a "
+        "6 mm pin 0.25 mm wider and a 14 mm boss 0.18 mm wider. Sizes in between get a value in between, and sizes beyond the ends that of the "
+        "nearest one. It applies wherever a whole outline is a circle, so also to tubes and round parts. Leave it empty for no correction.\n\n"
+        "Calibration > Adaptive boss compensation prints bosses of five sizes and works these out from what you measure. They hold for the nozzle, "
+        "layer height and wall settings the test was printed with. Set the shrinkage and the hole corrections first: a pin that prints larger "
+        "fits tighter in a hole that still prints small.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionStrings{ "" });
+
     def           = this->add("filament_adhesiveness_category", coInts);
     def->label    = L("Adhesiveness Category");
     def->tooltip  = L("Filament category.");
@@ -10409,6 +10421,17 @@ void PrintConfigDef::init_fff_params()
                      "from the filament's Hole corrections, on top of X-Y hole compensation. Without corrections in the filament it does nothing. "
                      "Calibration > Adaptive hole compensation measures them.\n\n"
                      "Turn it off for a part whose holes are already drawn larger to make up for printing small.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    // Tinman: does nothing until the filament has boss corrections, so it is on.
+    def = this->add("adaptive_boss_compensation", coBool);
+    def->label = L("Adaptive boss compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Round bosses, pins and posts usually print smaller than straight walls, and small ones by the most. This gives each round upright boss "
+                     "the correction for its size from the filament's Boss corrections, on top of X-Y contour compensation. It applies wherever a whole "
+                     "outline is a circle. Without corrections in the filament it does nothing. Calibration > Adaptive boss compensation measures them.\n\n"
+                     "Turn it off for a part whose bosses are already drawn larger to make up for printing small.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
 

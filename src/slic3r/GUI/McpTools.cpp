@@ -1020,6 +1020,7 @@ McpToolOutcome calibrate(const json& args)
         {"adaptive_pressure_advance", "calib_adaptive_pressure_advance"},
         {"adaptive_layer_height", "calib_adaptive_layer_height"},
         {"adaptive_hole_compensation", "calib_adaptive_hole_compensation"},
+        {"adaptive_boss_compensation", "calib_adaptive_boss_compensation"},
         {"flow_ratio", "calib_flow_ratio"},
         {"retraction", "calib_retraction"},
         {"cornering", "calib_cornering"},

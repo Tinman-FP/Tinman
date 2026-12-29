@@ -10,7 +10,7 @@
 #include "MsgDialog.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
-#include "libslic3r/HoleCompensation.hpp"
+#include "libslic3r/RoundCompensation.hpp"
 #include "Plater.hpp"
 
 #include <algorithm>
@@ -197,13 +197,13 @@ void ConfigManipulation::check_adaptive_pressure_advance_model(DynamicPrintConfi
     }
 }
 
-void ConfigManipulation::check_hole_corrections(const DynamicPrintConfig& config)
+void ConfigManipulation::check_size_corrections(const DynamicPrintConfig& config, const std::string& opt_key)
 {
-    const auto* text = config.option<ConfigOptionStrings>("filament_hole_corrections");
+    const auto* text = config.option<ConfigOptionStrings>(opt_key);
     std::string error;
-    if (is_msg_dlg_already_exist || text == nullptr || text->empty() || parse_hole_corrections(text->get_at(0), &error))
+    if (is_msg_dlg_already_exist || text == nullptr || text->empty() || parse_size_corrections(text->get_at(0), &error))
         return;
-    MessageDialog dialog(m_msg_dlg_parent, from_u8(error), _L("Hole corrections"), wxICON_WARNING | wxOK);
+    MessageDialog dialog(m_msg_dlg_parent, from_u8(error), _(config.def()->get(opt_key)->label), wxICON_WARNING | wxOK);
     is_msg_dlg_already_exist = true;
     dialog.ShowModal();
     is_msg_dlg_already_exist = false;

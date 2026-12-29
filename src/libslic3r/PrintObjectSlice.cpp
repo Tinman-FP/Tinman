@@ -22,7 +22,6 @@
 #include "ExPolygon.hpp"
 #include "Exception.hpp"
 #include "Flow.hpp"
-#include "HoleCompensation.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
 #include "Model.hpp"
@@ -37,6 +36,7 @@
 //BBS
 #include "PrintConfig.hpp"
 #include "PrintBase.hpp"
+#include "RoundCompensation.hpp"
 #include "ShortestPath.hpp"
 #include "libslic3r.h"
 #include "TriangleMeshSlicer.hpp"
@@ -1343,22 +1343,22 @@ bool apply_fuzzy_skin_segmentation(PrintObject &print_object, ThrowOnCancel thro
     return any_geometry_moved.load(std::memory_order_relaxed);
 }
 
-// Tinman: the region that prints most of the wall around a hole of the layer's merged slices.
-static const LayerRegion* region_around_hole(const Layer &layer, const Polygon &hole)
+// Tinman: the region that prints most of the wall along an outline of the layer's merged slices.
+static const LayerRegion* region_along(const Layer &layer, const Polygon &outline)
 {
-    const LayerRegion *around  = layer.regions().front();
+    const LayerRegion *along   = layer.regions().front();
     double             longest = 0.;
     for (const LayerRegion *layerm : layer.regions()) {
-        // Layer::merged() grew the slices a little, so the hole lies just off their edge.
+        // Layer::merged() grew the slices a little, so the outline lies just off their edge.
         double length = 0.;
-        for (const Polyline &wall : intersection_pl(Polygons{hole}, offset(layerm->slices.surfaces, float(4 * SCALED_EPSILON))))
+        for (const Polyline &wall : intersection_pl(Polygons{outline}, offset(layerm->slices.surfaces, float(4 * SCALED_EPSILON))))
             length += wall.length();
         if (length > longest) {
             longest = length;
-            around  = layerm;
+            along   = layerm;
         }
     }
-    return around;
+    return along;
 }
 
 // 1) Decides Z positions of the layers,
@@ -1443,21 +1443,25 @@ void PrintObject::slice_volumes()
     // Fuzzy skin painting splits its regions from the uncompensated slices, and a compensation would
     // take the thin painted strips off again, so XY size compensation is dropped where it applies.
     const bool has_xy_compensation    = m_config.xy_hole_compensation.value != 0.f || m_config.xy_contour_compensation.value != 0.f;
-    // Tinman: the hole corrections of each filament. Print::validate() refuses text that is not a table.
-    std::vector<HoleCorrections> hole_corrections;
-    if (m_config.adaptive_hole_compensation)
-        for (const std::string &text : m_print->config().filament_hole_corrections.values)
-            hole_corrections.push_back(parse_hole_corrections(text).value_or(HoleCorrections()));
-    // The table for a region, that of the filament which prints its outer walls.
-    const auto corrections_of = [&hole_corrections](const LayerRegion &layerm) -> const HoleCorrections& {
-        const auto filament = size_t(std::max(0, layerm.region().config().outer_wall_filament_id.value - 1));
-        return hole_corrections[filament < hole_corrections.size() ? filament : 0];
+    // Tinman: the hole and boss corrections of each filament. Print::validate() refuses text that is not a table.
+    const auto read_corrections = [](bool enabled, const ConfigOptionStrings &filaments) {
+        std::vector<SizeCorrections> tables(std::max<size_t>(1, filaments.size()));
+        if (enabled)
+            std::transform(filaments.values.begin(), filaments.values.end(), tables.begin(), [](const std::string &text) { return parse_size_corrections(text).value_or(SizeCorrections()); });
+        return tables;
     };
-    bool has_hole_corrections = false;
-    if (! hole_corrections.empty())
-        for (const Layer *layer : m_layers)
-            for (const LayerRegion *layerm : layer->regions())
-                has_hole_corrections |= ! corrections_of(*layerm).empty();
+    const std::vector<SizeCorrections> hole_corrections = read_corrections(m_config.adaptive_hole_compensation, m_print->config().filament_hole_corrections);
+    const std::vector<SizeCorrections> boss_corrections = read_corrections(m_config.adaptive_boss_compensation, m_print->config().filament_boss_corrections);
+    // The table for a region, that of the filament which prints its outer walls.
+    const auto corrections_of = [&hole_corrections, &boss_corrections](const LayerRegion &layerm, RoundShape shape) -> const SizeCorrections& {
+        const std::vector<SizeCorrections> &tables   = shape == RoundShape::Hole ? hole_corrections : boss_corrections;
+        const auto                          filament = size_t(std::max(0, layerm.region().config().outer_wall_filament_id.value - 1));
+        return tables[filament < tables.size() ? filament : 0];
+    };
+    bool has_size_corrections = false;
+    for (const Layer *layer : m_layers)
+        for (const LayerRegion *layerm : layer->regions())
+            has_size_corrections |= ! corrections_of(*layerm, RoundShape::Hole).empty() || ! corrections_of(*layerm, RoundShape::Boss).empty();
     bool       fuzzy_painting_applies = false;
     if (this->is_fuzzy_skin_painted()) {
         BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - Fuzzy skin segmentation";
@@ -1470,9 +1474,9 @@ void PrintObject::slice_volumes()
                      "compensation cannot be combined with fuzzy skin painting.") +
                     "\n" + (_u8L("Object name")) + ": " + this->model_object()->name);
         }
-        if (fuzzy_painting_applies && has_hole_corrections)
+        if (fuzzy_painting_applies && has_size_corrections)
             this->active_step_add_warning(PrintStateBase::WarningLevel::CRITICAL,
-                _u8L("The filament's hole corrections are not used on an object that is fuzzy skin painted.") +
+                _u8L("The filament's hole and boss corrections are not used on an object that is fuzzy skin painted.") +
                     "\n" + (_u8L("Object name")) + ": " + this->model_object()->name);
     }
 
@@ -1488,14 +1492,14 @@ void PrintObject::slice_volumes()
         	// Only enable Elephant foot compensation if printing directly on the print bed.
             float(scale_(m_config.elefant_foot_compensation.value)) :
         	0.f;
-        const bool correct_holes = has_hole_corrections && ! fuzzy_painting_applies;
+        const bool correct_sizes = has_size_corrections && ! fuzzy_painting_applies;
         // Uncompensated slices for the layers in case the Elephant foot compensation is applied.
         std::vector<ExPolygons> lslices_elfoot_uncompensated;
         lslices_elfoot_uncompensated.resize(elephant_foot_compensation_scaled > 0 ? std::min(m_config.elefant_foot_compensation_layers.value, (int)m_layers.size()) : 0);
         //BBS: this part has been changed a lot to support seperated contour and hole size compensation
 	    tbb::parallel_for(
 	        tbb::blocked_range<size_t>(0, m_layers.size()),
-			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_compensation_scaled, correct_holes, &corrections_of, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
+			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_compensation_scaled, correct_sizes, &corrections_of, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
 	            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
 	                m_print->throw_if_canceled();
 	                Layer *layer = m_layers[layer_id];
@@ -1507,9 +1511,9 @@ void PrintObject::slice_volumes()
 	                    // Optimized version for a single region layer.
 	                    // Single region, growing or shrinking.
 	                    LayerRegion *layerm = layer->m_regions.front();
-                        if (correct_holes) {
+                        if (correct_sizes) {
                             ExPolygons slices = to_expolygons(layerm->slices.surfaces);
-                            if (compensate_round_holes(slices, [&corrections = corrections_of(*layerm)](const Polygon &) -> const HoleCorrections& { return corrections; }) > 0.)
+                            if (compensate_round_outlines(slices, [layerm, &corrections_of](const Polygon &, RoundShape shape) -> const SizeCorrections& { return corrections_of(*layerm, shape); }) > 0.)
                                 layerm->slices.set(std::move(slices), stInternal);
                         }
                         if (elfoot > 0) {
@@ -1556,14 +1560,14 @@ void PrintObject::slice_volumes()
                         //BBS: merge polygons because region can cut "holes".
                         //Then, cut them to give them again later to their region
                         ExPolygons  merged;
-                        if (grows || correct_holes)
+                        if (grows || correct_sizes)
                             merged = union_ex(layer->merged(float(SCALED_EPSILON)));
-                        const float corrected = correct_holes ? float(compensate_round_holes(merged, [layer, &corrections_of](const Polygon &hole) -> const HoleCorrections& {
-                            return corrections_of(*region_around_hole(*layer, hole));
+                        const float corrected = correct_sizes ? float(compensate_round_outlines(merged, [layer, &corrections_of](const Polygon &outline, RoundShape shape) -> const SizeCorrections& {
+                            return corrections_of(*region_along(*layer, outline), shape);
                         })) : 0.f;
                         if (grows || corrected > 0.f) {
                             const Polygons compensated = to_polygons(_shrink_contour_holes(std::max(0.f, xy_contour_scaled), xy_hole_scaled, merged));
-                            const float    reach       = std::max(std::max(0.f, xy_contour_scaled), std::abs(xy_hole_scaled) + corrected);
+                            const float    reach       = std::max(std::max(0.f, xy_contour_scaled), std::abs(xy_hole_scaled)) + corrected;
                             std::vector<ExPolygons> original(layer->regions().size());
                             for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id)
                                 original[region_id] = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
