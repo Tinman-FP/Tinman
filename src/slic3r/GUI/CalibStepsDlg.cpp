@@ -121,6 +121,8 @@ void CalibStepsDlg::add_bottom_row(const std::string& guide_key)
 void CalibStepsDlg::change_text(wxStaticText* label, const wxString& text)
 {
     label->SetLabel(text);
+    // wxStaticText ignores a second Wrap() at the same width, even for a new text.
+    label->Wrap(-1);
     label->Wrap(FromDIP(text_width));
     Layout();
     Fit();

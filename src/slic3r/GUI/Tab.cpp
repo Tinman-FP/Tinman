@@ -3315,6 +3315,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("resolution", "quality_settings_precision#resolution");
         optgroup->append_single_option_line("enable_arc_fitting", "quality_settings_precision#arc-fitting");
         optgroup->append_single_option_line("xy_hole_compensation", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("adaptive_hole_compensation", "quality_settings_precision#adaptive-hole-compensation");
         optgroup->append_single_option_line("xy_contour_compensation", "quality_settings_precision#x-y-compensation");
         optgroup->append_single_option_line("elefant_foot_compensation", "quality_settings_precision#elephant-foot-compensation");
         optgroup->append_single_option_line("elefant_foot_layers_density", "quality_settings_precision#elephant-foot-compensation-density");
@@ -5238,6 +5239,9 @@ void TabFilament::build()
         optgroup->append_single_option_line("filament_density", "material_basic_information#density");
         optgroup->append_single_option_line("filament_shrink", "material_basic_information#shrinkage-xy");
         optgroup->append_single_option_line("filament_shrinkage_compensation_z", "material_basic_information#shrinkage-z");
+        Option hole_corrections = optgroup->get_option("filament_hole_corrections");
+        hole_corrections.opt.width = 35;
+        optgroup->append_single_option_line(hole_corrections, "material_basic_information#hole-corrections");
         optgroup->append_single_option_line("filament_cost", "material_basic_information#price");
         //BBS
         optgroup->append_single_option_line("temperature_vitrification", "material_basic_information#softening-temperature");
@@ -5255,6 +5259,8 @@ void TabFilament::build()
             if (!m_postpone_update_ui && (opt_key_without_idx == "nozzle_temperature_range_low" || opt_key_without_idx == "nozzle_temperature_range_high")) {
                 m_config_manipulation.check_nozzle_recommended_temperature_range(&filament_config, selected_variant_index());
             }
+            if (opt_key_without_idx == "filament_hole_corrections")
+                m_config_manipulation.check_hole_corrections(filament_config);
             on_value_change(opt_key, value);
         };
 

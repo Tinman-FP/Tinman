@@ -189,11 +189,13 @@ json build_definitions()
                          "tests are added to a new project directly. \"adaptive_pressure_advance\" has a button for each of its "
                          "steps: print the test, then open it again to save its readings and to print the check tower. "
                          "\"adaptive_layer_height\" has one for its ladder, its limits and its comparison part; the command "
-                         "obj_adaptive_layer_height gives the selected objects adaptive layer height.",
+                         "obj_adaptive_layer_height gives the selected objects adaptive layer height. \"adaptive_hole_compensation\" prints "
+                         "a plate of holes; open it again to enter their diameters and save the corrections to the filament. Run it "
+                         "after guide_dimensional.",
                          object_schema({{"test",
                                          {{"type", "string"},
                                           {"enum",
-                                           {"temperature", "max_flowrate", "pressure_advance", "adaptive_pressure_advance", "adaptive_layer_height", "flow_ratio", "retraction", "cornering",
+                                           {"temperature", "max_flowrate", "pressure_advance", "adaptive_pressure_advance", "adaptive_layer_height", "adaptive_hole_compensation", "flow_ratio", "retraction", "cornering",
                                             "input_shaping_frequency", "input_shaping_damping", "vfa", "guide_benchy",
                                             "guide_first_layer", "guide_full_bed_first_layer", "guide_bond_check", "guide_cooling",
                                             "guide_cooling_to_65", "guide_dimensional", "guide_seams", "guide_top_surface", "guide_val01"}}}},

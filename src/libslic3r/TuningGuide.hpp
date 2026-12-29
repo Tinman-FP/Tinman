@@ -1,5 +1,5 @@
 // Generated from Tinmans Tuning Guide wiki/routes.json; edit that contract first.
-// Contract SHA-256: 80aa885dc5e3e86514d876859ba45df4edf09c0d6d45b92939af710aa738cb92
+// Contract SHA-256: 9468fa2896f811968b0f36fbadb6fa6d918c2d5d81d26a7168fb2983d6fa13e5
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -23,13 +23,16 @@ inline std::string tuning_guide_url(std::string path)
     if (slash != std::string::npos) path.erase(0, slash + 1);
     static const std::map<std::string, std::string> routes = {
         {"", "Home"},
+        {"adaptive_hole_calib", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"adaptive_layer_height_calib", "12-quality-tab#adaptive-layer-height"},
         {"calibration_guide", "Home#start-here"},
         {"cornering_calib", "19-motion-diagnostics"},
         {"flow_ratio_calib", "05-flow-ratio"},
+        {"foundations_full_bed_first_layer", "01-foundations#full-bed-first-layer-test"},
         {"import_export", "23-application-and-project-help#import-and-export"},
         {"input_shaping_calib", "19-motion-diagnostics#input-shaping-is-not-an-acceleration-limit"},
         {"material_basic_information", "22-filament-and-printer-settings#filament-identity-and-physical-properties"},
+        {"material_basic_information#hole-corrections", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"material_basic_information#shrinkage-xy", "07-dimensional-accuracy"},
         {"material_basic_information#shrinkage-z", "07-dimensional-accuracy"},
         {"material_cooling", "06-cooling-and-retraction"},
@@ -81,6 +84,7 @@ inline std::string tuning_guide_url(std::string path)
         {"quality_settings_line_width", "12-quality-tab#line-width"},
         {"quality_settings_overhangs", "12-quality-tab#overhangs"},
         {"quality_settings_precision", "12-quality-tab#precision"},
+        {"quality_settings_precision#adaptive-hole-compensation", "07-dimensional-accuracy#hole02-adaptive-hole-compensation"},
         {"quality_settings_seam", "12-quality-tab#seam"},
         {"quality_settings_wall_and_surfaces", "12-quality-tab#walls-and-surfaces"},
         {"quality_settings_wall_generator", "12-quality-tab#wall-generator"},
@@ -108,6 +112,7 @@ inline std::string tuning_guide_url(std::string path)
         {"support_settings_tree", "15-support-tab#tree-supports"},
         {"temp_calib", "02-conditioning-and-temperature"},
         {"transfer_discard_changes", "23-application-and-project-help#transferring-or-discarding-changes"},
+        {"validation_val01", "09-validation#val01-functional-bracket-and-fit-coupon"},
         {"vfa_calib", "19-motion-diagnostics#use-a-vfa-sweep-for-speed-dependent-texture"},
         {"volumetric_speed_calib", "03-volumetric-flow"},
     };

@@ -147,6 +147,7 @@ enum class CalibKind : int
     PressureAdvance, 
     AdaptivePressureAdvance,
     AdaptiveLayerHeight,
+    AdaptiveHoleCompensation,
     FlowRatio, 
     Retraction,
     Cornering, 

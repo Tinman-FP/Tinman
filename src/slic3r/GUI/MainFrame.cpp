@@ -54,6 +54,7 @@
 #include <boost/filesystem/operations.hpp>
 #include "slic3r/GUI/AdaptiveLayerHeightDlg.hpp"
 #include "slic3r/GUI/AdaptivePaDlg.hpp"
+#include "slic3r/GUI/HoleSizeDlg.hpp"
 #include "slic3r/GUI/calib_dlg.hpp"
 #include "slic3r/GUI/ParamsPanel.hpp"
 #include "slic3r/GUI/UnsavedChangesDialog.hpp"
@@ -4138,6 +4139,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveLayerHeight); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
+    // Tinman: Adaptive hole compensation
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Adaptive hole compensation"), _L("Measure round holes of several sizes, and give the filament a correction for each"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveHoleCompensation); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
     // Flow rate (Wizard Dialog)
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Flow ratio"), _L("Flow Rate Calibration"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::FlowRatio); }, "", nullptr,
@@ -4253,6 +4259,11 @@ void MainFrame::init_menubar_as_editor()
     // Tinman: Adaptive layer height
     append_menu_item(calib_menu, wxID_ANY, _L("Adaptive layer height"), _L("Find the thinnest and thickest layers that print well, and compare adaptive with fixed layer height"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveLayerHeight); }, "", nullptr,
+        [this]() {return m_plater->is_view3D_shown(); }, this);
+
+    // Tinman: Adaptive hole compensation
+    append_menu_item(calib_menu, wxID_ANY, _L("Adaptive hole compensation"), _L("Measure round holes of several sizes, and give the filament a correction for each"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::AdaptiveHoleCompensation); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown(); }, this);
 
     // Flowrate (with submenu)
@@ -5310,6 +5321,10 @@ void MainFrame::run_calibration(CalibKind calib_kind)
     }
     case CalibKind::AdaptiveLayerHeight: {
         AdaptiveLayerHeightDlg(this, m_plater).ShowModal();
+        break;
+    }
+    case CalibKind::AdaptiveHoleCompensation: {
+        HoleSizeDlg(this, m_plater).ShowModal();
         break;
     }
     case CalibKind::FlowRatio: {
