@@ -1,5 +1,5 @@
 // Generated from Tinmans Tuning Guide wiki/routes.json; edit that contract first.
-// Contract SHA-256: 9468fa2896f811968b0f36fbadb6fa6d918c2d5d81d26a7168fb2983d6fa13e5
+// Contract SHA-256: 7feb15b927256c80ed1fa9833e1511a790b2f1c8505c938428daa3b6231c1c38
 #pragma once
 #include <algorithm>
 #include <cctype>
