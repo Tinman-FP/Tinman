@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include "libslic3r/Model.hpp"
@@ -1039,6 +1040,38 @@ TEST_CASE("Seams placed on the loop do not jump at duplicated points", "[SeamPla
         CHECK((seam - Vec2d(10, 0)).norm() <= 0.11);
         previous = seam;
     }
+}
+
+TEST_CASE("Seams placed next to a vertex do not land on the opposite side of the loop", "[SeamPlacer][Regression]")
+{
+    // The seam string of an upright round post is fitted within a few float steps of the same vertex on every
+    // layer. Rounding must not lose the solution there on both edges at the vertex: the next closest one is
+    // the opposite vertex. Positions and size are chosen so that this happened often.
+    const size_t count = 64;
+    const auto nudged = [](float value, int steps) {
+        for (int i = 0; i < std::abs(steps); ++i)
+            value = std::nextafter(value, steps > 0 ? std::numeric_limits<float>::max() : std::numeric_limits<float>::lowest());
+        return double(value);
+    };
+    for (const double x : {-0.5, 0.5})
+        for (const double y : {-12.5, -7.5, -5.0, 0.0, 2.5, 5.0, 7.5, 12.5}) {
+            std::vector<Vec2d> xy;
+            for (size_t i = 0; i < count; ++i) {
+                const double angle = 2.0 * PI * (double(i) + 0.5) / double(count);
+                xy.emplace_back(unscale(Point::new_scale(x + 9.8 * std::cos(angle), y + 9.8 * std::sin(angle))));
+            }
+            SeamPlacerImpl::Perimeter perimeter;
+            const auto points = loop_candidates(perimeter, xy);
+            double farthest = 0.0;
+            for (size_t i = 0; i < count; ++i)
+                for (int dx = -2; dx <= 2; ++dx)
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const Vec2d target(nudged(points[i].position.x(), dx), nudged(points[i].position.y(), dy));
+                        farthest = std::max(farthest, (placed_xy(points, i, target) - target).norm());
+                    }
+            CAPTURE(x, y);
+            CHECK(farthest < 1e-4);
+        }
 }
 
 TEST_CASE("Corner influence is full near a corner and fades out along the loop", "[SeamPlacer]")

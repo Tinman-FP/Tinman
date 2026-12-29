@@ -1583,8 +1583,12 @@ Vec3f place_on_loop(const std::vector<SeamCandidate> &points, size_t index, cons
       const double c1 = cross(g, m) - cross(d, na);
       const double c2 = -cross(d, m);
       const auto consider = [&](double u) {
-        if (u < 0.0 || u > 1.0)
+        // Both edges at a vertex may miss a solution there by rounding, and the next closest one can be on the
+        // opposite side of the loop. So a solution this close (mm) past an edge end counts as that end.
+        constexpr double end_tolerance = 1e-6;
+        if (u * length < -end_tolerance || (u - 1.0) * length > end_tolerance)
           return;
+        u = std::clamp(u, 0.0, 1.0);
         const double distance = (g - u * d).squaredNorm();
         if (distance < best_distance) {
           best = Vec2d(xy(a) + u * d);
@@ -1603,9 +1607,11 @@ Vec3f place_on_loop(const std::vector<SeamCandidate> &points, size_t index, cons
       } else {
         const double discriminant = c1 * c1 - 4.0 * c2 * c0;
         if (discriminant >= 0.0) {
-          const double root = std::sqrt(discriminant);
-          consider((-c1 - root) / (2.0 * c2));
-          consider((-c1 + root) / (2.0 * c2));
+          // Without subtracting nearly equal numbers, which ruins a root when c2 is tiny, as on a regular polygon.
+          const double q = -0.5 * (c1 + std::copysign(std::sqrt(discriminant), c1));
+          consider(q / c2);
+          if (q != 0.0) // Otherwise both roots are zero.
+            consider(c0 / q);
         }
       }
     }

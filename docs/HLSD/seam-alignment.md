@@ -214,6 +214,9 @@ of its two edges, taken to the nearest points at a different position, so that d
 (shared ends of extrusion paths, a repeated closing point) get one normal. Along an edge the normal
 blends linearly between its vertex normals. A **solution** is a loop point whose normal line passes
 through the target; on each edge this is a quadratic equation in the edge parameter.
+A solution up to 1 nm past the end of an edge counts as that end. Otherwise rounding could lose a
+solution at a vertex on both of its edges, and the seam would go to the next closest solution, which
+on a round post is on its opposite side.
 
 The seam is the solution closest to the target over the whole loop. If it lies outside the allowed
 arc, the seam is the end of that arc closer to the solution, so a solution leaving the arc stays at
@@ -263,6 +266,7 @@ Properties:
 | Range end reach | line width | How far from the loop a contour crossing may lie |
 | Coverage proof depth | 8 bisections per edge | Finite conservative proof for complete paint on a partly painted object |
 | Solver threshold | 1e-12 | Absolute threshold on the equation coefficients that tells degenerate equations apart; not a distance tolerance |
+| Edge end tolerance | 1 nm | How far past an edge end a solution still counts as that end |
 
 ## Constraints
 
