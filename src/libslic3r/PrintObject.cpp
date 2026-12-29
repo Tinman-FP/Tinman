@@ -17,6 +17,7 @@
 #include "Fibreseek/RoutePlanner.hpp"
 #include "Fibreseek/WriterAdapter.hpp"
 #include "Geometry.hpp"
+#include "HoleCompensation.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
 #include "LocalesUtils.hpp"
@@ -368,34 +369,16 @@ void PrintObject::_transform_hole_to_polyholes()
                         for (Polygon& hole : surf.expolygon.holes) {
                             //test if convex (as it's clockwise bc it's a hole, we have to do the opposite)
                             if (hole.convex_points(PI).empty() && hole.points.size() > 8) {
-                                // Computing circle center
-                                Point center = hole.centroid();
-                                double diameter_min = std::numeric_limits<float>::max(), diameter_max = 0;
-                                double diameter_sum = 0;
-                                for (int i = 0; i < hole.points.size(); ++i) {
-                                    double dist = hole.points[i].distance_to(center);
-                                    diameter_min = std::min(diameter_min, dist);
-                                    diameter_max = std::max(diameter_max, dist);
-                                    diameter_sum += dist;
-                                }
-                                //also use center of lines to check it's not a rectangle
-                                double diameter_line_min = std::numeric_limits<float>::max(), diameter_line_max = 0;
-                                Lines hole_lines = hole.lines();
-                                for (Line l : hole_lines) {
-                                    Point midline = (l.a + l.b) / 2;
-                                    double dist = center.distance_to(midline);
-                                    diameter_line_min = std::min(diameter_line_min, dist);
-                                    diameter_line_max = std::max(diameter_line_max, dist);
-                                }
-
+                                // Its edges are also looked at, to check it's not a rectangle
+                                const Roundness roundness = measure_roundness(hole);
 
                                 // SCALED_EPSILON was a bit too harsh. Now using a config, as some may want some harsh setting and some don't.
-                                coord_t max_variation = std::max(SCALED_EPSILON, scale_(this->m_layers[layer_idx]->m_regions[region_idx]->region().config().hole_to_polyhole_threshold.get_abs_value(unscaled(diameter_sum / hole.points.size()))));
+                                coord_t max_variation = std::max(SCALED_EPSILON, scale_(this->m_layers[layer_idx]->m_regions[region_idx]->region().config().hole_to_polyhole_threshold.get_abs_value(unscaled(roundness.mean_radius))));
                                 bool twist = this->m_layers[layer_idx]->m_regions[region_idx]->region().config().hole_to_polyhole_twisted.value;
                                 int max_edges = this->m_layers[layer_idx]->m_regions[region_idx]->region().config().hole_to_polyhole_max_edges.value;
-                                if (diameter_max - diameter_min < max_variation * 2 && diameter_line_max - diameter_line_min < max_variation * 2) {
+                                if (roundness.point_spread < max_variation * 2 && roundness.edge_spread < max_variation * 2) {
                                     layerid2center[layer_idx].emplace_back(
-                                        std::tuple<Point, float, int, coord_t, bool, int>{center, diameter_max, layer->m_regions[region_idx]->region().config().outer_wall_filament_id.value, max_variation, twist, max_edges}, & hole);
+                                        std::tuple<Point, float, int, coord_t, bool, int>{roundness.center, float(roundness.max_radius), layer->m_regions[region_idx]->region().config().outer_wall_filament_id.value, max_variation, twist, max_edges}, & hole);
                                 }
                             }
                         }
@@ -1791,6 +1774,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_top_z_distance"
             || opt_key == "support_bottom_z_distance"
             || opt_key == "xy_hole_compensation"
+            || opt_key == "adaptive_hole_compensation"
             || opt_key == "xy_contour_compensation"
             //BBS: [Arthur] the following params affect bottomBridge surface type detection
             || opt_key == "support_type"

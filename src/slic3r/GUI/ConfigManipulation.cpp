@@ -10,6 +10,7 @@
 #include "MsgDialog.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/GCode/AdaptivePAProcessor.hpp"
+#include "libslic3r/HoleCompensation.hpp"
 #include "Plater.hpp"
 
 #include <algorithm>
@@ -196,6 +197,17 @@ void ConfigManipulation::check_adaptive_pressure_advance_model(DynamicPrintConfi
     }
 }
 
+void ConfigManipulation::check_hole_corrections(const DynamicPrintConfig& config)
+{
+    const auto* text = config.option<ConfigOptionStrings>("filament_hole_corrections");
+    std::string error;
+    if (is_msg_dlg_already_exist || text == nullptr || text->empty() || parse_hole_corrections(text->get_at(0), &error))
+        return;
+    MessageDialog dialog(m_msg_dlg_parent, from_u8(error), _L("Hole corrections"), wxICON_WARNING | wxOK);
+    is_msg_dlg_already_exist = true;
+    dialog.ShowModal();
+    is_msg_dlg_already_exist = false;
+}
 
 void ConfigManipulation::check_filament_max_volumetric_speed(DynamicPrintConfig *config)
 {

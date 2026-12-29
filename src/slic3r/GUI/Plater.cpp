@@ -19013,6 +19013,30 @@ bool Plater::calib_layer_height_comparison(float quality)
     return true;
 }
 
+bool Plater::calib_hole_size()
+{
+    if (edited_printer_has_belt()) {
+        MessageDialog(this, _L("The hole size test is not enabled yet on belt printers."), _L("Adaptive hole compensation"), wxICON_WARNING | wxOK).ShowModal();
+        return false;
+    }
+    if (new_calibration_project(_L("Hole Size Test")) == wxID_CANCEL)
+        return false;
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+    if (!add_model(false, Slic3r::resources_dir() + "/calib/hole_size/hole_plate.stl"))
+        return false;
+
+    // The rest prints as the process says, since that is what the corrections are for. A brim must stay out of the holes.
+    ModelObject* object = model().objects[0];
+    object->config.set_key_value("adaptive_hole_compensation", new ConfigOptionBool(true));
+    set_calibration_brim(object->config, btOuterOnly, 4., wxGetApp().preset_bundle->prints.get_edited_preset().config);
+    // The process's own brim may also go inside, where it would close the holes on the first layer.
+    object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    disable_calibration_support(model());
+    print_calibration_with_edited_filament(model());
+    changed_objects({0});
+    return true;
+}
+
 bool Plater::can_adapt_layer_heights() const
 {
     return !get_selection().is_empty() && !edited_printer_has_belt();

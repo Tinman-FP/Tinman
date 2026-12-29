@@ -69,6 +69,7 @@
 #include "FilamentMixer.hpp"
 #include "Flow.hpp"
 #include "Geometry/ConvexHull.hpp"
+#include "HoleCompensation.hpp"
 #include "I18N.hpp"
 #include "LifecycleEvents.hpp"
 #include "ShortestPath.hpp"
@@ -902,6 +903,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "nozzle_diameter"
             || opt_key == "filament_shrink"
             || opt_key == "filament_shrinkage_compensation_z"
+            || opt_key == "filament_hole_corrections"
             || opt_key == "resolution"
             || opt_key == "precise_z_height"
             // Spiral Vase forces different kind of slicing than the normal model:
@@ -2555,6 +2557,10 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 return {L("Invalid Adaptive Pressure Advance measurements: ") + error, nullptr, "adaptive_pressure_advance_model"};
         }
     }
+    // Tinman: hole corrections that are not a table stop the slice, rather than being left out.
+    for (const unsigned int extruder : extruders)
+        if (std::string error; !parse_hole_corrections(m_config.filament_hole_corrections.get_at(extruder), &error))
+            return {_u8L("Invalid hole corrections: ") + error, nullptr, "filament_hole_corrections"};
     unsigned int nozzles = m_config.nozzle_diameter.size();
 
     if (m_objects.empty())
