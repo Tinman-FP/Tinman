@@ -3375,6 +3375,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
     m_parser.apply_config(config);
 
     m_flavor = config.gcode_flavor;
+    use_fibreseek_timing(config);
     m_printer_model = config.printer_model.value;
 
     m_single_extruder_multi_material = config.single_extruder_multi_material;
@@ -3485,6 +3486,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
             m_time_processor.machine_limits.machine_min_extruding_rate.values.assign(m_time_processor.machine_limits.machine_min_extruding_rate.size(), 0.);
         }
     }
+    set_fibreseek_corner_velocity();
 
     // Filament load / unload times are not specific to a firmware flavor. Let anybody use it if they find it useful.
     // As of now the fields are shown at the UI dialog in the same combo box as the ramming values, so they
@@ -3677,6 +3679,7 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
     const ConfigOptionEnum<GCodeFlavor>* gcode_flavor = config.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
     if (gcode_flavor != nullptr)
         m_flavor = gcode_flavor->value;
+    use_fibreseek_timing(config);
 
     const ConfigOptionPoints* printable_area = config.option<ConfigOptionPoints>("printable_area");
     if (printable_area != nullptr)
@@ -3983,6 +3986,7 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
         if (machine_min_travel_rate != nullptr)
             m_time_processor.machine_limits.machine_min_travel_rate.values = machine_min_travel_rate->values;
     }
+    set_fibreseek_corner_velocity();
 
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
         float max_acceleration = get_option_value(m_time_processor.machine_limits.machine_max_acceleration_extruding, i);
@@ -4040,6 +4044,23 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
     // streaming export uses the PrintConfig overload and hands the live grouping over separately, so
     // it is intentionally not touched here.
     ensure_nozzle_group_result(static_cast<int>(m_result.filaments_count));
+}
+
+void GCodeProcessor::use_fibreseek_timing(const ConfigBase& config)
+{
+    m_fibreseek_klipper = is_fibreseek_printer(config);
+    if (m_fibreseek_klipper)
+        m_flavor = gcfKlipper;
+}
+
+void GCodeProcessor::set_fibreseek_corner_velocity()
+{
+    if (!m_fibreseek_klipper)
+        return;
+    // Klipper's default square corner velocity, which the printer keeps. The profiles' 20 mm/s is a Marlin jerk.
+    constexpr double square_corner_velocity = 5.;
+    for (ConfigOptionFloats* jerk : {&m_time_processor.machine_limits.machine_max_jerk_x, &m_time_processor.machine_limits.machine_max_jerk_y})
+        jerk->values.assign(std::max<size_t>(jerk->values.size(), 1), square_corner_velocity);
 }
 
 void GCodeProcessor::reset()
@@ -4142,6 +4163,7 @@ void GCodeProcessor::reset()
     m_layer_id = 0;
     m_cp_color.reset();
     m_fibreseek_tool_filaments = {};
+    m_fibreseek_klipper = false;
     m_orcaslicer_codex_continuous_fiber_filament_id = -1;
     m_orcaslicer_codex_processing_fiber_move = false;
     m_orcaslicer_codex_inside_fiber_route = false;
@@ -7552,6 +7574,8 @@ void GCodeProcessor::process_M204(const GCodeReader::GCodeLine& line)
 
 void GCodeProcessor::process_M205(const GCodeReader::GCodeLine& line)
 {
+    if (m_fibreseek_klipper)
+        return; // unknown to its firmware, which keeps its own corner velocity
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
         if (static_cast<PrintEstimatedStatistics::ETimeMode>(i) == PrintEstimatedStatistics::ETimeMode::Normal ||
             m_time_processor.machine_envelope_processing_enabled) {
