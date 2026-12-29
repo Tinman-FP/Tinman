@@ -7223,9 +7223,20 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                 // in a case when next added preset take a place of previosly selected preset,
                 // we should add presets from last to first
                 bool any_modified = false;
+                // Tinman: slots with the first slot's filament and settings take its preset once it is loaded. Loaded on
+                // their own they would get a "Name(project.3mf)" copy, and the next edit would no longer reach every slot.
+                std::vector<size_t> like_first_slot;
+                for (size_t i = 1; i < configs.size(); ++i)
+                    if (!old_filament_profile_names->values.front().empty() &&
+                        old_filament_profile_names->values[i] == old_filament_profile_names->values.front() &&
+                        inherits_values[i + 1] == inherits_values[1] && different_values[i + 1] == different_values[1] &&
+                        filament_ids[i] == filament_ids.front() && configs[i].equals(configs.front()))
+                        like_first_slot.emplace_back(i);
                 //BBS: add config related logs
                 BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": load multiple filament preset from filament_settings_id");
                 for (int i = (int)configs.size()-1; i >= 0; i--) {
+                    if (std::find(like_first_slot.begin(), like_first_slot.end(), size_t(i)) != like_first_slot.end())
+                        continue;
                     DynamicPrintConfig &cfg = configs[i];
                     // Split the "compatible_printers_condition" and "inherits" from the cummulative vectors to separate filament presets.
                     cfg.opt_string("compatible_printers_condition", true) = compatible_printers_condition_values[i + 1];
@@ -7257,6 +7268,8 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                     any_modified |= modified;
                     this->filament_presets[i] = loaded->name;
                 }
+                for (size_t i : like_first_slot)
+                    this->filament_presets[i] = this->filament_presets.front();
             }
         } // !is_published
 
