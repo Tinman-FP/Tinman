@@ -34,10 +34,12 @@ SizePlatesLayout place_size_plates(double brim_width);
 
 struct RoundSizeTest
 {
-    explicit RoundSizeTest(RoundShape shape, SizeCorrections printed_with = {});
+    explicit RoundSizeTest(RoundShape shape, SizeCorrections printed_with = {}, std::optional<double> xy_compensation = {});
 
     RoundShape      shape;
     SizeCorrections printed_with; // the filament's corrections when the plate was printed
+    // The process's X-Y hole or contour compensation at that time, in mm per side. Tests that older versions kept have none.
+    std::optional<double> xy_compensation;
     // The measured diameters in mm, of the plate's sizes and of rows A and B.
     std::vector<std::array<std::optional<double>, size_test_rows>> readings;
 };
@@ -64,6 +66,9 @@ struct SizeTestReview
     bool has_error() const;
 };
 SizeTestReview review_round_size_test(const RoundSizeTest &test);
+// How much larger the sizes print since the plate was printed, in mm of diameter, because the process's X-Y compensation changed.
+// The corrections come on top of it, so they are off by as much.
+double         xy_compensation_change(const RoundSizeTest &test, double present);
 // Whether the readings give other corrections than the ones the filament has.
 bool           has_unsaved_corrections(const RoundSizeTest &test, const SizeCorrections &present);
 

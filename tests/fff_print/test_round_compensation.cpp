@@ -572,6 +572,25 @@ TEST_CASE("Readings of the boss plate become the filament's corrections", "[Roun
     CHECK(stored->readings == test.readings);
 }
 
+TEST_CASE("A size test notices that the process's X-Y compensation changed after its print", "[RoundCompensation][Calib]")
+{
+    const RoundSizeTest test(RoundShape::Boss, {}, 0.02);
+    // It acts per side, so a diameter changes by twice as much.
+    CHECK_THAT(xy_compensation_change(test, 0.05), WithinAbs(0.06, 1e-9));
+    CHECK_THAT(xy_compensation_change(test, -0.01), WithinAbs(-0.06, 1e-9));
+    CHECK_THAT(xy_compensation_change(test, 0.02), WithinAbs(0., 1e-9));
+
+    const auto stored = round_size_test_from_json(round_size_test_to_json(test), RoundShape::Boss);
+    REQUIRE(stored);
+    CHECK(stored->xy_compensation == test.xy_compensation);
+
+    // A test that an older version kept does not say, so nothing is known to have changed.
+    const auto old = round_size_test_from_json("{\"printed_with\":\"\",\"readings\":[[3.74,3.73],[null,null],[null,null],[null,null],[19.78,19.78]]}", RoundShape::Boss);
+    REQUIRE(old);
+    CHECK_FALSE(old->xy_compensation);
+    CHECK(xy_compensation_change(*old, 0.05) == 0.);
+}
+
 TEST_CASE("Both plates in one print keep the seams at the back and the brims out of the holes", "[RoundCompensation][Calib]")
 {
     const double brim = GENERATE(4., 25.);
