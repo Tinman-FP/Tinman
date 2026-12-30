@@ -430,6 +430,7 @@ TEST_CASE("Tuning Guide tests load the guide's models onto the bed", "[Calib][Tu
         {TuningGuideTest::Dimensional, 1, {227., 126., 6.}},
         {TuningGuideTest::Seams, 1, {120., 75., 15.}},
         {TuningGuideTest::TopSurface, 2, {145., 25.98, 4.}},
+        {TuningGuideTest::TopSurfaceSpeed, 2, {145., 25.98, 4.}},
         {TuningGuideTest::VAL01, 1, {70., 132., 38.}}, // its pieces spread along Y
     };
     for (const Expected &test : expected) {
@@ -499,6 +500,53 @@ TEST_CASE("Tuning Guide tests set only the object settings each test needs", "[C
     CHECK(top[0].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonicLine);
     CHECK(top[1].settings.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonic);
     CHECK(top[0].center.y() > top[1].center.y()); // A is the back row
+}
+
+TEST_CASE("The top-surface speed test compares the process's speed with half of it", "[Calib][TuningGuide]")
+{
+    const BoundingBoxf bed(Vec2d(0., 0.), Vec2d(300., 300.));
+    const std::vector<TuningGuidePart> pattern = tuning_guide_parts(TuningGuideTest::TopSurface, bed);
+    const auto speed = [](const TuningGuidePart &part) {
+        const auto *option = part.settings.option<ConfigOptionFloatsNullable>("top_surface_speed");
+        REQUIRE(option != nullptr);
+        REQUIRE(option->size() == 1); // one value applies to every nozzle
+        return option->get_at(0);
+    };
+    struct Case { double now; double back; double front; std::string back_name; std::string front_name; };
+    for (const Case &test : {Case{60., 60., 30., "Top A - 60 mm/s", "Top B - 30 mm/s"}, Case{45., 45., 23., "Top A - 45 mm/s", "Top B - 23 mm/s"},
+                             Case{1., 2., 1., "Top A - 2 mm/s", "Top B - 1 mm/s"}}) {
+        CAPTURE(test.now);
+        const std::vector<TuningGuidePart> rows = tuning_guide_parts(TuningGuideTest::TopSurfaceSpeed, bed, {}, test.now);
+        REQUIRE(rows.size() == 2);
+        CHECK(speed(rows[0]) == test.back);
+        CHECK(speed(rows[1]) == test.front);
+        CHECK(rows[0].name == test.back_name);
+        CHECK(rows[1].name == test.front_name);
+        for (size_t row = 0; row < rows.size(); ++row) {
+            // Nothing but the speed is set, so both rows keep the process's pattern. Support stays off as in every test.
+            t_config_option_keys keys = rows[row].settings.keys();
+            std::sort(keys.begin(), keys.end());
+            CHECK(keys == t_config_option_keys{"enable_support", "top_surface_speed"});
+            CHECK_FALSE(rows[row].settings.opt_bool("enable_support"));
+            // The models and places of the pattern test.
+            CHECK(rows[row].file == pattern[row].file);
+            CHECK(rows[row].center == pattern[row].center);
+        }
+    }
+}
+
+TEST_CASE("The top-surface speed test starts from the speed the filament lets the surface print at", "[Calib][TuningGuide]")
+{
+    const double mm3_per_mm = Flow(0.45f, 0.2f, 0.4f).mm3_per_mm();
+    CHECK(printed_top_surface_speed(60., mm3_per_mm, 17.) == 60.);
+    CHECK(printed_top_surface_speed(60., mm3_per_mm, 0.) == 60.); // no limit set
+    // A soft filament: 3 mm3/s holds a 200 mm/s setting to about 37 mm/s, so half of the setting would be no slower.
+    const double held = printed_top_surface_speed(200., mm3_per_mm, 3.);
+    CHECK(held == std::floor(3. / mm3_per_mm));
+    CHECK(held < 100.);
+    // A setting of 0 asks the slicer for the filament's limit.
+    CHECK(printed_top_surface_speed(0., mm3_per_mm, 3.) == held);
+    CHECK(printed_top_surface_speed(0., mm3_per_mm, 0.) == 100.);
 }
 
 TEST_CASE("VAL01's pieces stand far enough apart for a wide brim", "[Calib][TuningGuide][Regression]")

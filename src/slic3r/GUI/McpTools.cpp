@@ -1038,6 +1038,7 @@ McpToolOutcome calibrate(const json& args)
         {"guide_dimensional", {TuningGuideTest::Dimensional, "Dimensional accuracy"}},
         {"guide_seams", {TuningGuideTest::Seams, "Seams"}},
         {"guide_top_surface", {TuningGuideTest::TopSurface, "Top surface A/B"}},
+        {"guide_top_surface_speed", {TuningGuideTest::TopSurfaceSpeed, "Top surface speed"}},
         {"guide_val01", {TuningGuideTest::VAL01, "VAL01 v2"}},
     };
     const std::string test = args.value("test", "");

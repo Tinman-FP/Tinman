@@ -142,7 +142,8 @@ double engrave_flow_coupon_label(ModelObject &coupon, double stroke, double min_
 // calibration object, though, they print without support.
 // FullBedFirstLayer is not in the guide yet: the Snapmaker U1 chat made it to check a new bed (2026-12-01).
 // CoolingTo65 is the cooling test without its 70 degree fin, for stiff filaments whose failed fin the nozzle hits.
-enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, CoolingTo65, Dimensional, Seams, TopSurface, VAL01 };
+// TopSurfaceSpeed is the guide's next step when both rows of TopSurface bead: the same rows, at two speeds.
+enum class TuningGuideTest : int { Benchy, FirstLayer, FullBedFirstLayer, BondCheck, Cooling, CoolingTo65, Dimensional, Seams, TopSurface, TopSurfaceSpeed, VAL01 };
 
 struct TuningGuidePart
 {
@@ -161,9 +162,13 @@ struct FullBedFirstLayerSetup
     std::vector<BoundingBoxf> excluded;                // the bed's excluded areas (bed_exclude_area)
 };
 
-// The parts of a test, placed on a bed whose printable area spans bed (mm).
+// The parts of a test, placed on a bed whose printable area spans bed (mm). top_surface_speed is the speed (mm/s) the
+// process's top surfaces print at now, which the top-surface speed test compares with half of it.
 std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed,
-                                                const FullBedFirstLayerSetup &full_bed = {});
+                                                const FullBedFirstLayerSetup &full_bed = {}, double top_surface_speed = 100.);
+// The speed (mm/s) top surfaces print at with a process's top surface speed, for lines of mm3_per_mm: the setting, or the
+// whole mm/s that keeps the lines within max_volumetric_speed where that is slower. As in the slicer, 0 asks for that limit.
+double printed_top_surface_speed(double setting, double mm3_per_mm, double max_volumetric_speed);
 // Resizes the object loaded from a part's file to the part's size, when it has one.
 void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part);
 
