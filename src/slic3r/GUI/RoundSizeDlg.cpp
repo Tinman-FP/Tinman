@@ -1,6 +1,7 @@
 #include "RoundSizeDlg.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -42,30 +43,33 @@ struct ShapeTexts
     const char* section;     // of the app's settings
     const char* corrections; // the filament's setting
     const char* enabled;     // the process's setting
+    const char* xy;          // the process's setting that the corrections come on top of
     const char* help;
-    wxString    title, intro, print, prepare, measure, none, off;
+    wxString    title, intro, print, prepare, measure, none, off, xy_changed;
 };
 } // namespace
 
 static ShapeTexts shape_texts(RoundShape shape)
 {
     if (shape == RoundShape::Hole)
-        return {"hole_size_test", "filament_hole_corrections", "adaptive_hole_compensation", "adaptive_hole_calib",
+        return {"hole_size_test", "filament_hole_corrections", "adaptive_hole_compensation", "xy_hole_compensation", "adaptive_hole_calib",
                 _L("Adaptive hole compensation"),
                 _L("Round holes usually print too small, and small ones by more than large ones. This test measures by how much and gives the filament a correction for each size."),
                 _L("Print the hole plate"),
                 _L("Do the dimensional accuracy test first and save the filament's shrinkage. Print the plate with the process you use for parts: its walls, layer height, polyholes and X-Y hole compensation all change how large holes print."),
                 _L("Let the plate cool for 30 minutes. Measure sizes up to 6 mm with pin gauges or drill shanks, because caliper jaws read small holes too small. Measure larger ones from left to right: the seam is at the back of each hole, and a reading across it is too small. Leave out what you can't measure: it keeps the correction it has. Row A is the front one."),
                 _L("The filament has no hole corrections yet."),
-                _L("The process has Adaptive hole compensation turned off. The plate prints with it, but your parts don't until you turn it on.")};
-    return {"boss_size_test", "filament_boss_corrections", "adaptive_boss_compensation", "adaptive_boss_calib",
+                _L("The process has Adaptive hole compensation turned off. The plate prints with it, but your parts don't until you turn it on."),
+                _L("The plate printed with an X-Y hole compensation of %1% mm, and the process now has %2% mm. The corrections it gives are off by %3% mm, so print the plate again and measure that one.")};
+    return {"boss_size_test", "filament_boss_corrections", "adaptive_boss_compensation", "xy_contour_compensation", "adaptive_boss_calib",
             _L("Adaptive boss compensation"),
             _L("Round bosses, pins and posts usually print too small, and small ones by the most, while straight walls come out right. This test measures by how much and gives the filament a correction for each size."),
             _L("Print the boss plate"),
             _L("Do the dimensional accuracy test first, and the hole test before this one or together with it. Print the plate with the process you use for parts: its walls, wall order, layer height and X-Y contour compensation all change how large bosses print."),
             _L("Let the plate cool for 30 minutes. Measure each boss from left to right, with the caliper jaws down to its middle. The seam is at the back, and a reading across it is 0.1 to 0.2 mm too large. Leave out what you can't measure: it keeps the correction it has. Row A is the front one."),
             _L("The filament has no boss corrections yet."),
-            _L("The process has Adaptive boss compensation turned off. The plate prints with it, but your parts don't until you turn it on.")};
+            _L("The process has Adaptive boss compensation turned off. The plate prints with it, but your parts don't until you turn it on."),
+            _L("The plate printed with an X-Y contour compensation of %1% mm, and the process now has %2% mm. The corrections it gives are off by %3% mm, so print the plate again and measure that one.")};
 }
 
 static std::string selected_printer_and_filament()
@@ -89,6 +93,20 @@ static std::optional<SizeCorrections> filament_corrections(RoundShape shape, std
 {
     const auto* text = wxGetApp().preset_bundle->filaments.get_edited_preset().config.option<ConfigOptionStrings>(shape_texts(shape).corrections);
     return parse_size_corrections(text == nullptr || text->empty() ? std::string() : text->get_at(0), error);
+}
+
+static double process_xy_compensation(RoundShape shape)
+{
+    return wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_float(shape_texts(shape).xy);
+}
+
+// Empty while the process still has the X-Y compensation that the plate printed with.
+static wxString xy_changed_text(const RoundSizeTest& test)
+{
+    const double present = process_xy_compensation(test.shape);
+    const double change  = std::abs(xy_compensation_change(test, present));
+    return change < 0.005 ? wxString() :
+                            format_wxstr(shape_texts(test.shape).xy_changed, number_text(*test.xy_compensation), number_text(present), number_text(change));
 }
 
 static wxString corrections_text(const SizeCorrections& corrections)
@@ -195,6 +213,8 @@ void RoundSizeDlg::show_review()
     }
     for (const auto& [issue, diameter] : review.issues)
         text += (text.empty() ? "" : "\n") + size_test_issue_text(issue, diameter);
+    if (const wxString changed = xy_changed_text(m_test); !changed.empty())
+        text += (text.empty() ? "" : "\n") + changed;
     change_text(m_review, text);
 }
 
@@ -218,8 +238,8 @@ void RoundSizeDlg::on_print(const std::vector<RoundShape>& shapes)
     if (!m_plater->calib_round_size(shapes))
         return;
     for (const RoundShape shape : shapes) {
-        // The new project may have dropped unsaved changes of the filament.
-        const RoundSizeTest test(shape, filament_corrections(shape).value_or(SizeCorrections()));
+        // The new project may have dropped unsaved changes of the filament and the process.
+        const RoundSizeTest test(shape, filament_corrections(shape).value_or(SizeCorrections()), process_xy_compensation(shape));
         store_test(test, m_key);
         if (shape == m_test.shape)
             m_test = test;
@@ -236,6 +256,8 @@ void RoundSizeDlg::on_save()
         text += size_test_issue_text(issue, diameter) + "\n\n";
     if (review.has_error())
         return warn(text.Trim());
+    if (const wxString changed = xy_changed_text(m_test); !changed.empty())
+        text += changed + "\n\n";
     if (!text.empty() && MessageDialog(this, text + _L("Save these corrections anyway?"), GetTitle(), wxICON_QUESTION | wxYES_NO | wxNO_DEFAULT).ShowModal() != wxID_YES)
         return;
 

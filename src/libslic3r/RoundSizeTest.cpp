@@ -24,8 +24,8 @@ const std::vector<double>& size_test_diameters(RoundShape shape)
     return shape == RoundShape::Hole ? holes : bosses;
 }
 
-RoundSizeTest::RoundSizeTest(RoundShape shape, SizeCorrections printed_with)
-    : shape(shape), printed_with(std::move(printed_with)), readings(size_test_diameters(shape).size())
+RoundSizeTest::RoundSizeTest(RoundShape shape, SizeCorrections printed_with, std::optional<double> xy_compensation)
+    : shape(shape), printed_with(std::move(printed_with)), xy_compensation(xy_compensation), readings(size_test_diameters(shape).size())
 {}
 
 std::string round_size_test_to_json(const RoundSizeTest &test)
@@ -37,7 +37,10 @@ std::string round_size_test_to_json(const RoundSizeTest &test)
             row.push_back(reading ? nlohmann::json(*reading) : nlohmann::json());
         readings.push_back(std::move(row));
     }
-    return nlohmann::json{{"printed_with", size_corrections_to_string(test.printed_with)}, {"readings", std::move(readings)}}.dump();
+    nlohmann::json json{{"printed_with", size_corrections_to_string(test.printed_with)}, {"readings", std::move(readings)}};
+    if (test.xy_compensation)
+        json["xy_compensation"] = *test.xy_compensation;
+    return json.dump();
 }
 
 std::optional<RoundSizeTest> round_size_test_from_json(const std::string &text, RoundShape shape)
@@ -50,6 +53,8 @@ std::optional<RoundSizeTest> round_size_test_from_json(const std::string &text, 
     if (!printed_with || !readings.is_array() || readings.size() != size_test_diameters(shape).size())
         return {};
     RoundSizeTest test(shape, *printed_with);
+    if (const auto xy_compensation = json.find("xy_compensation"); xy_compensation != json.end() && xy_compensation->is_number())
+        test.xy_compensation = xy_compensation->get<double>();
     for (size_t size = 0; size < readings.size(); ++size) {
         if (!readings[size].is_array() || readings[size].size() != size_test_rows)
             return {};
@@ -117,6 +122,11 @@ SizeTestReview review_round_size_test(const RoundSizeTest &test)
     if (!review.has_error())
         review.corrections = std::move(corrections);
     return review;
+}
+
+double xy_compensation_change(const RoundSizeTest &test, double present)
+{
+    return test.xy_compensation ? 2. * (present - *test.xy_compensation) : 0.;
 }
 
 SizePlatesLayout place_size_plates(double brim_width)
