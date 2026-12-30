@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "Point.hpp"
 #include "RoundCompensation.hpp"
 
 namespace Slic3r {
@@ -20,6 +21,16 @@ namespace Slic3r {
 // across the plate shows. They are resources/calib/hole_size/hole_plate.stl and resources/calib/boss_size/boss_plate.stl.
 const std::vector<double>& size_test_diameters(RoundShape shape);
 static constexpr size_t    size_test_rows = 2;
+
+// Both plates on one bed, the hole plate in front: the middle of each from the middle of the bed, and the room they take, in mm.
+// They stand far enough apart that the brim of the boss plate does not reach into the holes.
+struct SizePlatesLayout
+{
+    double hole_plate_y;
+    double boss_plate_y;
+    Vec2d  size;
+};
+SizePlatesLayout place_size_plates(double brim_width);
 
 struct RoundSizeTest
 {
@@ -53,6 +64,8 @@ struct SizeTestReview
     bool has_error() const;
 };
 SizeTestReview review_round_size_test(const RoundSizeTest &test);
+// Whether the readings give other corrections than the ones the filament has.
+bool           has_unsaved_corrections(const RoundSizeTest &test, const SizeCorrections &present);
 
 // Readings of one size further apart than this, or this far off their neighbours, are more than the noise of a print.
 static constexpr double size_test_noise = 0.15;

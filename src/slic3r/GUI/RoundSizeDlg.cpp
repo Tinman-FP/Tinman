@@ -55,14 +55,14 @@ static ShapeTexts shape_texts(RoundShape shape)
                 _L("Round holes usually print too small, and small ones by more than large ones. This test measures by how much and gives the filament a correction for each size."),
                 _L("Print the hole plate"),
                 _L("Do the dimensional accuracy test first and save the filament's shrinkage. Print the plate with the process you use for parts: its walls, layer height, polyholes and X-Y hole compensation all change how large holes print."),
-                _L("Let the plate cool for 30 minutes. Measure sizes up to 6 mm with pin gauges or drill shanks, because caliper jaws read small holes too small. Leave out what you can't measure: it keeps the correction it has. Row A is the front one."),
+                _L("Let the plate cool for 30 minutes. Measure sizes up to 6 mm with pin gauges or drill shanks, because caliper jaws read small holes too small. Measure larger ones from left to right: the seam is at the back of each hole, and a reading across it is too small. Leave out what you can't measure: it keeps the correction it has. Row A is the front one."),
                 _L("The filament has no hole corrections yet."),
                 _L("The process has Adaptive hole compensation turned off. The plate prints with it, but your parts don't until you turn it on.")};
     return {"boss_size_test", "filament_boss_corrections", "adaptive_boss_compensation", "adaptive_boss_calib",
             _L("Adaptive boss compensation"),
             _L("Round bosses, pins and posts usually print too small, and small ones by the most, while straight walls come out right. This test measures by how much and gives the filament a correction for each size."),
             _L("Print the boss plate"),
-            _L("Do the dimensional accuracy test and the hole test first. Print the plate with the process you use for parts: its walls, wall order, layer height and X-Y contour compensation all change how large bosses print."),
+            _L("Do the dimensional accuracy test first, and the hole test before this one or together with it. Print the plate with the process you use for parts: its walls, wall order, layer height and X-Y contour compensation all change how large bosses print."),
             _L("Let the plate cool for 30 minutes. Measure each boss from left to right, with the caliper jaws down to its middle. The seam is at the back, and a reading across it is 0.1 to 0.2 mm too large. Leave out what you can't measure: it keeps the correction it has. Row A is the front one."),
             _L("The filament has no boss corrections yet."),
             _L("The process has Adaptive boss compensation turned off. The plate prints with it, but your parts don't until you turn it on.")};
@@ -72,6 +72,16 @@ static std::string selected_printer_and_filament()
 {
     const PresetBundle* bundle = wxGetApp().preset_bundle;
     return bundle->printers.get_selected_preset_name() + " | " + bundle->filaments.get_selected_preset_name();
+}
+
+static std::optional<RoundSizeTest> stored_test(RoundShape shape, const std::string& key)
+{
+    return round_size_test_from_json(wxGetApp().app_config->get(shape_texts(shape).section, key), shape);
+}
+
+static void store_test(const RoundSizeTest& test, const std::string& key)
+{
+    wxGetApp().app_config->set(shape_texts(test.shape).section, key, round_size_test_to_json(test));
 }
 
 // The corrections of the filament open for editing, or nothing if its text is not a table.
@@ -113,7 +123,7 @@ RoundSizeDlg::RoundSizeDlg(wxWindow* parent, Plater* plater, RoundShape shape)
     : CalibStepsDlg(parent, plater, shape_texts(shape).title), m_key(selected_printer_and_filament()), m_test(shape)
 {
     const ShapeTexts texts = shape_texts(shape);
-    if (std::optional<RoundSizeTest> stored = round_size_test_from_json(wxGetApp().app_config->get(texts.section, m_key), shape)) {
+    if (std::optional<RoundSizeTest> stored = stored_test(shape, m_key)) {
         m_test    = std::move(*stored);
         m_printed = true;
     }
@@ -123,7 +133,11 @@ RoundSizeDlg::RoundSizeDlg(wxWindow* parent, Plater* plater, RoundShape shape)
     auto* print = add_step(format_wxstr("1. %1%", texts.print));
     add_text(print, texts.prepare);
     m_present = add_text(print, present_corrections_text(shape));
-    add_button(print, texts.print, [this]() { on_print(); });
+    add_text(print, _L("Printing both plates together saves a print. Each has its own window to enter its diameters in."));
+    auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+    add_button(buttons, texts.print, [this]() { on_print({m_test.shape}); });
+    add_button(buttons, _L("Print the hole and boss plates together"), [this]() { on_print({RoundShape::Hole, RoundShape::Boss}); });
+    print->Add(buttons);
 
     auto* readings = add_step(_L("2. Enter the diameters you measure (mm)"));
     add_text(readings, texts.measure);
@@ -163,7 +177,7 @@ RoundSizeDlg::RoundSizeDlg(wxWindow* parent, Plater* plater, RoundShape shape)
 RoundSizeDlg::~RoundSizeDlg()
 {
     if (m_printed)
-        wxGetApp().app_config->set(shape_texts(m_test.shape).section, m_key, round_size_test_to_json(m_test));
+        store_test(m_test, m_key);
 }
 
 void RoundSizeDlg::show_review()
@@ -184,20 +198,32 @@ void RoundSizeDlg::show_review()
     change_text(m_review, text);
 }
 
-void RoundSizeDlg::on_print()
+void RoundSizeDlg::on_print(const std::vector<RoundShape>& shapes)
 {
-    std::string                          error;
-    const std::optional<SizeCorrections> present = filament_corrections(m_test.shape, &error);
-    if (!present)
-        return warn(from_u8(error));
-    const SizeCorrections measured = review_round_size_test(m_test).corrections;
-    if (m_printed && !measured.empty() && !(measured == *present) &&
-        MessageDialog(this, _L("The diameters you entered are not saved to the filament. Print the plate again without them?"), GetTitle(), wxICON_QUESTION | wxYES_NO | wxNO_DEFAULT).ShowModal() != wxID_YES)
+    if (m_printed)
+        store_test(m_test, m_key);
+    bool unsaved = false;
+    for (const RoundShape shape : shapes) {
+        std::string                          error;
+        const std::optional<SizeCorrections> present = filament_corrections(shape, &error);
+        if (!present)
+            return warn(from_u8(error));
+        const std::optional<RoundSizeTest> test = stored_test(shape, m_key);
+        unsaved |= test && has_unsaved_corrections(*test, *present);
+    }
+    const wxString question = shapes.size() > 1 ? _L("The hole or boss diameters you entered are not saved to the filament. Print both plates again without them?") :
+                                                  _L("The diameters you entered are not saved to the filament. Print the plate again without them?");
+    if (unsaved && MessageDialog(this, question, GetTitle(), wxICON_QUESTION | wxYES_NO | wxNO_DEFAULT).ShowModal() != wxID_YES)
         return;
-    if (!m_plater->calib_round_size(m_test.shape))
+    if (!m_plater->calib_round_size(shapes))
         return;
-    // The new project may have dropped unsaved changes of the filament.
-    m_test    = RoundSizeTest(m_test.shape, filament_corrections(m_test.shape).value_or(SizeCorrections()));
+    for (const RoundShape shape : shapes) {
+        // The new project may have dropped unsaved changes of the filament.
+        const RoundSizeTest test(shape, filament_corrections(shape).value_or(SizeCorrections()));
+        store_test(test, m_key);
+        if (shape == m_test.shape)
+            m_test = test;
+    }
     m_printed = true;
     EndModal(wxID_OK);
 }
@@ -221,8 +247,12 @@ void RoundSizeDlg::on_save()
     tab->reload_config();
     if (!tab->save_preset())
         return;
-    // Saving under another name selects it: its test is this one.
-    m_key = selected_printer_and_filament();
+    // Saving under another name selects it: its test is this one, and so is the other plate's, which may have printed with this one.
+    const std::string key   = selected_printer_and_filament();
+    const RoundShape  other = m_test.shape == RoundShape::Hole ? RoundShape::Boss : RoundShape::Hole;
+    if (const std::optional<RoundSizeTest> test = stored_test(other, m_key); test && !stored_test(other, key))
+        store_test(*test, key);
+    m_key = key;
     change_text(m_present, present_corrections_text(m_test.shape));
     text  = format_wxstr(_L("Saved to %1%. Now print the plate again."), from_u8(bundle->filaments.get_selected_preset_name()));
     if (!bundle->prints.get_edited_preset().config.opt_bool(texts.enabled))
