@@ -3429,6 +3429,8 @@ static wxMenu* create_tuning_guide_menu(MainFrame* frame)
         {TuningGuideTest::Dimensional, _L("Dimensional accuracy"), _L("Tuning Guide chapter 07: DIMS01 frames and hole bar")},
         {TuningGuideTest::Seams, _L("Seams"), _L("Tuning Guide chapter 08: five shapes for seams and travel")},
         {TuningGuideTest::TopSurface, _L("Top surface A/B"), _L("Tuning Guide chapter 08: Monotonic Line against Monotonic")},
+        {TuningGuideTest::TopSurfaceSpeed, _L("Top surface speed"),
+         _L("Tuning Guide chapter 08: your top surface speed (back row) against half of it (front row), when both patterns leave beads")},
         {TuningGuideTest::VAL01, _L("VAL01 v2"), _L("Tuning Guide chapter 09: the last test before a filament is tuned, printed without support")},
     };
     auto* menu = new wxMenu();

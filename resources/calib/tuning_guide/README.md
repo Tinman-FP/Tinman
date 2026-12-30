@@ -16,6 +16,7 @@ test needs are set on its objects. How to run and grade each test is in
 | Dimensional accuracy | 07 | `dims01_frames_and_holes.stl` | none |
 | Seams | 08 | `seam_test.stl` | none |
 | Top surface A/B | 08 | `top_surface_a.stl`, `top_surface_b.stl` | Top surface pattern: A Monotonic Line, B Monotonic |
+| Top surface speed | 08 | `top_surface_a.stl`, `top_surface_b.stl` | Top surface speed: A the process's speed, B half of it |
 | VAL01 v2 | 09 | `val01_v2.stl`, labelled "VAL01", pieces spread along Y | support off |
 
 The OpenSCAD sources are in `source/`. The STLs are binary exports of those files from
@@ -35,6 +36,13 @@ many printers. With PAKV (Kevlar-filled nylon) on a Qidi Plus 4 (2026-12-18 and 
 fin left a tangle of stiff strands. The nozzle struck it at the deck tops, and the print shifted at
 the same height with the overhang fan at 20 % and at 50 %. Use it for stiff or fibre-filled
 filaments; the rest of the plate is unchanged, so its bridges, fins and pins grade the same way.
+
+The top surface speed test is the guide's next step when both rows of the A/B test bead, or when the
+process already uses the better pattern. It was first set up by hand on a CORE One+ INDX with ABS
+(2026-12-30). Both rows keep the process's own top surface pattern. Row A, at the back, prints at the
+process's top surface speed, and row B, at the front, at half of it. Where the filament's max
+volumetric speed holds the top surface below its setting, both speeds are worked out from the lower
+speed, because half of the setting could print no slower than row A. The speeds are in the object names.
 
 The support-off tests grade their bridges and overhangs, so a profile with support on must not
 support them. VAL01's pieces are spread along Y (`spread = true` in its source): in the guide's

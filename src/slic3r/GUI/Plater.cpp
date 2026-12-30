@@ -48,6 +48,8 @@
 #include "libslic3r/Preset.hpp"
 #include <fstream>
 #include "libslic3r/calib.hpp"
+#include "libslic3r/Flow.hpp"
+#include "libslic3r/ParameterUtils.hpp"
 #include <iterator>
 #include "libslic3r/Format/OBJ.hpp"
 #include "libslic3r/Geometry.hpp"
@@ -19855,6 +19857,38 @@ void Plater::calib_VFA(const Calib_Params& params)
     p->background_process.fff_print()->set_calib_params(calib_params);
 }
 
+// Tinman: the speed the process's top surfaces print at with the filament in this slot (1-based). The filament's max
+// volumetric speed can hold them below the setting; half of the setting could then print no slower than all of it.
+static double top_surface_speed_now(int filament)
+{
+    PresetBundle&             bundle  = *wxGetApp().preset_bundle;
+    const DynamicPrintConfig& printer = bundle.printers.get_edited_preset().config;
+    const DynamicPrintConfig& process = bundle.prints.get_edited_preset().config;
+    const Preset*             preset  = &bundle.filaments.get_edited_preset();
+    if (const size_t slot = size_t(filament - 1); slot < bundle.filament_presets.size() && bundle.filament_presets[slot] != preset->name)
+        if (const Preset* in_slot = bundle.filaments.find_preset(bundle.filament_presets[slot], false))
+            preset = in_slot;
+
+    const int  extruder = std::clamp(filament, 1, std::max(bundle.get_printer_extruder_count(), 1)) - 1;
+    const auto type     = ExtruderType(printer.option<ConfigOptionEnumsGeneric>("extruder_type")->get_at(extruder));
+    const auto volume   = NozzleVolumeType(bundle.project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type")->get_at(extruder));
+    const auto in_process = [&](const std::string& key) {
+        return process.option<ConfigOptionFloatsNullable>(key)->get_at(get_index_for_extruder_parameter(process, key, extruder, type, volume));
+    };
+    const auto in_filament = [&](const std::string& key) {
+        return preset->config.option<ConfigOptionFloats>(key)->get_at(get_index_for_extruder_parameter(preset->config, key, extruder, type, volume));
+    };
+    auto width = *process.option<ConfigOptionFloatOrPercent>("top_surface_line_width");
+    if (width.value == 0.)
+        width = *process.option<ConfigOptionFloatOrPercent>("line_width");
+    const Flow flow = Flow::new_from_config_width(frTopSolidInfill, width, float(printer.opt_float("nozzle_diameter", extruder)),
+                                                  float(process.opt_float("layer_height")));
+    return printed_top_surface_speed(in_process("top_surface_speed"),
+                                     flow.mm3_per_mm() * process.opt_float("print_flow_ratio") * in_process("top_solid_infill_flow_ratio") *
+                                         in_filament("filament_flow_ratio"),
+                                     in_filament("filament_max_volumetric_speed"));
+}
+
 void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project_name, int filament)
 {
     if (new_project(false, false, project_name) == wxID_CANCEL)
@@ -19872,8 +19906,9 @@ void Plater::add_tuning_guide_test(TuningGuideTest test, const wxString& project
         full_bed.edge_clearance += print_config.opt_float("skirt_distance") + loops * 1.5 * printer_config.opt_float("nozzle_diameter", 0);
     if (const auto* excluded = printer_config.option<ConfigOptionPoints>("bed_exclude_area"); excluded && excluded->values.size() >= 3)
         full_bed.excluded.push_back(get_extents(excluded->values));
+    const double        top_speed = test == TuningGuideTest::TopSurfaceSpeed ? top_surface_speed_now(filament) : 100.;
     std::vector<size_t> added;
-    for (const TuningGuidePart& part : tuning_guide_parts(test, bed, full_bed)) {
+    for (const TuningGuidePart& part : tuning_guide_parts(test, bed, full_bed, top_speed)) {
         const size_t first_new = model().objects.size();
         if (!add_model(false, Slic3r::resources_dir() + "/" + part.file))
             break;

@@ -198,7 +198,7 @@ json build_definitions()
                                            {"temperature", "max_flowrate", "pressure_advance", "adaptive_pressure_advance", "adaptive_layer_height", "adaptive_hole_compensation", "adaptive_boss_compensation", "flow_ratio", "retraction", "cornering",
                                             "input_shaping_frequency", "input_shaping_damping", "vfa", "guide_benchy",
                                             "guide_first_layer", "guide_full_bed_first_layer", "guide_bond_check", "guide_cooling",
-                                            "guide_cooling_to_65", "guide_dimensional", "guide_seams", "guide_top_surface", "guide_val01"}}}},
+                                            "guide_cooling_to_65", "guide_dimensional", "guide_seams", "guide_top_surface", "guide_top_surface_speed", "guide_val01"}}}},
                                         {"slot",
                                          {{"type", "integer"},
                                           {"minimum", 1},

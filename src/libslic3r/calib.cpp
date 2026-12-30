@@ -297,7 +297,8 @@ std::optional<size_t> calibration_filament_slot(const std::vector<std::string> &
 
 // Tinman: the chats tuning filaments built these tests by hand, because the Calibration menu had none
 // of them (K2 Plus, Qidi Plus4, CORE One L and INDX reports, 2026-11-17 to 2026-11-25).
-std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed, const FullBedFirstLayerSetup &full_bed)
+std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const BoundingBoxf &bed, const FullBedFirstLayerSetup &full_bed,
+                                                double top_surface_speed)
 {
     const std::string dir = "calib/tuning_guide/";
     const Vec2d       mid = bed.center();
@@ -366,10 +367,31 @@ std::vector<TuningGuidePart> tuning_guide_parts(TuningGuideTest test, const Boun
         parts[1].settings.set_key_value("top_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipMonotonic));
         return parts;
     }
+    case TuningGuideTest::TopSurfaceSpeed: {
+        // The same two rows with the process's own pattern: the back one at its speed, the front one at half of it. Both
+        // speeds are set and named, so the project and the G-code say what each row printed at.
+        const double speeds[] = {std::max(2., std::floor(top_surface_speed)), std::max(1., std::round(top_surface_speed / 2.))};
+        std::vector<TuningGuidePart> parts;
+        for (int row = 0; row < 2; ++row) {
+            const std::string name = std::string(row == 0 ? "Top A - " : "Top B - ") + std::to_string(int(speeds[row])) + " mm/s";
+            parts.push_back(part(dir + (row == 0 ? "top_surface_a.stl" : "top_surface_b.stl"), name, {0., row == 0 ? 25. : -25.}));
+            // One value applies to every nozzle and variant.
+            parts.back().settings.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable({speeds[row]}));
+        }
+        return parts;
+    }
     // The pieces are spread along Y, about 35 mm apart, so a wide brim can't fill another piece's holes.
     case TuningGuideTest::VAL01: return {part(dir + "val01_v2.stl", "VAL01 v2")};
     }
     return {};
+}
+
+double printed_top_surface_speed(double setting, double mm3_per_mm, double max_volumetric_speed)
+{
+    const bool limited = max_volumetric_speed > 0. && mm3_per_mm > 0.;
+    if (setting <= 0.)
+        return limited ? std::floor(max_volumetric_speed / mm3_per_mm) : 100.; // without a limit, the setting's default
+    return cap_speed_at_max_volumetric_speed(setting, mm3_per_mm, max_volumetric_speed);
 }
 
 void resize_tuning_guide_part(ModelObject &object, const TuningGuidePart &part)
