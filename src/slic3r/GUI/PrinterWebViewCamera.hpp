@@ -35,5 +35,10 @@ PrusaCameraDiscovery choose_discovered_prusa_camera(const std::vector<std::strin
                                                     const std::map<std::string, std::string>& saved_cameras,
                                                     const std::string&                        printer_host);
 
+// Script for the page of a FibreSeek Seeker 3 (Mainsail), run before the page's own scripts. The printer turns its
+// camera's entry off at every start, though the camera keeps running, and the page then hides it. The script turns
+// the entry on in the messages the page receives. Nothing is changed on the printer.
+std::string seeker_camera_page_script();
+
 } // namespace GUI
 } // namespace Slic3r

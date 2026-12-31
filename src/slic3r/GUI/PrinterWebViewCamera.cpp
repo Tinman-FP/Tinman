@@ -53,5 +53,45 @@ PrusaCameraDiscovery choose_discovered_prusa_camera(const std::vector<std::strin
     return discovery;
 }
 
+std::string seeker_camera_page_script()
+{
+    // Besides "enabled", the entry needs the slash after "webcam", without which the printer answers with a redirect
+    // and the page stays on "Connecting", and the adaptive mode, the one that shows in WebKit.
+    // The listener is added first, so the page's own handler reads the corrected data.
+    return R"JS((function () {
+    'use strict';
+    if (window.tinmanSeekerCamera || !window.WebSocket) return;
+    window.tinmanSeekerCamera = true;
+    const correct = function (message) {
+        const lists = [message.result].concat(message.method === 'notify_webcams_changed' ? message.params : []);
+        for (const list of lists) {
+            if (!list || !Array.isArray(list.webcams)) continue;
+            for (const camera of list.webcams) {
+                if (camera.name !== 'fibreseek_camera') continue;
+                camera.enabled = true;
+                for (const key of ['stream_url', 'snapshot_url'])
+                    if (typeof camera[key] === 'string') camera[key] = camera[key].replace(/^\/webcam\?/, '/webcam/?');
+                if (camera.service === 'mjpegstreamer') camera.service = 'mjpegstreamer-adaptive';
+            }
+        }
+    };
+    window.WebSocket = class extends window.WebSocket {
+        constructor(...args) {
+            super(...args);
+            this.addEventListener('message', function (event) {
+                if (typeof event.data !== 'string' || !event.data.includes('fibreseek_camera')) return;
+                try {
+                    const data = JSON.parse(event.data);
+                    for (const message of Array.isArray(data) ? data : [data]) correct(message);
+                    Object.defineProperty(event, 'data', { value: JSON.stringify(data) });
+                } catch (error) {
+                    console.warn('Tinman could not read the camera list', error);
+                }
+            });
+        }
+    };
+})();)JS";
+}
+
 } // namespace GUI
 } // namespace Slic3r
