@@ -1006,6 +1006,8 @@ struct PrintStatistics
     double                          total_wipe_tower_filament;
     unsigned int                    initial_tool;
     unsigned int                    initial_no_support_tool;
+    // Layers in the exported G-code, those that print only supports included.
+    unsigned int                    layer_count;
     std::map<size_t, double>        filament_stats;
 
     // Config with the filled in print statistics.
@@ -1025,6 +1027,7 @@ struct PrintStatistics
         total_wipe_tower_filament = 0.;
         initial_tool           = 0;
         initial_no_support_tool = 0;
+        layer_count            = 0;
         filament_stats.clear();
     }
     static const std::string FilamentUsedG;

@@ -4045,7 +4045,7 @@ std::string long_layer_warning(const std::vector<CoolingBuffer::LayerTime> &laye
         if (i > 0)
             warning += "\n";
         warning += Slic3r::format(_(L("Layer %1% (Z %2% mm) takes about %3%; the layers around it take about %4% (median of %5%).")),
-                                  layer.layer_id + 1, float_to_string_decimal_point(layer.print_z, 2), duration(layer.seconds),
+                                  layer.layer_index + 1, float_to_string_decimal_point(layer.print_z, 2), duration(layer.seconds),
                                   duration(long_layer.neighbours_median_seconds), long_layer.neighbours);
         // The fan is a detail, named when a boosted overhang/bridge fan runs for half the layer or more.
         if (layer.boosted_fan_seconds >= 0.5f * layer.seconds) {
@@ -5854,6 +5854,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         print.config().used_filament_compensation.value));
     print.m_print_statistics.initial_tool = initial_extruder_id;
     print.m_print_statistics.initial_no_support_tool = initial_non_support_extruder_id;
+    print.m_print_statistics.layer_count = m_layer_count;
     if (!is_bbl_printers) {
         file.write_format("; total filament used [g] = %.2lf\n",
             print.m_print_statistics.total_weight);
@@ -6107,6 +6108,7 @@ void GCode::process_layers(
             const bool  last_layer = &layer == &layers_to_print.back();
             LayerResult result     = this->process_layer(print, layer.second, layer_tools, last_layer, &print_object_instances_ordering, tool_ordering.get_most_used_extruder(), size_t(-1));
             result.last_layer      = last_layer;
+            result.layer_index     = size_t(std::max(m_layer_index, 0));
             return result;
         });
     if (m_spiral_vase) {
@@ -6132,7 +6134,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in) -> std::string {
         	if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer, in.layer_index);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
             [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {
@@ -6208,6 +6210,7 @@ void GCode::process_layers(
             const bool  last_layer = &layer == &layers_to_print.back();
             LayerResult result     = this->process_layer(print, { std::move(layer) }, tool_ordering.tools_for_layer(layer.print_z()), last_layer, nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
             result.last_layer      = last_layer;
+            result.layer_index     = size_t(std::max(m_layer_index, 0));
             return result;
         });
     if (m_spiral_vase) {
@@ -6232,7 +6235,7 @@ void GCode::process_layers(
         [&cooling_buffer = *this->m_cooling_buffer.get()](LayerResult in)->std::string {
             if (in.nop_layer_result)
                 return in.gcode;
-            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer);
+            return cooling_buffer.process_layer(std::move(in.gcode), in.layer_id, in.cooling_buffer_flush, in.print_z, in.last_layer, in.layer_index);
         });
     const auto pa_processor_filter = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
         [&pa_processor = *this->m_pa_processor](std::string in) -> std::string {

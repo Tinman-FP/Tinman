@@ -31,7 +31,8 @@ public:
     // longer than the layers around them. Only measured: the G-code does not change.
     struct LayerTime
     {
-        size_t layer_id;
+        // Among all layers of the G-code, those that print only supports included, as the preview counts them.
+        size_t layer_index;
         double print_z;
         // The layer's moves at length / feedrate, after the slowdown for layer cooling: the time that sets the fan.
         float  seconds;
@@ -76,8 +77,9 @@ public:
     void        reset(const Vec3d &position);
     void        set_current_extruder(unsigned int extruder_id, unsigned int nozzle_id) { m_current_extruder = m_parse_extruder = extruder_id; m_current_nozzle = nozzle_id; }
     // With cooling_layer_time_step on, a layer comes back only once the layers after it within the window have been
-    // processed, and the last layer of a run (last_layer) brings back every layer still held.
-    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z, bool last_layer = false);
+    // processed, and the last layer of a run (last_layer) brings back every layer still held. layer_id sets the fan,
+    // layer_index is only kept in layer_times().
+    std::string process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z, bool last_layer = false, size_t layer_index = 0);
     // Every layer processed so far, in print order.
     const std::vector<LayerTime>& layer_times() const { return m_layer_times; }
 
@@ -86,12 +88,12 @@ private:
     // current_pos and current_extruder are where the layer starts, and become where it ends.
     std::vector<PerExtruderAdjustments> parse_layer_gcode(const std::string &gcode, std::vector<float> &current_pos, unsigned int &current_extruder) const;
     // Tinman: cooling_layer_time_step.
-    std::string process_layer_with_time_step(size_t layer_id, bool flush, double print_z, bool last_layer);
+    std::string process_layer_with_time_step(size_t layer_id, bool flush, double print_z, bool last_layer, size_t layer_index);
     std::string write_held_layer();
     float       calculate_layer_slowdown(std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
     // Apply slow down over G-code lines stored in per_extruder_adjustments, enable fan if needed.
     // Returns the adjusted G-code.
-    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, double print_z, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
+    std::string apply_layer_cooldown(const std::string &gcode, size_t layer_id, size_t layer_index, double print_z, float layer_time, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
 
     // G-code snippet cached for the support layers preceding an object layer.
     std::string                 m_gcode;

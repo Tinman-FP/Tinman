@@ -274,13 +274,12 @@ json plate_result(PartPlate& plate, int index)
         };
         for (int step = 0; step < psCount; ++step)
             add(print->step_state_with_warnings(static_cast<PrintStep>(step)), {});
-        size_t layers = 0;
         for (const PrintObject* object : print->objects()) {
-            layers = std::max(layers, object->layer_count());
             for (int step = 0; step < posCount; ++step)
                 add(object->step_state_with_warnings(static_cast<PrintObjectStep>(step)), object->model_object()->name);
         }
-        if (layers > 0 && plate.is_slice_result_valid())
+        // As the G-code and the preview count them: supports may print at heights of their own, between the objects' layers.
+        if (const unsigned int layers = print->print_statistics().layer_count; layers > 0 && plate.is_slice_result_valid())
             result["layers"] = layers;
         // The warnings about settings that the notifications show, such as line widths that do not suit the nozzles.
         std::vector<StringObjectException> setting_warnings;

@@ -608,6 +608,42 @@ TEST_CASE("Support interface ironing reaches the g-code for tree slim support", 
     REQUIRE(! Slic3r::Test::layers_with_role(gcode, "support ironing").empty());
 }
 
+// The assistant's slice tool reports this count. It took the objects' layers, 286 for a part whose tree supports add
+// 198 layers of their own (2026-12-30).
+TEST_CASE("The print statistics count the layers of the G-code", "[SupportMaterial][Regression]")
+{
+    const auto layer_changes = [](const std::string &gcode) {
+        size_t count = 0;
+        for (size_t pos = gcode.find("\n;LAYER_CHANGE"); pos != std::string::npos; pos = gcode.find("\n;LAYER_CHANGE", pos + 1))
+            ++ count;
+        return count;
+    };
+
+    SECTION("with layers that print only supports")
+    {
+        Slic3r::Print print;
+        Slic3r::Test::init_and_process_print({ TestMesh::overhang }, print, {
+            { "enable_support",                   1 },
+            { "independent_support_layer_height", 1 },
+            { "initial_layer_print_height",       0.2 },
+            { "layer_height",                     0.28 },
+            { "support_type",                     "tree(auto)" },
+            { "support_style",                    "tree_slim" }
+        });
+        const std::string gcode = Slic3r::Test::gcode(print);
+        CHECK(print.print_statistics().layer_count == layer_changes(gcode));
+        CHECK(print.print_statistics().layer_count > print.objects().front()->layer_count());
+    }
+    SECTION("one object after the other")
+    {
+        Slic3r::Print print;
+        Slic3r::Test::init_and_process_print({ cube(20), cube(20) }, print, { { "print_sequence", "by object" } });
+        const std::string gcode = Slic3r::Test::gcode(print);
+        CHECK(print.print_statistics().layer_count == layer_changes(gcode));
+        CHECK(print.print_statistics().layer_count == 2 * print.objects().front()->layer_count());
+    }
+}
+
 TEST_CASE("Build-plate-only support excludes a support enforcer on the model", "[SupportMaterial][Regression]")
 {
     const bool build_plate_only = GENERATE(false, true);
