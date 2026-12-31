@@ -397,6 +397,38 @@ TEST_CASE("The G-code header is recognized by the Moonraker on Creality printers
     CHECK(gcode.find("; estimated printing time (normal mode) = ", header.size()) != std::string::npos);
 }
 
+// Tinman: the K2's Moonraker takes the first number after "filament used [mm] =" as the print's whole length. It read 0
+// for a print from slot 2 (2026-12-31).
+TEST_CASE("The first filament length in the G-code is the whole print's for Creality printers", "[GCode][Regression]")
+{
+    const std::string host_type = GENERATE("crealityprint", "octoprint");
+    CAPTURE(host_type);
+    const DynamicPrintConfig config = Test::multifilament_config(2, {
+        { "host_type", host_type },
+        { "enable_prime_tower", 0 },
+        { "sparse_infill_filament_id", 2 },
+        { "internal_solid_filament_id", 2 },
+        { "top_surface_filament_id", 2 },
+        { "bottom_surface_filament_id", 2 },
+        { "outer_wall_filament_id", 2 },
+        { "inner_wall_filament_id", 2 },
+    });
+    Print print;
+    Test::init_and_process_print({ Test::cube(20) }, print, config);
+    const std::string gcode  = Test::gcode(print);
+    const std::string footer = gcode.substr(gcode.find("; CONFIG_BLOCK_END"));
+    INFO(footer);
+
+    // The pattern of its metadata.py.
+    std::smatch length;
+    REQUIRE(std::regex_search(footer, length, std::regex("filament\\sused\\s\\[mm\\]\\s=\\s(\\d+\\.\\d*)")));
+    const double total = print.print_statistics().total_used_filament;
+    REQUIRE(total > 0.);
+    CHECK_THAT(std::stod(length[1]), Catch::Matchers::WithinAbs(host_type == "crealityprint" ? total : 0., 0.006));
+    // The lengths per filament stay as they were.
+    CHECK(footer.find("\n; filament used [mm] = 0.00, ") != std::string::npos);
+}
+
 // Printing by object reassigns the initial filament to each object's first filament while it emits the objects, so
 // the header must still name the filament the print starts with: the firmware heats the bed for the first object.
 TEST_CASE("The G-code header names the first object's filament when printing by object", "[GCode]")

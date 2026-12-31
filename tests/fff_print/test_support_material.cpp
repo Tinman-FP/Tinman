@@ -642,6 +642,22 @@ TEST_CASE("The print statistics count the layers of the G-code", "[SupportMateri
         CHECK(print.print_statistics().layer_count == layer_changes(gcode));
         CHECK(print.print_statistics().layer_count == 2 * print.objects().front()->layer_count());
     }
+    // A stand on the K2 Plus: 204 layers in the file's totals, 203 printed (2026-12-31).
+    SECTION("with a tip too thin to print")
+    {
+        const std::string print_sequence = GENERATE("by layer", "by object");
+        CAPTURE(print_sequence);
+        Slic3r::Print print;
+        Slic3r::Test::init_and_process_print({ make_cone(10, 10), cube(5) }, print, { { "print_sequence", print_sequence } });
+        const std::string gcode = Slic3r::Test::gcode(print);
+        size_t object_layers = 0;
+        for (const PrintObject *object : print.objects())
+            object_layers = print_sequence == "by layer" ? std::max(object_layers, object->layer_count()) : object_layers + object->layer_count();
+        REQUIRE(layer_changes(gcode) < object_layers);
+        CHECK(print.print_statistics().layer_count == layer_changes(gcode));
+        CHECK(gcode.find("; total layers count = " + std::to_string(layer_changes(gcode)) + "\n") != std::string::npos);
+        CHECK(gcode.find("; total layer number: " + std::to_string(layer_changes(gcode)) + "\n") != std::string::npos);
+    }
 }
 
 TEST_CASE("Build-plate-only support excludes a support enforcer on the model", "[SupportMaterial][Regression]")

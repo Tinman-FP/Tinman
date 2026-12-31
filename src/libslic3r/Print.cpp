@@ -6517,6 +6517,7 @@ const std::string PrintStatistics::FilamentUsedCm3Mask = "; filament used [cm3] 
 
 const std::string PrintStatistics::FilamentUsedMm     = "filament used [mm]";
 const std::string PrintStatistics::FilamentUsedMmMask = "; filament used [mm] =";
+const std::string PrintStatistics::TotalFilamentUsedMmMask = "; total filament used [mm] =";
 
 const std::string PrintStatistics::FilamentCost     = "filament cost";
 const std::string PrintStatistics::FilamentCostMask = "; filament cost =";
