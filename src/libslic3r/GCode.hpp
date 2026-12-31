@@ -237,6 +237,9 @@ struct LayerResult {
     double      print_z { 0. };
     // The last layer of process_layers(): the cooling buffer writes every layer it still holds.
     bool        last_layer { false };
+    // Among all layers of the G-code (GCode::m_layer_index), for the cooling buffer's long-layer warning. layer_id skips
+    // the layers that print only supports.
+    size_t      layer_index { 0 };
 
     static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
 };

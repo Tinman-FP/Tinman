@@ -52,6 +52,7 @@ struct CoolingBuffer::LayerTimeStep
     {
         std::string        gcode;
         size_t             layer_id;
+        size_t             layer_index;
         double             print_z;
         // The parser's position and extruder where the layer starts, to parse it again.
         std::vector<float> start_pos;
@@ -455,7 +456,7 @@ finished:
 	return new_feedrate;
 }
 
-std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z, bool last_layer)
+std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, bool flush, double print_z, bool last_layer, size_t layer_index)
 {
     // Cache the input G-code.
     if (m_gcode.empty())
@@ -464,7 +465,7 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         m_gcode += gcode;
 
     if (m_layer_time_step)
-        return this->process_layer_with_time_step(layer_id, flush || last_layer, print_z, last_layer);
+        return this->process_layer_with_time_step(layer_id, flush || last_layer, print_z, last_layer, layer_index);
 
     std::string out;
     if (flush) {
@@ -473,7 +474,7 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         unsigned int extruder = m_current_extruder;
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos, extruder);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
-        out = this->apply_layer_cooldown(m_gcode, layer_id, print_z, layer_time_stretched, per_extruder_adjustments);
+        out = this->apply_layer_cooldown(m_gcode, layer_id, layer_index, print_z, layer_time_stretched, per_extruder_adjustments);
         m_gcode.clear();
     }
     return out;
@@ -498,11 +499,11 @@ float CoolingBuffer::layer_time_step_target(const std::vector<float> &seconds, c
     return target;
 }
 
-std::string CoolingBuffer::process_layer_with_time_step(size_t layer_id, bool flush, double print_z, bool last_layer)
+std::string CoolingBuffer::process_layer_with_time_step(size_t layer_id, bool flush, double print_z, bool last_layer, size_t layer_index)
 {
     LayerTimeStep &step = *m_layer_time_step;
     if (flush) {
-        LayerTimeStep::Layer layer { std::move(m_gcode), layer_id, print_z, m_current_pos, m_parse_extruder, 0.f, ! step.run_start };
+        LayerTimeStep::Layer layer { std::move(m_gcode), layer_id, layer_index, print_z, m_current_pos, m_parse_extruder, 0.f, ! step.run_start };
         m_gcode.clear();
         // The layer's own time, after the slowdown for the minimum layer time, for the layers around it.
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(layer.gcode, m_current_pos, m_parse_extruder);
@@ -546,7 +547,7 @@ std::string CoolingBuffer::write_held_layer()
         adj.slow_down_layer_time = std::max(adj.slow_down_layer_time,
             layer_time_step_target(seconds, sources, index, float(m_config.cooling_layer_time_step.get_at(adj.extruder_id))));
     const float layer_time = this->calculate_layer_slowdown(per_extruder_adjustments);
-    std::string out        = this->apply_layer_cooldown(layer.gcode, layer.layer_id, layer.print_z, layer_time, per_extruder_adjustments);
+    std::string out        = this->apply_layer_cooldown(layer.gcode, layer.layer_id, layer.layer_index, layer.print_z, layer_time, per_extruder_adjustments);
     m_layer_times.back().stepped_seconds = std::max(0.f, layer_time - layer.seconds);
 
     step.written.emplace_back(layer.seconds, layer.source);
@@ -1016,7 +1017,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
     const std::string                      &gcode,
     // ID of the current layer, used to disable fan for the first n layers.
     size_t                                  layer_id,
-    // Top Z of the current layer, for the long-layer warning.
+    // Index among all layers of the G-code and top Z of the current layer, for the long-layer warning.
+    size_t                                  layer_index,
     double                                  print_z,
     // Total time of this layer after slow down, used to control the fan.
     float                                   layer_time,
@@ -1223,7 +1225,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // Tinman: the layer's time, and the part of it with a boosted overhang/bridge fan, for the long-layer
     // warning. Only measured here; it changes no G-code.
     bool       boosted_fan_set = false;
-    LayerTime  layer_time_record { layer_id, print_z, layer_time, 0.f, std::numeric_limits<int>::max(), 0 };
+    LayerTime  layer_time_record { layer_index, print_z, layer_time, 0.f, std::numeric_limits<int>::max(), 0 };
     const auto add_boosted_fan_time = [this, &boosted_fan_set, &layer_time_record](float seconds) {
         if (boosted_fan_set && seconds > 0.f && m_current_fan_speed > m_fan_speed && m_current_fan_speed >= boosted_fan_min_percent) {
             layer_time_record.boosted_fan_seconds += seconds;

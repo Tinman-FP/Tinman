@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -410,6 +411,50 @@ TEST_CASE("A long bridge layer is reported", "[Cooling][Regression]")
         CHECK(out.gcode.find("\nM106 S229") != std::string::npos);
         CHECK(out.warning.empty());
     }
+}
+
+// Tinman: the warning gave the object's own layer number, so on a part with tree supports "Layer 15 (Z 4.12 mm)" was
+// layer 29 in the preview and the G-code (2026-12-30).
+TEST_CASE("The long-layer warning numbers layers as the G-code does with supports between them", "[Cooling][Regression]")
+{
+    // With the time step the cooling buffer holds layers back and writes them later.
+    const std::string time_step = GENERATE("0", "10");
+    CAPTURE(time_step);
+    DynamicPrintConfig config = bridge_fan_config();
+    config.set_deserialize_strict({
+        { "bottom_shell_layers",              "3" },
+        { "cooling_layer_time_step",          time_step },
+        { "enable_support",                   "1" },
+        { "independent_support_layer_height", "1" },
+        { "internal_solid_infill_speed",      "2" }, // makes layers 2 and 3 of the object long
+        { "layer_height",                     "0.28" },
+        { "support_style",                    "tree_slim" },
+        { "support_type",                     "tree(auto)" },
+    });
+    const LongLayerExport out = export_long_layers(mesh(TestMesh::overhang), config);
+    INFO(out.warning);
+
+    std::vector<double> zs; // of the G-code's layers
+    std::istringstream  lines(out.gcode);
+    for (std::string line; std::getline(lines, line); )
+        if (line.rfind(";Z:", 0) == 0)
+            zs.push_back(std::stod(line.substr(3)));
+    size_t             named = 0, renumbered = 0;
+    std::istringstream warnings(out.warning);
+    for (std::string line; std::getline(warnings, line); ) {
+        size_t number = 0;
+        double z      = 0.;
+        if (std::sscanf(line.c_str(), "Layer %zu (Z %lf mm)", &number, &z) != 2)
+            continue;
+        ++ named;
+        REQUIRE(number >= 1);
+        REQUIRE(number <= zs.size());
+        CHECK(std::abs(zs[number - 1] - z) < 0.0051); // the warning rounds to 0.01 mm
+        if (number != size_t(std::lround((z - 0.2) / 0.28)) + 1)
+            ++ renumbered;
+    }
+    CHECK(named > 0);
+    CHECK(renumbered > 0); // supports print between the layers it names
 }
 
 namespace {
