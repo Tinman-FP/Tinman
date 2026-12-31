@@ -1039,6 +1039,7 @@ struct PrintStatistics
     static const std::string FilamentUsedCm3Mask;
     static const std::string FilamentUsedMm;
     static const std::string FilamentUsedMmMask;
+    static const std::string TotalFilamentUsedMmMask;
     static const std::string FilamentCost;
     static const std::string FilamentCostMask;
     static const std::string TotalFilamentCost;

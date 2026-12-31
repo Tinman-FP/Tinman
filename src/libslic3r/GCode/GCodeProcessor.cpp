@@ -1390,6 +1390,7 @@ void GCodeProcessor::run_post_process()
     std::vector<double> filament_g(m_result.filaments_count, 0.0);
     std::vector<double> filament_cost(m_result.filaments_count, 0.0);
 
+    double filament_total_mm = 0.0;
     double filament_total_g = 0.0;
     double filament_total_cost = 0.0;
 
@@ -1398,6 +1399,7 @@ void GCodeProcessor::run_post_process()
         filament_cm3[id] = volume * 0.001;
         filament_g[id] = filament_cm3[id] * double(m_result.filament_densities[id]);
         filament_cost[id] = filament_g[id] * double(m_result.filament_costs[id]) * 0.001;
+        filament_total_mm += filament_mm[id];
         filament_total_g += filament_g[id];
         filament_total_cost += filament_cost[id];
     }
@@ -1570,6 +1572,7 @@ void GCodeProcessor::run_post_process()
 
         bool ret = false;
         ret |= process_tag(gcode_line, PrintStatistics::FilamentUsedMmMask, filament_mm);
+        ret |= process_tag(gcode_line, PrintStatistics::TotalFilamentUsedMmMask, { filament_total_mm });
         ret |= process_tag(gcode_line, PrintStatistics::FilamentUsedGMask, filament_g);
         ret |= process_tag(gcode_line, PrintStatistics::TotalFilamentUsedGMask, { filament_total_g });
         ret |= process_tag(gcode_line, PrintStatistics::FilamentUsedCm3Mask, filament_cm3);
@@ -1606,18 +1609,13 @@ void GCodeProcessor::run_post_process()
         int print_time_minute = (day_remainder_seconds % 3600) / 60;
         int print_time_sec = day_remainder_seconds % 60;
 
-        double total_filament_mm = 0.0;
-        for (const auto& mm : filament_mm) {
-            total_filament_mm += mm;
-        }
-
         replace_tag(ETags::Print_Time_Total_Sec_Placeholder, Slic3r::float_to_string_decimal_point(print_time_total_sec, 2));
         replace_tag(ETags::Print_Time_Day_Placeholder, std::to_string(print_time_day));
         replace_tag(ETags::Print_Time_Hour_Placeholder, std::to_string(print_time_hour));
         replace_tag(ETags::Print_Time_Minute_Placeholder, std::to_string(print_time_minute));
         replace_tag(ETags::Print_Time_Sec_Placeholder, std::to_string(print_time_sec));
         replace_tag(ETags::Used_Filament_Length_Placeholder,
-                    Slic3r::float_to_string_decimal_point(total_filament_mm / 1000.0, 2)); // Convert mm to m
+                    Slic3r::float_to_string_decimal_point(filament_total_mm / 1000.0, 2)); // Convert mm to m
         // Same values as the print statistics that filename_format gets (PrintStatistics::config(), filled in by
         // update_print_estimated_stats() in GCode.cpp), which runs only after this post-processing.
         replace_tag(ETags::Normal_Print_Time_Placeholder, get_time_dhm(PrintEstimatedStatistics::ETimeMode::Normal));
