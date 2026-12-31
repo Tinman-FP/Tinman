@@ -11,6 +11,7 @@
 #include "SkipObjectDialog.hpp"
 
 #include "slic3r/GUI/PrinterWebView.hpp"
+#include "slic3r/Utils/FibreSeekSendChecks.hpp"
 #include "slic3r/Utils/Moonraker.hpp"
 #include "slic3r/Utils/SkipObjects.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
@@ -68,6 +69,14 @@ namespace Slic3r {
 namespace GUI {
 
 namespace {
+
+bool active_printer_is_seeker3()
+{
+    if (wxGetApp().preset_bundle == nullptr)
+        return false;
+    const auto* model = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionString>("printer_model");
+    return model != nullptr && FibreSeekSend::is_seeker3_model(model->value);
+}
 
 bool active_printer_is_prusa()
 {
@@ -761,6 +770,8 @@ void PrinterWebView::SendAPIKey()
     inject_vue_resize_workaround(m_browser);
 #endif
     add_page_strings(m_browser);
+    if (active_printer_is_seeker3())
+        m_browser->AddUserScript(wxString::FromUTF8(seeker_camera_page_script()));
 
     if (!script.IsEmpty())
         m_browser->AddUserScript(script);
