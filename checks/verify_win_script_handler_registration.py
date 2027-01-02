@@ -17,10 +17,16 @@ Invariant:
   g_webviews.push_back(webView); -- both as real code, not comments.
 - In WebView::CreateWebView each statement appears exactly twice (success branch +
   FakeWebView fallback): no double publish, no zero publish.
-- The success pair executes BEFORE the synchronous addScriptMessageHandler(webView)
-  call -- i.e. neither the pair nor the call may sit inside a #ifndef __WIN32__
-  region, and the pair must precede the last code occurrence of the call.
-- That synchronous call site must exist outside #ifndef __WIN32__ at all.
+- The success pair DOMINATES the synchronous addScriptMessageHandler(webView)
+  call: Windows-visible (every enclosing preprocessor arm compiles on MSVC),
+  positioned before the FIRST Windows-visible occurrence of the call, and not
+  swallowed inside a sibling block that closes before the call -- a pair wrapped
+  in an `if (...) { ... }` that finished first does not run on every path that
+  reaches the registration.
+- That synchronous call site must exist Windows-visible inside CreateWebView.
+- Any publish or registration line whose Windows visibility cannot be decided
+  (an #if/#ifdef condition this file's table does not know) is a hard error:
+  the checker must be updated, not made to guess.
 
 Run from anywhere: python3 checks/verify_win_script_handler_registration.py
 [<WebView.cpp>]
@@ -33,6 +39,52 @@ DEFAULT_PATH = Path(__file__).resolve().parents[1] / "src/slic3r/GUI/Widgets/Web
 
 SETREF = re.compile(r"^webView->SetRefData\(new WebViewRef\(webView\)\);$")
 PUSH = re.compile(r"^g_webviews\.push_back\(webView\);$")
+CALL = re.compile(r"\baddScriptMessageHandler\(webView\)\s*;")
+
+# Three-state answers to "does MSVC compile this line": "on", "off", "unk".
+# Condition vocabulary for WebView.cpp-style platform gating.
+WIN_YES = {"__WIN32__", "_WIN32", "__WXMSW__", "WIN32"}
+WIN_NO = {"__WXOSX__", "__APPLE__", "__linux__", "__WXGTK__", "__WXMAC__", "0", "FALSE"}
+
+
+def _neg(s):
+    return {"on": "off", "off": "on", "unk": "unk"}[s]
+
+
+def _and(a, b):
+    if "off" in (a, b):
+        return "off"
+    return "unk" if "unk" in (a, b) else "on"
+
+
+def _or(a, b):
+    if "on" in (a, b):
+        return "on"
+    return "unk" if "unk" in (a, b) else "off"
+
+
+def classify_cond(cond: str) -> str:
+    """Windows value of `#ifdef <cond>` / `#if <cond>` for simple single-macro
+    or negated conditions; 'unk' for anything richer (fail loud, not vacuous)."""
+    c = cond.strip()
+    if c in ("0", "FALSE"):
+        return "off"
+    neg = re.fullmatch(r"!\s*defined\s*\(\s*(\w+)\s*\)|!\s*(\w+)", c)
+    if neg:
+        name = neg.group(1) or neg.group(2)
+        if name in WIN_YES:
+            return "off"
+        if name in WIN_NO:
+            return "on"
+        return "unk"
+    pos = re.fullmatch(r"defined\s*\(\s*(\w+)\s*\)|(\w+)", c)
+    if pos:
+        name = pos.group(1) or pos.group(2)
+        if name in WIN_YES:
+            return "on"
+        if name in WIN_NO:
+            return "off"
+    return "unk"
 
 
 def strip_comments(text: str) -> str:
@@ -40,41 +92,46 @@ def strip_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
-def win_disabled_mask(lines):
-    """True for lines compiled OUT on Windows: inside #ifndef __WIN32__ (no #else
-    branch taken by MSVC) or inside #ifdef/#if !__WIN32__ style blocks. Tracks
-    nesting; conservative for the two shapes that occur in this file."""
-    mask = [False] * len(lines)
-    stack = []  # each entry: bool "currently disabled on Windows"
-    cond_re = re.compile(r"^\s*#\s*(ifdef|ifndef|if|else|elif|endif)\b(.*)$")
-    for i, line in enumerate(lines):
-        for entry in stack:
-            mask[i] = entry["off"]
+def win_visibility(lines):
+    """Per-line 'on'/'off'/'unk': is this line Windows-compiled code?
+
+    Tracks #ifdef/#ifndef/#if/#elif/#else/#endif nesting. An #else arm mirrors the
+    negation of the accumulated conditions, so in a Win-first chain
+    (#ifdef __WIN32__ / #elif ... / #else) the else arm is correctly 'off' --
+    Windows took the first arm. Unknown conditions stay 'unk' and are the
+    caller's problem; a line is 'off' if ANY enclosing arm is 'off', 'unk' if any
+    unclosed-but-unknown (conservative: never counted as live)."""
+    out = []
+    stack = []  # each: {"cur": arm value AND chain-reachability folded, "any_true": OR of seen arms}
+    cond_re = re.compile(r"^\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)$")
+    for line in lines:
         m = cond_re.match(line)
-        if not m:
-            continue
-        kind, rest = m.group(1), m.group(2).strip()
-        if kind == "ifdef":
-            off = re.match(r"^(__WXMAC__|__linux__)$", rest) is not None
-            stack.append({"off": off})
-        elif kind == "ifndef":
-            off = re.match(r"^__WIN32__$", rest) is not None
-            stack.append({"off": off})
-        elif kind == "if":
-            off = re.search(r"!defined\(__WIN32__\)|!__WIN32__", rest) is not None
-            stack.append({"off": off})
-        elif kind == "else":
-            if stack:
-                stack[-1]["off"] = not stack[-1]["off"]
-        elif kind == "elif":
-            if stack:
-                stack[-1]["off"] = True  # elif branches: treat as disabled; none present today
-        elif kind == "endif":
-            if stack:
-                stack.pop()
-        for entry in stack:
-            mask[i] = mask[i] or entry["off"]
-    return mask
+        if m:
+            kind, rest = m.group(1), m.group(2).strip()
+            if kind in ("ifdef", "if"):
+                val = classify_cond(rest)
+                stack.append({"cur": val, "any_true": val})
+            elif kind == "ifndef":
+                val = _neg(classify_cond(rest))
+                stack.append({"cur": val, "any_true": val})
+            elif kind == "elif":
+                if stack:
+                    val = classify_cond(rest)
+                    # reached only when every earlier arm was false on Windows
+                    stack[-1]["cur"] = _and(_neg(stack[-1]["any_true"]), val)
+                    stack[-1]["any_true"] = _or(stack[-1]["any_true"], val)
+            elif kind == "else":
+                if stack:
+                    stack[-1]["cur"] = _neg(stack[-1]["any_true"])
+                    stack[-1]["any_true"] = "on"
+            elif kind == "endif":
+                if stack:
+                    stack.pop()
+        state = "on"
+        for frame in stack:
+            state = _and(state, frame["cur"])
+        out.append(state)
+    return out
 
 
 def createwebview_scope(text: str):
@@ -111,12 +168,31 @@ def createwebview_scope(text: str):
     return line_start, line_end
 
 
+def brace_blocks(lines, lo, hi):
+    """(start_line, end_line) of every {...} block opened INSIDE the CreateWebView
+    body (lo is the body's own opening brace line and is not recorded). Braces in
+    string literals are not modelled; no such brace occurs in this body today."""
+    blocks = []
+    stack = []
+    for i in range(lo, hi):  # 0-based i covers lines lo+1 .. hi
+        line = lines[i]
+        if line.lstrip().startswith("#"):
+            continue
+        for ch in line:
+            if ch == "{":
+                stack.append(i + 1)
+            elif ch == "}":
+                if stack:
+                    blocks.append((stack.pop(), i + 1))
+    return blocks
+
+
 def main() -> int:
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PATH
     raw = path.read_text(encoding="utf-8", errors="replace")
     code = strip_comments(raw)
     lines = code.splitlines()
-    disabled = win_disabled_mask(lines)
+    vis = win_visibility(lines)
 
     try:
         lo, hi = createwebview_scope(raw)
@@ -124,52 +200,73 @@ def main() -> int:
         print(f"WebView.cpp: {exc}")
         return 1
 
-    setref = [i + 1 for i, ln in enumerate(lines) if SETREF.match(ln.strip())]
-    push = [i + 1 for i, ln in enumerate(lines) if PUSH.match(ln.strip())]
-    # live (Windows-visible) code occurrences of the synchronous registration call
-    call_re = re.compile(r"\baddScriptMessageHandler\(webView\)\s*;")
-    calls = [i + 1 for i, ln in enumerate(lines)
-             if call_re.search(ln) and not disabled[i]]
-    pub_off = [n for n in setref + push if disabled[n - 1]]
-
-    def in_scope(rows):
-        return [n for n in rows if lo <= n <= hi]
+    in_scope = lambda n: lo <= n <= hi
+    setref = [i + 1 for i, ln in enumerate(lines) if SETREF.match(ln.strip()) and in_scope(i + 1)]
+    push = [i + 1 for i, ln in enumerate(lines) if PUSH.match(ln.strip()) and in_scope(i + 1)]
+    call_all = [i + 1 for i, ln in enumerate(lines) if CALL.search(ln) and in_scope(i + 1)]
 
     problems = []
     for name, rows in (("SetRefData(new WebViewRef(webView))", setref),
                        ("g_webviews.push_back(webView)", push)):
-        found = in_scope(rows)
-        if len(found) != 2:
+        if len(rows) != 2:
             problems.append(f"expected exactly 2 real (non-comment) '{name}' statements in "
                             f"CreateWebView (success branch + FakeWebView fallback), found "
-                            f"{found or 'none'}")
-    if pub_off:
-        problems.append(f"publish statements inside a #ifndef __WIN32__ region are compiled "
-                        f"out on Windows and do not count: line(s) {pub_off}")
-    if not calls:
-        problems.append("no Windows-visible addScriptMessageHandler(webView) call found "
-                        "(registration moved or the #ifndef __WIN32__ shape changed: "
-                        "update this checker)")
+                            f"{rows or 'none'}")
 
-    live_setref = [n for n in setref if lo <= n <= hi and not disabled[n - 1]]
-    live_push = [n for n in push if lo <= n <= hi and not disabled[n - 1]]
-    if calls:
-        first_call = min(calls)
-        for name, rows in (("SetRefData(new WebViewRef(webView))", live_setref),
-                           ("g_webviews.push_back(webView)", live_push)):
-            if not rows or min(rows) > first_call:
+    off_pub = [n for n in setref + push if vis[n - 1] == "off"]
+    unk_pub = [n for n in setref + push if vis[n - 1] == "unk"]
+    if off_pub:
+        problems.append(f"publish statement(s) at line(s) {sorted(off_pub)} sit inside a "
+                        f"preprocessor region MSVC does not compile: they never publish the "
+                        f"view on Windows")
+    if unk_pub:
+        problems.append(f"cannot decide Windows visibility of publish statement(s) at "
+                        f"line(s) {sorted(unk_pub)} (unknown #if/#ifdef condition): extend "
+                        f"this checker's condition table instead of guessing")
+
+    live_calls = [n for n in call_all if vis[n - 1] == "on"]
+    unk_calls = [n for n in call_all if vis[n - 1] == "unk"]
+    if unk_calls:
+        problems.append(f"cannot decide Windows visibility of registration call(s) at "
+                        f"line(s) {sorted(unk_calls)} (unknown #if/#ifdef condition): extend "
+                        f"this checker's condition table instead of guessing")
+    if not live_calls:
+        problems.append("no Windows-visible addScriptMessageHandler(webView) call found "
+                        "inside CreateWebView (registration moved or the preprocessor shape "
+                        "changed: update this checker)")
+
+    if live_calls:
+        first_call = min(live_calls)
+        blocks = brace_blocks(lines, lo, hi)
+        for name, rows in (("SetRefData(new WebViewRef(webView))", setref),
+                           ("g_webviews.push_back(webView)", push)):
+            dominating, swallowed = [], []
+            for n in rows:
+                if n >= first_call:
+                    continue
+                if vis[n - 1] != "on":
+                    continue
+                if any(s <= n < e < first_call for s, e in blocks):
+                    swallowed.append(n)
+                else:
+                    dominating.append(n)
+            if not dominating:
+                detail = ""
+                if swallowed:
+                    detail = (f" (line(s) {sorted(swallowed)} sit inside a block that closes "
+                              f"before the call, so they do not run on every path reaching it)")
                 problems.append(
-                    f"ORDERING VIOLATION: no live '{name}' statement before the synchronous "
-                    f"Windows addScriptMessageHandler(webView) call at line {first_call}; "
-                    f"the registration guard's webview_ref() would treat the new view as "
-                    f"dead and skip adding the 'wx' JS bridge")
+                    f"ORDERING VIOLATION: no Windows-visible '{name}' dominates the "
+                    f"synchronous addScriptMessageHandler(webView) call at line {first_call}"
+                    f"{detail}; the registration guard's webview_ref() would treat the new "
+                    f"view as dead and skip adding the 'wx' JS bridge")
 
     if problems:
         print("WebView.cpp: " + "\nWebView.cpp: ".join(problems))
         return 1
     print(f"{path}: Windows 'wx' bridge registration order verified "
-          f"(publish at {sorted(live_setref + live_push)} precedes synchronous registration at "
-          f"{sorted(set(calls))}; fallback pair published once per branch)")
+          f"(publish dominates the synchronous registration at {sorted(set(live_calls))}: "
+          f"{sorted(setref + push)}; fallback pair published once per branch)")
     return 0
 
 
