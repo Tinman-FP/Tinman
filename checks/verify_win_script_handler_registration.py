@@ -88,8 +88,15 @@ def classify_cond(cond: str) -> str:
 
 
 def strip_comments(text: str) -> str:
-    """Blank out // line comments, keeping line structure (offsets as line numbers)."""
-    return re.sub(r"//[^\n]*", "", text)
+    """Blank out /* */ block comments and // line comments, keeping line
+    structure (offsets as line numbers). One alternation so the two comment
+    forms interact the way C's tokenizer reads them: whichever opener comes
+    first wins, so a '/*' inside a line comment stays inert and a '//' inside a
+    block comment is consumed with it. Block comments collapse to the same
+    number of newlines so every statement keeps its own line."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*",
+                  lambda m: "\n" * m.group(0).count("\n"),
+                  text, flags=re.S)
 
 
 def win_visibility(lines):
