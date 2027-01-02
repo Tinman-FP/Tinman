@@ -36,3 +36,6 @@ jobs:
 
       - name: Verify native tuning-guide help destinations
         run: python3 checks/test_tuning_guide_links.py
+
+      - name: Verify the Windows "wx" script-message bridge registers
+        run: python3 checks/verify_win_script_handler_registration.py

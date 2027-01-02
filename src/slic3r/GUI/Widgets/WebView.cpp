@@ -290,7 +290,12 @@ public:
 
 static WebViewRef *webview_ref(wxWebView *webView)
 {
-    // Tinman: only views that are still alive; adding a handler yields, so a view can be destroyed meanwhile.
+    // Tinman: nullptr means "do nothing" -- either the view is destroyed (it is erased from
+    // g_webviews by ~WebViewRef), or it is still LIVE BUT NOT YET PUBLISHED: a view only
+    // becomes resolvable once WebView::CreateWebView has installed its WebViewRef and listed
+    // it in g_webviews. Anything that runs during CreateWebView itself -- notably the
+    // synchronous Windows "wx" handler registration -- must run only after that publish,
+    // or a brand-new live view is treated as dead (checks/verify_win_script_handler_registration.py).
     if (!webView || std::find(g_webviews.begin(), g_webviews.end(), webView) == g_webviews.end())
         return nullptr;
     return static_cast<WebViewRef *>(webView->GetRefData());
@@ -376,6 +381,15 @@ wxWebView* WebView::CreateWebView(wxWindow * parent, wxString const & url)
         WKWebView * wkWebView = (WKWebView *) webView->GetNativeBackend();
         Slic3r::GUI::WKWebView_setTransparentBackground(wkWebView);
 #endif
+        // Tinman: publish the view (ref-data + g_webviews) BEFORE the "wx" handler is
+        // registered. On Windows the registration below runs synchronously, and the
+        // guard's webview_ref() only resolves views already listed in g_webviews --
+        // publishing only at the end of this function made the guard treat a
+        // brand-new live view as dead and skip the registration, leaving every
+        // Windows webview without a JS->C++ bridge (dead first-run setup wizard).
+        webView->SetRefData(new WebViewRef(webView));
+        g_webviews.push_back(webView);
+
         auto addScriptMessageHandler = [] (wxWebView *webView) {
             // Skip if SendAPIKey() already registered "wx"; a duplicate add throws an
             // uncatchable NSException on WKWebView, killing the app at startup.
@@ -418,9 +432,9 @@ wxWebView* WebView::CreateWebView(wxWindow * parent, wxString const & url)
     } else {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": failed. Use fake web view.";
         webView = new FakeWebView;
+        webView->SetRefData(new WebViewRef(webView));
+        g_webviews.push_back(webView);
     }
-    webView->SetRefData(new WebViewRef(webView));
-    g_webviews.push_back(webView);
     return webView;
 }
 
