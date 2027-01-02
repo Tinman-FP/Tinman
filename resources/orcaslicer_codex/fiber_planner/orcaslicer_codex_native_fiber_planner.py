@@ -974,6 +974,15 @@ def normalized_tuning_key(value: object) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value).lower())
 
 
+def printable_tuning_name(value: str) -> str:
+    # The name of the selected tuning is emitted into G-code comment lines and
+    # into the report metadata, and payload keys come from shared project
+    # files, so control characters must not survive into the output (a newline
+    # would continue the comment as a command). Selection works on
+    # normalized_tuning_key, so this does not change which tuning is picked.
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+
+
 def comment_tokens(value: str | None) -> list[str]:
     if not value:
         return []
@@ -1054,7 +1063,7 @@ def selected_material_tuning(payload: dict, comments: dict[str, str], mode: str)
             merged.update(mode_value)
         if not merged:
             merged.update({key: item for key, item in value.items() if not isinstance(item, dict)})
-        best_name = str(name)
+        best_name = printable_tuning_name(str(name))
         best_config = merged
         best_score = score
     return best_name, best_config
